@@ -1,9 +1,16 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import android.util.Size
 import androidx.compose.foundation.BorderStroke
@@ -56,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -67,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.model.DocumentSubFilter
 import com.example.model.FileCategory
 import com.example.model.FileItem
 import com.example.model.ViewDensity
@@ -89,7 +98,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-private object VideoThumbnailCache {
+internal object VideoThumbnailCache {
     private val decodeSemaphore = Semaphore(permits = 3)
     private val cache = object : LruCache<String, Bitmap>(16 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
@@ -158,6 +167,146 @@ private object VideoThumbnailCache {
         val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
         if (scaled != source) source.recycle()
         return scaled
+    }
+}
+
+private object ApkIconCache {
+    private val decodeSemaphore = Semaphore(permits = 3)
+    private val cache = object : LruCache<String, Bitmap>(12 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val failedKeys = linkedSetOf<String>()
+
+    fun get(key: String): Bitmap? = synchronized(cache) { cache.get(key) }
+
+    suspend fun loadOrExtract(context: Context, path: String, lastModified: Long): Bitmap? {
+        val key = "${path}_$lastModified"
+        get(key)?.let { return it }
+        synchronized(failedKeys) {
+            if (failedKeys.contains(key)) return null
+        }
+
+        return decodeSemaphore.withPermit {
+            get(key)?.let { return@withPermit it }
+            val appContext = context.applicationContext
+            withContext(Dispatchers.IO) {
+                val bmp = extractApkIcon(appContext, path)
+                if (bmp != null) {
+                    synchronized(cache) { cache.put(key, bmp) }
+                } else {
+                    synchronized(failedKeys) {
+                        if (failedKeys.size > 500) failedKeys.clear()
+                        failedKeys.add(key)
+                    }
+                }
+                bmp
+            }
+        }
+    }
+
+    private fun extractApkIcon(context: Context, path: String): Bitmap? {
+        val file = File(path)
+        if (!file.exists() || !file.isFile) return null
+        return try {
+            val pm = context.packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(path, 0)
+            } ?: return null
+
+            val appInfo = pkgInfo.applicationInfo ?: return null
+            appInfo.sourceDir = path
+            appInfo.publicSourceDir = path
+
+            val drawable = appInfo.loadIcon(pm) ?: return null
+            drawableToBitmap(drawable, targetPx = 160)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun drawableToBitmap(drawable: Drawable, targetPx: Int): Bitmap? {
+        if (drawable is BitmapDrawable) {
+            val src = drawable.bitmap
+            if (src != null && !src.isRecycled) {
+                return if (src.width > targetPx || src.height > targetPx) {
+                    val ratio = minOf(targetPx.toFloat() / src.width, targetPx.toFloat() / src.height)
+                    val w = (src.width * ratio).toInt().coerceAtLeast(1)
+                    val h = (src.height * ratio).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(src, w, h, true)
+                } else {
+                    src
+                }
+            }
+        }
+
+        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(targetPx) ?: targetPx
+        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(targetPx) ?: targetPx
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bitmap
+    }
+}
+
+private object PdfThumbnailCache {
+    private val renderSemaphore = Semaphore(permits = 2)
+    private val cache = object : LruCache<String, Bitmap>(10 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val failedKeys = linkedSetOf<String>()
+
+    fun get(key: String): Bitmap? = synchronized(cache) { cache.get(key) }
+
+    suspend fun loadOrRender(path: String, lastModified: Long): Bitmap? {
+        val key = "${path}_$lastModified"
+        get(key)?.let { return it }
+        synchronized(failedKeys) {
+            if (failedKeys.contains(key)) return null
+        }
+
+        return renderSemaphore.withPermit {
+            get(key)?.let { return@withPermit it }
+            withContext(Dispatchers.IO) {
+                val bmp = renderFirstPdfPage(path)
+                if (bmp != null) {
+                    synchronized(cache) { cache.put(key, bmp) }
+                } else {
+                    synchronized(failedKeys) {
+                        if (failedKeys.size > 400) failedKeys.clear()
+                        failedKeys.add(key)
+                    }
+                }
+                bmp
+            }
+        }
+    }
+
+    private fun renderFirstPdfPage(path: String): Bitmap? {
+        val file = File(path)
+        if (!file.exists() || !file.isFile || !file.canRead()) return null
+        return try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    if (renderer.pageCount <= 0) return null
+                    renderer.openPage(0).use { page ->
+                        val maxSide = 220f
+                        val scale = minOf(maxSide / page.width.coerceAtLeast(1), maxSide / page.height.coerceAtLeast(1))
+                        val w = (page.width * scale).toInt().coerceIn(80, 240)
+                        val h = (page.height * scale).toInt().coerceIn(80, 240)
+                        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        bitmap.eraseColor(android.graphics.Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bitmap
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 }
 
@@ -487,6 +636,44 @@ fun FolderOrFileIcon(
                 size = size,
                 cornerRadius = 8.dp
             )
+        } else if (item.isApkIconExtractable) {
+            ApkThumbnailBox(
+                item = item,
+                size = size,
+                cornerRadius = 8.dp
+            )
+        } else if (!item.isDirectory && item.extension.equals("pdf", ignoreCase = true)) {
+            PdfThumbnailBox(
+                item = item,
+                size = size,
+                cornerRadius = 8.dp
+            )
+        } else if (!item.isDirectory && (item.category == FileCategory.DOCUMENT || item.extension.lowercase(Locale.ROOT) in DocumentSubFilter.TXT.extensions)) {
+            val matchedDocType = DocumentSubFilter.entries.firstOrNull {
+                item.extension.lowercase(Locale.ROOT) in it.extensions
+            }
+            if (matchedDocType != null) {
+                DocumentTypePageBadge(
+                    badgeLabel = matchedDocType.badgeLabel,
+                    color = Color(matchedDocType.colorHex),
+                    modifier = Modifier.size(width = size * 0.84f, height = size * 0.96f)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(tint.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = categoryIcon(item.category),
+                        contentDescription = stringResource(R.string.cd_file_icon),
+                        tint = tint,
+                        modifier = Modifier.size(size * 0.62f)
+                    )
+                }
+            }
         } else if (item.isDirectory) {
             Icon(
                 imageVector = Icons.Filled.Folder,
@@ -526,6 +713,165 @@ fun FolderOrFileIcon(
                     modifier = Modifier.size(size * 0.62f)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun PdfThumbnailBox(
+    item: FileItem,
+    size: Dp,
+    cornerRadius: Dp
+) {
+    val cacheKey = "${item.path}_${item.lastModified}"
+    val pageBitmap by produceState<Bitmap?>(
+        initialValue = PdfThumbnailCache.get(cacheKey),
+        key1 = item.path,
+        key2 = item.lastModified
+    ) {
+        if (value == null) {
+            value = PdfThumbnailCache.loadOrRender(item.path, item.lastModified)
+        }
+    }
+
+    val bmp = pageBitmap
+    if (bmp != null) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(Color.White)
+        ) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Surface(
+                shape = RoundedCornerShape(3.dp),
+                color = Color(0xFFEF5350),
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(2.dp)
+            ) {
+                Text(
+                    text = "PDF",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
+        }
+    } else {
+        DocumentTypePageBadge(
+            badgeLabel = "PDF",
+            color = Color(DocumentSubFilter.PDF.colorHex),
+            modifier = Modifier.size(width = size * 0.84f, height = size * 0.96f)
+        )
+    }
+}
+
+@Composable
+fun VideoCoverImage(
+    item: FileItem,
+    modifier: Modifier = Modifier,
+    playBadgeSize: Dp = 34.dp
+) {
+    val cacheKey = "${item.path}_${item.lastModified}"
+    val thumbnail by produceState<Bitmap?>(
+        initialValue = VideoThumbnailCache.get(cacheKey),
+        key1 = item.path,
+        key2 = item.lastModified
+    ) {
+        if (value == null) {
+            value = VideoThumbnailCache.loadOrExtract(item.path, item.lastModified)
+        }
+    }
+
+    Box(
+        modifier = modifier.background(CategoryVideoColor.copy(alpha = 0.16f)),
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = thumbnail
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .size(playBadgeSize)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(playBadgeSize * 0.62f)
+                )
+            }
+        } else {
+            Icon(
+                imageVector = Icons.Filled.VideoFile,
+                contentDescription = stringResource(R.string.cd_file_icon),
+                tint = CategoryVideoColor,
+                modifier = Modifier.size(44.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ApkThumbnailBox(
+    item: FileItem,
+    size: Dp,
+    cornerRadius: Dp
+) {
+    val context = LocalContext.current
+    val cacheKey = "${item.path}_${item.lastModified}"
+    val iconBitmap by produceState<Bitmap?>(
+        initialValue = ApkIconCache.get(cacheKey),
+        key1 = item.path,
+        key2 = item.lastModified
+    ) {
+        if (value == null) {
+            value = ApkIconCache.loadOrExtract(context, item.path, item.lastModified)
+        }
+    }
+
+    val bmp = iconBitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = item.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius))
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(CategoryApkColor.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Android,
+                contentDescription = stringResource(R.string.cd_file_icon),
+                tint = CategoryApkColor,
+                modifier = Modifier.size(size * 0.62f)
+            )
         }
     }
 }

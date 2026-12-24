@@ -39,6 +39,7 @@ class PreferencesRepository(private val context: Context) {
         val BACKGROUND_BLUR_DP = floatPreferencesKey("background_blur_dp")
         val FOLDER_COLOR = stringPreferencesKey("folder_color")
         val FAVORITE_PATHS = stringSetPreferencesKey("favorite_paths")
+        val RECENT_MEDIA_FOLDERS = stringPreferencesKey("recent_media_folders")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userPreferencesDataStore.data.map { prefs ->
@@ -60,7 +61,12 @@ class PreferencesRepository(private val context: Context) {
             backgroundBlurDp = (prefs[Keys.BACKGROUND_BLUR_DP] ?: 8f).coerceIn(0f, 24f),
             folderColor = prefs[Keys.FOLDER_COLOR]?.let { runCatching { FolderColorPreset.valueOf(it) }.getOrNull() }
                 ?: FolderColorPreset.GREEN,
-            favoritePaths = prefs[Keys.FAVORITE_PATHS] ?: emptySet()
+            favoritePaths = prefs[Keys.FAVORITE_PATHS] ?: emptySet(),
+            recentMediaFolderPaths = prefs[Keys.RECENT_MEDIA_FOLDERS]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList()
         )
     }
 
@@ -155,6 +161,20 @@ class PreferencesRepository(private val context: Context) {
             val current = prefs[Keys.FAVORITE_PATHS]?.toMutableSet() ?: return@edit
             current.removeAll(paths.toSet())
             prefs[Keys.FAVORITE_PATHS] = current
+        }
+    }
+
+    suspend fun recordRecentMediaFolder(folderPath: String) {
+        val normalized = folderPath.trim()
+        if (normalized.isEmpty()) return
+        context.userPreferencesDataStore.edit { prefs ->
+            val existing = prefs[Keys.RECENT_MEDIA_FOLDERS]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() && it != normalized }
+                ?: emptyList()
+            val updated = (listOf(normalized) + existing).take(40)
+            prefs[Keys.RECENT_MEDIA_FOLDERS] = updated.joinToString("\n")
         }
     }
 }

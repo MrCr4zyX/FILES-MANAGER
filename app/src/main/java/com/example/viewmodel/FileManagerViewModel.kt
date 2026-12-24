@@ -6,11 +6,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.FileRepository
 import com.example.data.PreferencesRepository
+import com.example.model.AnalyzeFilter
 import com.example.model.CategoryCounts
 import com.example.model.CleanerCategory
+import com.example.model.CleanerItem
 import com.example.model.CleanerState
 import com.example.model.ClipboardOperation
 import com.example.model.ClipboardState
+import com.example.model.ComprehensiveStorageAnalysis
+import com.example.model.DocumentSubFilter
 import com.example.model.FileItem
 import com.example.model.FolderColorPreset
 import com.example.model.QuickFilter
@@ -44,6 +48,8 @@ data class FileManagerUiState(
     val storageSummary: StorageSummary? = null,
     val categoryCounts: CategoryCounts = CategoryCounts(),
     val analyzerStats: List<StorageFolderStat> = emptyList(),
+    val analyzeFilter: AnalyzeFilter = AnalyzeFilter.INTERNAL,
+    val comprehensiveAnalysis: ComprehensiveStorageAnalysis? = null,
     val isAnalyzerLoading: Boolean = false,
     val cleanerState: CleanerState = CleanerState(),
     val quickDirectories: List<FileItem> = emptyList(),
@@ -57,6 +63,7 @@ data class FileManagerUiState(
     ),
     val activeTabIndex: Int = 0,
     val selectedPaths: Set<String> = emptySet(),
+    val isExplicitSelectionMode: Boolean = false,
     val clipboard: ClipboardState? = null,
     val preferences: UserPreferences = UserPreferences(),
     val previewFile: FileItem? = null,
@@ -68,7 +75,7 @@ data class FileManagerUiState(
     val activeTab: WorkspaceTab
         get() = tabs.getOrElse(activeTabIndex) { tabs.first() }
 
-    val isSelectionMode: Boolean get() = selectedPaths.isNotEmpty()
+    val isSelectionMode: Boolean get() = isExplicitSelectionMode || selectedPaths.isNotEmpty()
 }
 
 sealed interface FileManagerEvent {
@@ -92,6 +99,7 @@ class FileManagerViewModel(
     private var searchJob: Job? = null
     private var countsJob: Job? = null
     private var cleanerJob: Job? = null
+    private var analyzerJob: Job? = null
 
     init {
         observePreferences()
@@ -185,7 +193,8 @@ class FileManagerViewModel(
         _uiState.update {
             it.copy(
                 activeTabIndex = index,
-                selectedPaths = emptySet()
+                selectedPaths = emptySet(),
+                isExplicitSelectionMode = false
             )
         }
     }
@@ -208,7 +217,8 @@ class FileManagerViewModel(
             it.copy(
                 tabs = newTabs,
                 activeTabIndex = newIndex,
-                selectedPaths = emptySet()
+                selectedPaths = emptySet(),
+                isExplicitSelectionMode = false
             )
         }
     }
@@ -265,7 +275,20 @@ class FileManagerViewModel(
             if (tab.selectedFolderGroupPath == folderPath) tab
             else tab.copy(selectedFolderGroupPath = folderPath)
         }
-        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
+        if (!folderPath.isNullOrBlank() && folderPath != WorkspaceTab.ALL_MEDIA_GROUP_KEY) {
+            viewModelScope.launch {
+                preferencesRepository.recordRecentMediaFolder(folderPath)
+            }
+        }
+    }
+
+    fun selectDocumentSubFilter(tabId: String, subFilter: DocumentSubFilter?) {
+        updateTab(tabId) { tab ->
+            val next = if (tab.selectedDocumentSubFilter == subFilter) null else subFilter
+            tab.copy(selectedDocumentSubFilter = next)
+        }
+        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
     }
 
     fun openRecycleBinTab() {
@@ -458,12 +481,53 @@ class FileManagerViewModel(
         }
     }
 
-    private fun loadAnalyzerData() {
-        viewModelScope.launch {
+    fun openCleanerItem(cleanerItem: CleanerItem) {
+        val fileItem = fileRepository.buildFileItem(cleanerItem.path)
+        if (fileItem == null) {
+            emitMessage("Tệp hoặc thư mục này không còn tồn tại.")
+            return
+        }
+        if (fileItem.isDirectory) {
+            openStorageInNewTab(path = fileItem.path, label = fileItem.name)
+        } else if (fileItem.isInAppPreviewable) {
+            openPreview(fileItem)
+        } else {
+            openExternally(fileItem)
+        }
+    }
+
+    fun showCleanerItemDetails(cleanerItem: CleanerItem) {
+        val fileItem = fileRepository.buildFileItem(cleanerItem.path)
+        if (fileItem == null) {
+            emitMessage("Tệp hoặc thư mục này không còn tồn tại.")
+            return
+        }
+        showDetails(fileItem)
+    }
+
+    fun setAnalyzeFilter(filter: AnalyzeFilter) {
+        if (_uiState.value.analyzeFilter == filter && _uiState.value.comprehensiveAnalysis != null) return
+        _uiState.update { it.copy(analyzeFilter = filter) }
+        loadAnalyzerData(filter)
+    }
+
+    private fun loadAnalyzerData(filter: AnalyzeFilter = _uiState.value.analyzeFilter) {
+        analyzerJob?.cancel()
+        analyzerJob = viewModelScope.launch {
             _uiState.update { it.copy(isAnalyzerLoading = true) }
             val root = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
-            val stats = fileRepository.analyzeTopFolders(root, _uiState.value.preferences.showHiddenFiles)
-            _uiState.update { it.copy(analyzerStats = stats, isAnalyzerLoading = false) }
+            val analysis = fileRepository.analyzeStorageComprehensive(
+                root = root,
+                filter = filter,
+                showHidden = _uiState.value.preferences.showHiddenFiles
+            )
+            _uiState.update {
+                it.copy(
+                    analyzerStats = analysis.folderStats,
+                    comprehensiveAnalysis = analysis,
+                    isAnalyzerLoading = false
+                )
+            }
         }
     }
 
@@ -473,7 +537,8 @@ class FileManagerViewModel(
             state.copy(
                 tabs = updated,
                 activeTabIndex = updated.lastIndex,
-                selectedPaths = emptySet()
+                selectedPaths = emptySet(),
+                isExplicitSelectionMode = false
             )
         }
     }
@@ -499,7 +564,7 @@ class FileManagerViewModel(
                 errorMessage = null
             )
         }
-        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
         loadTabContent(active.id)
     }
 
@@ -524,6 +589,10 @@ class FileManagerViewModel(
         }
         if (active.supportsFolderGrouping && active.selectedFolderGroupPath != null) {
             selectMediaFolderGroup(active.id, null)
+            return true
+        }
+        if (active.supportsDocumentSubFilters && active.selectedDocumentSubFilter != null) {
+            selectDocumentSubFilter(active.id, null)
             return true
         }
         if (active.canNavigateUp) {
@@ -552,7 +621,7 @@ class FileManagerViewModel(
             return
         }
         updateTab(active.id) { it.copy(isSearchActive = true) }
-        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
     }
 
     fun closeSearchInActiveTab() {
@@ -629,13 +698,28 @@ class FileManagerViewModel(
         }
     }
 
+    fun enterSelectionMode() {
+        val active = _uiState.value.activeTab
+        if (active.isShowingMediaGroupGrid) {
+            emitMessage("Hãy mở một nhóm ảnh hoặc thư mục trước khi chọn mục.")
+            return
+        }
+        if (active.displayedItems.isEmpty()) {
+            emitMessage("Không có tệp hoặc thư mục nào để chọn.")
+            return
+        }
+        _uiState.update { it.copy(isExplicitSelectionMode = true) }
+    }
+
     fun selectAllVisible() {
-        val visible = _uiState.value.activeTab.displayedItems.map { it.path }.toSet()
-        _uiState.update { it.copy(selectedPaths = visible) }
+        val active = _uiState.value.activeTab
+        if (active.isShowingMediaGroupGrid) return
+        val visible = active.displayedItems.map { it.path }.toSet()
+        _uiState.update { it.copy(selectedPaths = visible, isExplicitSelectionMode = true) }
     }
 
     fun clearSelection() {
-        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
     }
 
     fun openExternally(item: FileItem) {
@@ -668,7 +752,13 @@ class FileManagerViewModel(
             else -> listOf(item)
         }.ifEmpty { listOf(item) }
 
-        if (item.isImagePreviewable || item.isVideoPreviewable || item.isAudioPreviewable) {
+        if (item.isImagePreviewable ||
+            item.isVideoPreviewable ||
+            item.isAudioPreviewable ||
+            item.isPdfPreviewable ||
+            item.isWordPreviewable ||
+            item.isExcelPreviewable
+        ) {
             _uiState.update {
                 it.copy(
                     previewFile = item,
@@ -857,7 +947,8 @@ class FileManagerViewModel(
                     operation = operation,
                     sourceTabTitle = sourceTitle
                 ),
-                selectedPaths = emptySet()
+                selectedPaths = emptySet(),
+                isExplicitSelectionMode = false
             )
         }
         val label = if (operation == ClipboardOperation.COPY) "sao chép" else "di chuyển"
@@ -1021,8 +1112,8 @@ class FileManagerViewModel(
                 onSuccess = { list ->
                     updateTab(tabId) { currentTab ->
                         val activeGroup = currentTab.selectedFolderGroupPath
-                        val keepGroup = activeGroup != null &&
-                            list.any { File(it.path).parent == activeGroup }
+                        val keepGroup = activeGroup == WorkspaceTab.ALL_MEDIA_GROUP_KEY ||
+                            (activeGroup != null && list.any { File(it.path).parent == activeGroup })
                         currentTab.copy(
                             items = list,
                             selectedFolderGroupPath = if (keepGroup) activeGroup else null,

@@ -2,8 +2,10 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,14 +32,19 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOff
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +90,9 @@ fun CleanerScreen(
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onCleanConfirmed: () -> Unit,
+    onOpenItemLocation: (CleanerItem) -> Unit,
+    onViewCleanerItem: (CleanerItem) -> Unit,
+    onCleanerItemDetails: (CleanerItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val expandedGroups = remember { mutableStateMapOf<CleanerCategory, Boolean>() }
@@ -133,7 +143,10 @@ fun CleanerScreen(
                             isExpanded = isExpanded,
                             onToggleExpand = { expandedGroups[group.category] = !isExpanded },
                             onToggleGroup = { onToggleGroup(group.category) },
-                            onToggleItem = onToggleItem
+                            onToggleItem = onToggleItem,
+                            onOpenItemLocation = onOpenItemLocation,
+                            onViewCleanerItem = onViewCleanerItem,
+                            onCleanerItemDetails = onCleanerItemDetails
                         )
                     }
                 }
@@ -430,7 +443,10 @@ private fun CleanerGroupCard(
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onToggleGroup: () -> Unit,
-    onToggleItem: (String) -> Unit
+    onToggleItem: (String) -> Unit,
+    onOpenItemLocation: (CleanerItem) -> Unit,
+    onViewCleanerItem: (CleanerItem) -> Unit,
+    onCleanerItemDetails: (CleanerItem) -> Unit
 ) {
     val selectedInGroup = group.items.count { it.path in selectedPaths }
     val allSelected = selectedInGroup == group.items.size && group.items.isNotEmpty()
@@ -514,7 +530,10 @@ private fun CleanerGroupCard(
                         CleanerItemRow(
                             item = item,
                             checked = item.path in selectedPaths,
-                            onToggle = { onToggleItem(item.path) }
+                            onToggle = { onToggleItem(item.path) },
+                            onOpenLocation = { onOpenItemLocation(item) },
+                            onViewItem = { onViewCleanerItem(item) },
+                            onShowDetails = { onCleanerItemDetails(item) }
                         )
                     }
                     if (group.items.size > displayItems.size) {
@@ -531,45 +550,114 @@ private fun CleanerGroupCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CleanerItemRow(
     item: CleanerItem,
     checked: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    onOpenLocation: () -> Unit,
+    onViewItem: () -> Unit,
+    onShowDetails: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
+    var menuExpanded by remember(item.path) { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onToggle,
+                    onLongClick = { menuExpanded = true }
+                )
+                .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
+                .testTag("cleaner_item_row_${item.name}"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.parentPath,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = item.name,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = item.parentPath,
+                text = if (item.isDirectory && item.sizeBytes == 0L) "Rỗng" else Formatters.formatFileSize(item.sizeBytes),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { onToggle() }
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = if (item.isDirectory && item.sizeBytes == 0L) "Rỗng" else Formatters.formatFileSize(item.sizeBytes),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Checkbox(
-            checked = checked,
-            onCheckedChange = { onToggle() }
-        )
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            DropdownMenuItem(
+                text = { Text("Mở vị trí tệp", color = MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.FolderOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onOpenLocation()
+                },
+                modifier = Modifier.testTag("cleaner_menu_open_location")
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = if (item.isDirectory) "Mở thư mục" else "Xem tệp",
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Visibility,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onViewItem()
+                },
+                modifier = Modifier.testTag("cleaner_menu_view_file")
+            )
+            DropdownMenuItem(
+                text = { Text("Thuộc tính tệp", color = MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onShowDetails()
+                },
+                modifier = Modifier.testTag("cleaner_menu_details")
+            )
+        }
     }
 }
 

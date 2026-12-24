@@ -6,11 +6,14 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
+import com.example.model.AnalyzeFilter
+import com.example.model.AnalyzeOverviewBreakdown
 import com.example.model.CategoryCounts
 import com.example.model.CleanerCategory
 import com.example.model.CleanerGroup
 import com.example.model.CleanerItem
 import com.example.model.ClipboardOperation
+import com.example.model.ComprehensiveStorageAnalysis
 import com.example.model.FileCategory
 import com.example.model.FileItem
 import com.example.model.QuickFilter
@@ -213,6 +216,274 @@ class FileRepository(private val context: Context) {
                 }
             }.sortedByDescending { it.sizeBytes }
         }
+
+    suspend fun analyzeStorageComprehensive(
+        root: File,
+        filter: AnalyzeFilter,
+        showHidden: Boolean
+    ): ComprehensiveStorageAnalysis = withContext(Dispatchers.IO) {
+        val summary = getStorageSummary(root, hasAllFilesAccess())
+        val overview = computeAnalyzeOverview(root, filter, summary, showHidden)
+
+        if (filter == AnalyzeFilter.INTERNAL) {
+            val foldersDeferred = async(Dispatchers.IO) {
+                analyzeTopFolders(root, showHidden)
+            }
+            val scanDeferred = async(Dispatchers.IO) {
+                scanLargeRecentAndEmpty(root, showHidden)
+            }
+            val folders = foldersDeferred.await()
+            val (largeFiles, recentFiles, emptyFolders) = scanDeferred.await()
+
+            ComprehensiveStorageAnalysis(
+                filter = filter,
+                overview = overview.copy(
+                    filteredBytes = summary.usedBytes,
+                    filteredFileCount = largeFiles.size + recentFiles.size
+                ),
+                folderStats = folders,
+                largeFiles = largeFiles,
+                recentFiles = recentFiles,
+                emptyFolders = emptyFolders
+            )
+        } else {
+            val quickFilter = when (filter) {
+                AnalyzeFilter.PICTURES -> QuickFilter.IMAGES
+                AnalyzeFilter.MUSIC -> QuickFilter.AUDIO
+                AnalyzeFilter.VIDEOS -> QuickFilter.VIDEOS
+                AnalyzeFilter.DOCUMENTS -> QuickFilter.DOCUMENTS
+                AnalyzeFilter.APPS -> QuickFilter.APPS
+                AnalyzeFilter.INTERNAL -> QuickFilter.IMAGES
+            }
+            val allMatching = scanByCategory(
+                rootDirectory = root,
+                filter = quickFilter,
+                showHidden = showHidden,
+                sortOption = SortOption.SIZE,
+                sortDirection = SortDirection.DESCENDING,
+                maxResults = 1500
+            ).getOrDefault(emptyList())
+
+            val totalCatBytes = allMatching.sumOf { it.sizeBytes }
+            val byFolder = allMatching
+                .groupBy { File(it.path).parent ?: root.absolutePath }
+                .map { (folderPath, groupItems) ->
+                    val folderName = File(folderPath).name.ifBlank { "Local Data" }
+                    StorageFolderStat(
+                        name = folderName,
+                        path = folderPath,
+                        sizeBytes = groupItems.sumOf { it.sizeBytes },
+                        itemCount = groupItems.size
+                    )
+                }
+                .sortedByDescending { it.sizeBytes }
+
+            val minLargeThreshold = when (filter) {
+                AnalyzeFilter.VIDEOS, AnalyzeFilter.APPS -> 5L * 1024L * 1024L
+                else -> 512L * 1024L
+            }
+            val largeFiles = allMatching
+                .filter { it.sizeBytes >= minLargeThreshold }
+                .ifEmpty { allMatching.take(15) }
+                .sortedByDescending { it.sizeBytes }
+                .take(40)
+
+            val recentFiles = allMatching
+                .sortedByDescending { it.lastModified }
+                .take(40)
+
+            ComprehensiveStorageAnalysis(
+                filter = filter,
+                overview = overview.copy(
+                    filteredBytes = totalCatBytes,
+                    filteredFileCount = allMatching.size
+                ),
+                folderStats = byFolder,
+                largeFiles = largeFiles,
+                recentFiles = recentFiles,
+                emptyFolders = emptyList()
+            )
+        }
+    }
+
+    private suspend fun computeAnalyzeOverview(
+        root: File,
+        filter: AnalyzeFilter,
+        summary: StorageSummary,
+        showHidden: Boolean
+    ): AnalyzeOverviewBreakdown = coroutineScope {
+        if (hasAllFilesAccess()) {
+            val filesUri = MediaStore.Files.getContentUri("external")
+            val imgBytesDef = async(Dispatchers.IO) { sumMediaStoreBytes(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) }
+            val audBytesDef = async(Dispatchers.IO) { sumMediaStoreBytes(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI) }
+            val vidBytesDef = async(Dispatchers.IO) { sumMediaStoreBytes(MediaStore.Video.Media.EXTERNAL_CONTENT_URI) }
+            val docBytesDef = async(Dispatchers.IO) { sumMediaStoreBytes(filesUri, DOCUMENT_SQL_SELECTION, DOCUMENT_SQL_ARGS) }
+            val apkBytesDef = async(Dispatchers.IO) { sumMediaStoreBytes(filesUri, APK_SQL_SELECTION, APK_SQL_ARGS) }
+
+            val img = imgBytesDef.await()
+            val aud = audBytesDef.await()
+            val vid = vidBytesDef.await()
+            val doc = docBytesDef.await()
+            val apk = apkBytesDef.await()
+            val known = img + aud + vid + doc + apk
+            val others = (summary.usedBytes - known).coerceAtLeast(0L)
+
+            return@coroutineScope AnalyzeOverviewBreakdown(
+                imagesBytes = img,
+                audioBytes = aud,
+                videosBytes = vid,
+                documentsBytes = doc,
+                appsBytes = apk,
+                othersBytes = others,
+                totalStorageBytes = summary.totalBytes,
+                usedStorageBytes = summary.usedBytes
+            )
+        }
+
+        // Personal-space fallback summation
+        var img = 0L
+        var aud = 0L
+        var vid = 0L
+        var doc = 0L
+        var apk = 0L
+        var other = 0L
+        if (root.exists() && root.canRead()) {
+            val queue = ArrayDeque<File>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 800) {
+                currentCoroutineContext().ensureActive()
+                val dir = queue.removeFirst()
+                visited++
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                    if (child.isDirectory) {
+                        if (child.canRead()) queue.add(child)
+                    } else {
+                        val size = child.length()
+                        when (FileCategory.fromFile(false, child.extension, null)) {
+                            FileCategory.IMAGE -> img += size
+                            FileCategory.AUDIO -> aud += size
+                            FileCategory.VIDEO -> vid += size
+                            FileCategory.DOCUMENT -> doc += size
+                            FileCategory.APK -> apk += size
+                            else -> other += size
+                        }
+                    }
+                }
+            }
+        }
+        val known = img + aud + vid + doc + apk + other
+        AnalyzeOverviewBreakdown(
+            imagesBytes = img,
+            audioBytes = aud,
+            videosBytes = vid,
+            documentsBytes = doc,
+            appsBytes = apk,
+            othersBytes = (summary.usedBytes - (img + aud + vid + doc + apk)).coerceAtLeast(other),
+            totalStorageBytes = summary.totalBytes,
+            usedStorageBytes = summary.usedBytes.coerceAtLeast(known)
+        )
+    }
+
+    private fun sumMediaStoreBytes(
+        uri: Uri,
+        selection: String? = "${MediaStore.MediaColumns.SIZE} > 0",
+        selectionArgs: Array<String>? = null
+    ): Long {
+        return runCatching {
+            var total = 0L
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.SIZE),
+                selection,
+                selectionArgs,
+                null
+            )?.use { cursor ->
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                if (sizeCol >= 0) {
+                    while (cursor.moveToNext()) {
+                        total += cursor.getLong(sizeCol).coerceAtLeast(0L)
+                    }
+                }
+            }
+            total
+        }.getOrDefault(0L)
+    }
+
+    private suspend fun scanLargeRecentAndEmpty(
+        root: File,
+        showHidden: Boolean
+    ): Triple<List<FileItem>, List<FileItem>, List<FileItem>> {
+        val protectedTopFolders = setOf(
+            "android", "dcim", "download", "downloads", "documents",
+            "pictures", "music", "movies", "alarms", "notifications", "ringtones", "podcasts"
+        )
+        val largeThreshold = 10L * 1024L * 1024L // 10 MB
+        val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L
+
+        val largeCandidates = ArrayList<FileItem>(64)
+        val recentCandidates = ArrayList<FileItem>(64)
+        val emptyCandidates = ArrayList<FileItem>(64)
+
+        if (!root.exists() || !root.canRead()) {
+            return Triple(emptyList(), emptyList(), emptyList())
+        }
+
+        val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+        val queue = ArrayDeque<File>()
+        queue.add(root)
+        var visitedDirs = 0
+        val maxDirs = 2200
+
+        while (queue.isNotEmpty() && visitedDirs < maxDirs) {
+            currentCoroutineContext().ensureActive()
+            val dir = queue.removeFirst()
+            visitedDirs++
+
+            val children = dir.listFiles() ?: continue
+            if (children.isEmpty()) {
+                val dirCanonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+                val isRoot = dirCanonical == rootCanonical
+                val isProtected = dir.parentFile?.canonicalPath == rootCanonical &&
+                    dir.name.lowercase(Locale.ROOT) in protectedTopFolders
+                if (!isRoot && !isProtected && dir.canWrite() && (showHidden || !dir.name.startsWith("."))) {
+                    emptyCandidates.add(dir.toFileItem())
+                }
+                continue
+            }
+
+            for (child in children) {
+                if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                if (isRestrictedAndroidSubdir(child)) continue
+                if (child.isDirectory) {
+                    if (child.canRead()) queue.add(child)
+                } else {
+                    val length = child.length()
+                    val modified = child.lastModified()
+                    if (length >= largeThreshold) {
+                        largeCandidates.add(child.toFileItem())
+                    }
+                    if (modified >= thirtyDaysAgo && length > 0L) {
+                        recentCandidates.add(child.toFileItem())
+                    }
+                }
+            }
+        }
+
+        val sortedLarge = largeCandidates
+            .sortedByDescending { it.sizeBytes }
+            .take(60)
+        val sortedRecent = recentCandidates
+            .sortedByDescending { it.lastModified }
+            .take(60)
+        val sortedEmpty = emptyCandidates
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
+            .take(150)
+
+        return Triple(sortedLarge, sortedRecent, sortedEmpty)
+    }
 
     private fun calculateFolderSize(dir: File, maxDepth: Int, depth: Int = 0): Pair<Long, Int> {
         if (depth > maxDepth || !dir.canRead() || isRestrictedAndroidSubdir(dir)) return 0L to 0
@@ -507,10 +778,14 @@ class FileRepository(private val context: Context) {
             "${MediaStore.MediaColumns.SIZE} > 0 AND (" +
                 "$DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR " +
                 "$DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR " +
-                "$DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
+                "$DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR " +
+                "$DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR " +
+                "$DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR " +
+                "$DATA_COL LIKE ?)"
 
         private val DOCUMENT_SQL_ARGS = arrayOf(
-            "%.pdf", "%.doc", "%.docx", "%.xls", "%.xlsx", "%.ppt", "%.pptx", "%.txt", "%.epub"
+            "%.pdf", "%.doc", "%.docx", "%.xls", "%.xlsx", "%.ppt", "%.pptx",
+            "%.txt", "%.csv", "%.rtf", "%.odt", "%.epub", "%.mobi", "%.md", "%.xml", "%.log"
         )
 
         private val APK_SQL_SELECTION =
@@ -1029,6 +1304,11 @@ class FileRepository(private val context: Context) {
             baseComparator.reversed()
         }
         return items.sortedWith(compareBy<FileItem> { !it.isDirectory }.then(directionalComparator))
+    }
+
+    fun buildFileItem(path: String): FileItem? {
+        val file = File(path)
+        return if (file.exists()) file.toFileItem() else null
     }
 
     private fun File.toFileItem(): FileItem {

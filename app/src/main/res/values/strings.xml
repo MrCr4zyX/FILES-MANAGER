@@ -25,6 +25,7 @@
     <string name="action_details">Thuộc tính</string>
     <string name="action_favorite">Thêm dấu trang</string>
     <string name="action_unfavorite">Gỡ dấu trang</string>
+    <string name="action_select_items">Chọn từng mục</string>
     <string name="action_select_all">Chọn tất cả</string>
     <string name="action_clear_selection">Bỏ chọn</string>
     <string name="action_back">Quay lại</string>

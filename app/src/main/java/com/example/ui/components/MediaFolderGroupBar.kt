@@ -9,25 +9,36 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,15 +52,18 @@ import coil.compose.AsyncImage
 import com.example.model.FileItem
 import com.example.model.MediaFolderGroup
 import com.example.model.QuickFilter
+import com.example.model.WorkspaceTab
 import java.io.File
 
 /**
- * Groups images or videos by their parent folder so users can switch between
- * "Tất cả" and each source folder (e.g. Camera, Screenshots, Download, Zalo).
+ * Groups images or videos by their parent folder so users can browse
+ * "Tất cả" and each source folder. Recently opened folders are promoted
+ * immediately next to "Tất cả", followed by remaining folders sorted by item count.
  */
 fun buildMediaFolderGroups(
     items: List<FileItem>,
-    fallbackRootLabel: String
+    fallbackRootLabel: String,
+    recentFolderPaths: List<String> = emptyList()
 ): List<MediaFolderGroup> {
     if (items.isEmpty()) return emptyList()
 
@@ -64,6 +78,8 @@ fun buildMediaFolderGroups(
         val baseName = File(folderPath).name.ifBlank { fallbackRootLabel }
         baseNameCounts[baseName] = (baseNameCounts[baseName] ?: 0) + 1
     }
+
+    val recentRankMap = recentFolderPaths.withIndex().associate { (index, path) -> path to index }
 
     return byParent.entries
         .map { (folderPath, groupItems) ->
@@ -83,97 +99,441 @@ fun buildMediaFolderGroups(
             )
         }
         .sortedWith(
-            compareByDescending<MediaFolderGroup> { it.itemCount }
+            compareBy<MediaFolderGroup> { recentRankMap[it.folderPath] ?: Int.MAX_VALUE }
+                .thenByDescending { it.itemCount }
                 .thenBy { it.displayName.lowercase() }
         )
 }
 
 @Composable
-fun MediaFolderGroupBar(
+fun MediaFolderChipBar(
     quickFilter: QuickFilter,
     totalCount: Int,
     groups: List<MediaFolderGroup>,
     selectedFolderPath: String?,
-    folderTint: Color,
-    rootPath: String,
-    onSelectGroup: (String?) -> Unit,
-    onOpenSourceFolder: (folderPath: String, label: String) -> Unit
+    onSelectGroup: (String) -> Unit
 ) {
-    val activeGroup = groups.firstOrNull { it.folderPath == selectedFolderPath }
+    val listState = rememberLazyListState()
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+    LaunchedEffect(selectedFolderPath, groups.firstOrNull()?.folderPath) {
+        if (selectedFolderPath != null) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth()
     ) {
         LazyRow(
+            state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("media_folder_group_row"),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                .testTag("media_folder_chip_bar"),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            item(key = "__all__") {
-                MediaGroupPillChip(
+            item(key = WorkspaceTab.ALL_MEDIA_GROUP_KEY) {
+                val isSelected = selectedFolderPath == WorkspaceTab.ALL_MEDIA_GROUP_KEY
+                MediaFolderFilterChip(
                     label = "Tất cả",
                     count = totalCount,
-                    selected = selectedFolderPath == null,
-                    coverItem = null,
-                    leadingIcon = if (quickFilter == QuickFilter.VIDEOS) {
-                        Icons.Filled.VideoLibrary
-                    } else {
-                        Icons.Filled.Collections
+                    isSelected = isSelected,
+                    leadingContent = {
+                        Icon(
+                            imageVector = if (quickFilter == QuickFilter.VIDEOS) {
+                                Icons.Filled.VideoLibrary
+                            } else {
+                                Icons.Filled.Collections
+                            },
+                            contentDescription = null,
+                            tint = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
                     },
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    onClick = { onSelectGroup(null) },
-                    modifier = Modifier.testTag("media_group_chip_all")
+                    onClick = { onSelectGroup(WorkspaceTab.ALL_MEDIA_GROUP_KEY) },
+                    modifier = Modifier.testTag("media_chip_all")
                 )
             }
 
             items(groups, key = { it.folderPath }) { group ->
                 val isSelected = selectedFolderPath == group.folderPath
-                MediaGroupPillChip(
+                MediaFolderFilterChip(
                     label = group.displayName,
                     count = group.itemCount,
-                    selected = isSelected,
-                    coverItem = group.coverItem,
-                    leadingIcon = Icons.Filled.Folder,
-                    iconTint = folderTint,
+                    isSelected = isSelected,
+                    leadingContent = {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                        ) {
+                            MediaCoverThumbnail(
+                                item = group.coverItem,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    },
                     onClick = { onSelectGroup(group.folderPath) },
-                    modifier = Modifier.testTag("media_group_chip_${group.displayName}")
+                    modifier = Modifier.testTag("media_chip_${group.displayName}")
                 )
             }
         }
+    }
+}
 
-        if (activeGroup != null) {
-            val relativePath = formatRelativeFolderPath(activeGroup.folderPath, rootPath)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 10.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+@Composable
+private fun MediaFolderFilterChip(
+    label: String,
+    count: Int,
+    isSelected: Boolean,
+    leadingContent: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)
+    }
+    val contentColor = if (isSelected) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val borderColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+    }
+    val badgeBg = if (isSelected) {
+        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.22f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            leadingContent()
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 148.dp)
+            )
+            Surface(
+                shape = CircleShape,
+                color = badgeBg,
+                contentColor = contentColor
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = contentColor,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MediaFolderGroupsGrid(
+    quickFilter: QuickFilter,
+    totalCount: Int,
+    allPreviewCovers: List<FileItem>,
+    groups: List<MediaFolderGroup>,
+    isWideScreen: Boolean,
+    onSelectGroup: (String) -> Unit
+) {
+    val columns = if (isWideScreen) 4 else 2
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("media_folder_groups_grid"),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item(key = WorkspaceTab.ALL_MEDIA_GROUP_KEY) {
+            MediaAllAlbumCard(
+                quickFilter = quickFilter,
+                totalCount = totalCount,
+                covers = allPreviewCovers,
+                onClick = { onSelectGroup(WorkspaceTab.ALL_MEDIA_GROUP_KEY) },
+                modifier = Modifier.testTag("media_group_card_all")
+            )
+        }
+
+        items(groups, key = { it.folderPath }) { group ->
+            MediaFolderAlbumCard(
+                label = "${group.displayName}(${group.itemCount})",
+                coverItem = group.coverItem,
+                onClick = { onSelectGroup(group.folderPath) },
+                modifier = Modifier.testTag("media_group_card_${group.displayName}")
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaAllAlbumCard(
+    quickFilter: QuickFilter,
+    totalCount: Int,
+    covers: List<FileItem>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = Color(0xFF0E131D),
+        contentColor = Color.White,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(3.dp)
+                .clip(RoundedCornerShape(4.dp))
+        ) {
+            if (covers.size >= 4) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        MediaCoverThumbnail(item = covers[0], modifier = Modifier.weight(1f).fillMaxHeight())
+                        MediaCoverThumbnail(item = covers[1], modifier = Modifier.weight(1f).fillMaxHeight())
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        MediaCoverThumbnail(item = covers[2], modifier = Modifier.weight(1f).fillMaxHeight())
+                        MediaCoverThumbnail(item = covers[3], modifier = Modifier.weight(1f).fillMaxHeight())
+                    }
+                }
+            } else if (covers.isNotEmpty()) {
+                MediaCoverThumbnail(
+                    item = covers.first(),
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Folder,
+                        imageVector = if (quickFilter == QuickFilter.VIDEOS) {
+                            Icons.Filled.VideoLibrary
+                        } else {
+                            Icons.Filled.Collections
+                        },
                         contentDescription = null,
-                        tint = folderTint,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "$relativePath • ${activeGroup.itemCount} mục",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(44.dp)
                     )
                 }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xBD000000))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Tất cả($totalCount)",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaFolderAlbumCard(
+    label: String,
+    coverItem: FileItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = Color(0xFF0E131D),
+        contentColor = Color.White,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(3.dp)
+                .clip(RoundedCornerShape(4.dp))
+        ) {
+            MediaCoverThumbnail(
+                item = coverItem,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xBD000000))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaCoverThumbnail(
+    item: FileItem,
+    modifier: Modifier = Modifier
+) {
+    if (item.isImagePreviewable) {
+        AsyncImage(
+            model = File(item.path),
+            contentDescription = item.name,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else if (item.isVideoPreviewable) {
+        VideoCoverImage(
+            item = item,
+            modifier = modifier,
+            playBadgeSize = 32.dp
+        )
+    } else {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun MediaActiveGroupHeader(
+    selectedFolderPath: String,
+    activeGroup: MediaFolderGroup?,
+    totalCount: Int,
+    folderTint: Color,
+    rootPath: String,
+    onBackToGroups: () -> Unit,
+    onOpenSourceFolder: (folderPath: String, label: String) -> Unit
+) {
+    val isAll = selectedFolderPath == WorkspaceTab.ALL_MEDIA_GROUP_KEY || activeGroup == null
+    val title = if (isAll) "Tất cả ($totalCount)" else "${activeGroup?.displayName} (${activeGroup?.itemCount ?: 0})"
+    val subtitle = if (isAll) {
+        "Tất cả thư mục"
+    } else {
+        formatRelativeFolderPath(activeGroup?.folderPath.orEmpty(), rootPath)
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBackToGroups,
+                modifier = Modifier.testTag("media_group_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Quay lại danh sách nhóm",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!isAll && activeGroup != null) {
+                Spacer(modifier = Modifier.width(6.dp))
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
@@ -185,10 +545,16 @@ fun MediaFolderGroupBar(
                         .testTag("media_group_open_folder_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Filled.Folder,
+                            contentDescription = null,
+                            tint = folderTint,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Text(
                             text = "Mở thư mục",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
@@ -202,104 +568,6 @@ fun MediaFolderGroupBar(
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MediaGroupPillChip(
-    label: String,
-    count: Int,
-    selected: Boolean,
-    coverItem: FileItem?,
-    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector,
-    iconTint: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
-    }
-    val contentColor = if (selected) {
-        MaterialTheme.colorScheme.onPrimary
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-    }
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (coverItem != null && coverItem.isImagePreviewable) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                ) {
-                    AsyncImage(
-                        model = File(coverItem.path),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            } else {
-                Icon(
-                    imageVector = leadingIcon,
-                    contentDescription = null,
-                    tint = if (selected) contentColor else iconTint,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(7.dp))
-
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                ),
-                color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = if (selected) {
-                    contentColor.copy(alpha = 0.18f)
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-                },
-                contentColor = contentColor
-            ) {
-                Text(
-                    text = count.toString(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = contentColor,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                )
             }
         }
     }

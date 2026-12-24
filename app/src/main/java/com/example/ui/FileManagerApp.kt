@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -131,9 +132,9 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.ClipboardOperation
 import com.example.model.ClipboardState
+import com.example.model.DocumentSubFilter
 import com.example.model.FileItem
 import com.example.model.QuickFilter
-import com.example.model.StorageFolderStat
 import com.example.model.TabKind
 import com.example.model.ThemeMode
 import com.example.model.ViewDensity
@@ -145,15 +146,19 @@ import com.example.ui.components.CleanerScreen
 import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateTextFileDialog
 import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.DocumentFilterHeader
 import com.example.ui.components.EmptyDirectoryState
 import com.example.ui.components.FileActionsBottomSheet
 import com.example.ui.components.FileDetailsDialog
 import com.example.ui.components.FileGridTileByPreset
 import com.example.ui.components.FileRowByPreset
 import com.example.ui.components.InAppMediaViewerDialog
-import com.example.ui.components.MediaFolderGroupBar
+import com.example.ui.components.MediaActiveGroupHeader
+import com.example.ui.components.MediaFolderChipBar
+import com.example.ui.components.MediaFolderGroupsGrid
 import com.example.ui.components.OverviewScreen
 import com.example.ui.components.RenameDialog
+import com.example.ui.components.StorageAnalyzerScreen
 import com.example.ui.components.TabSwitcherBottomSheet
 import com.example.ui.components.ViewAndSortDialog
 import com.example.ui.components.buildMediaFolderGroups
@@ -251,6 +256,8 @@ fun FileManagerApp(
         state.detailsFile != null ||
         state.isSelectionMode ||
         activeTab.isSearchActive ||
+        (activeTab.supportsFolderGrouping && activeTab.selectedFolderGroupPath != null) ||
+        (activeTab.supportsDocumentSubFilters && activeTab.selectedDocumentSubFilter != null) ||
         activeTab.canNavigateUp ||
         activeTab.isClosable
 
@@ -416,6 +423,7 @@ fun FileManagerApp(
                                 onRefresh = { viewModel.refreshActiveTab() },
                                 onOpenViewAndSort = { showViewAndSortDialog = true },
                                 onOpenWindows = { showTabSwitcherSheet = true },
+                                onEnterSelectionMode = { viewModel.enterSelectionMode() },
                                 onSelectAll = { viewModel.selectAllVisible() },
                                 onOpenAppearance = { showAppearanceDialog = true },
                                 onEmptyTrash = { viewModel.emptyRecycleBin() }
@@ -469,32 +477,51 @@ fun FileManagerApp(
                                     onToggleItem = { viewModel.toggleCleanerItem(it) },
                                     onSelectAll = { viewModel.selectAllCleanerItems() },
                                     onClearSelection = { viewModel.clearCleanerSelection() },
-                                    onCleanConfirmed = { viewModel.cleanSelectedJunk() }
+                                    onCleanConfirmed = { viewModel.cleanSelectedJunk() },
+                                    onOpenItemLocation = { item ->
+                                        viewModel.openStorageInNewTab(path = item.parentPath)
+                                    },
+                                    onViewCleanerItem = { item ->
+                                        viewModel.openCleanerItem(item)
+                                    },
+                                    onCleanerItemDetails = { item ->
+                                        viewModel.showCleanerItemDetails(item)
+                                    }
                                 )
                             }
 
                             TabKind.ANALYZER -> {
-                                StorageAnalyzerTabContent(
-                                    stats = state.analyzerStats,
+                                StorageAnalyzerScreen(
+                                    analysis = state.comprehensiveAnalysis,
+                                    activeFilter = state.analyzeFilter,
                                     isLoading = state.isAnalyzerLoading,
-                                    totalBytes = state.storageSummary?.usedBytes ?: 0L,
                                     folderTint = folderTint,
+                                    onSelectFilter = { viewModel.setAnalyzeFilter(it) },
                                     onFolderClick = { stat ->
                                         val file = File(stat.path)
                                         if (file.isDirectory) {
                                             viewModel.openStorageInNewTab(stat.path, stat.name)
                                         }
+                                    },
+                                    onFileClick = { fileItem -> viewModel.onItemClick(fileItem) },
+                                    onDeleteItems = { paths, permanent ->
+                                        viewModel.deletePaths(paths, permanent)
                                     }
                                 )
                             }
 
                             TabKind.DIRECTORY, TabKind.CATEGORY, TabKind.RECYCLE_BIN -> {
+                                val usedPercent = ((state.storageSummary?.usedFraction ?: 0f) * 100f)
+                                    .toInt()
+                                    .coerceIn(0, 100)
                                 TabFileBrowserContent(
                                     tab = tab,
                                     viewPreset = state.preferences.viewPreset,
                                     selectedPaths = state.selectedPaths,
                                     favoritePaths = state.preferences.favoritePaths,
+                                    recentMediaFolderPaths = state.preferences.recentMediaFolderPaths,
                                     folderTint = folderTint,
+                                    storageUsedPercent = usedPercent,
                                     isSelectionMode = state.isSelectionMode,
                                     isWideScreen = isWide,
                                     onItemClick = { viewModel.onItemClick(it) },
@@ -508,6 +535,9 @@ fun FileManagerApp(
                                     onCreateFolderClick = { showCreateFolderDialog = true },
                                     onSelectFolderGroup = { folderPath ->
                                         viewModel.selectMediaFolderGroup(tab.id, folderPath)
+                                    },
+                                    onSelectDocumentSubFilter = { docFilter ->
+                                        viewModel.selectDocumentSubFilter(tab.id, docFilter)
                                     },
                                     onOpenSourceFolder = { path, label ->
                                         viewModel.openStorageInNewTab(path = path, label = label)
@@ -801,9 +831,15 @@ private fun EsStyleTopWorkspaceHeader(
                         )
                     }
                     Text(
-                        text = "${state.selectedPaths.size} đã chọn",
+                        text = if (state.selectedPaths.isEmpty()) {
+                            "Chạm để chọn từng mục"
+                        } else {
+                            "${state.selectedPaths.size} đã chọn"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onSelectAll) {
@@ -925,8 +961,13 @@ private fun EsStyleTopWorkspaceHeader(
                                 }
                             }
                         } else {
+                            val headerTitle = if (activeTab.supportsFolderGrouping && activeTab.selectedFolderGroupPath == null) {
+                                "${activeTab.rootLabel} • ${activeTab.title}"
+                            } else {
+                                activeTab.title
+                            }
                             Text(
-                                text = activeTab.title,
+                                text = headerTitle,
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
@@ -988,27 +1029,58 @@ private fun TabFileBrowserContent(
     viewPreset: ViewPreset,
     selectedPaths: Set<String>,
     favoritePaths: Set<String>,
+    recentMediaFolderPaths: List<String>,
     folderTint: Color,
+    storageUsedPercent: Int,
     isSelectionMode: Boolean,
     isWideScreen: Boolean,
     onItemClick: (FileItem) -> Unit,
     onItemLongClick: (FileItem) -> Unit,
     onCreateFolderClick: () -> Unit,
     onSelectFolderGroup: (String?) -> Unit,
+    onSelectDocumentSubFilter: (DocumentSubFilter?) -> Unit,
     onOpenSourceFolder: (folderPath: String, label: String) -> Unit
 ) {
-    val folderGroups = remember(tab.items, tab.rootLabel, tab.supportsFolderGrouping) {
+    val folderGroups = remember(
+        tab.items,
+        tab.rootLabel,
+        tab.supportsFolderGrouping,
+        recentMediaFolderPaths
+    ) {
         if (tab.supportsFolderGrouping) {
             buildMediaFolderGroups(
                 items = tab.items,
-                fallbackRootLabel = tab.rootLabel.ifBlank { "Local Data" }
+                fallbackRootLabel = tab.rootLabel.ifBlank { "Local Data" },
+                recentFolderPaths = recentMediaFolderPaths
             )
         } else {
             emptyList()
         }
     }
-    val visibleItems = remember(tab.items, tab.selectedFolderGroupPath, tab.supportsFolderGrouping) {
+    val visibleItems = remember(
+        tab.items,
+        tab.selectedFolderGroupPath,
+        tab.supportsFolderGrouping,
+        tab.selectedDocumentSubFilter,
+        tab.supportsDocumentSubFilters
+    ) {
         tab.displayedItems
+    }
+
+    val activeGroupPath = tab.selectedFolderGroupPath
+    val activeGroup = remember(folderGroups, activeGroupPath) {
+        if (activeGroupPath == null || activeGroupPath == WorkspaceTab.ALL_MEDIA_GROUP_KEY) {
+            null
+        } else {
+            folderGroups.firstOrNull { it.folderPath == activeGroupPath }
+        }
+    }
+    val allPreviewCovers = remember(folderGroups, tab.items) {
+        if (folderGroups.size >= 4) {
+            folderGroups.take(4).map { it.coverItem }
+        } else {
+            tab.items.take(1)
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1017,16 +1089,34 @@ private fun TabFileBrowserContent(
         }
 
         if (tab.supportsFolderGrouping && !tab.isSearchActive && tab.items.isNotEmpty()) {
-            val quickFilter = tab.quickFilter ?: QuickFilter.IMAGES
-            MediaFolderGroupBar(
-                quickFilter = quickFilter,
+            if (activeGroupPath != null) {
+                MediaActiveGroupHeader(
+                    selectedFolderPath = activeGroupPath,
+                    activeGroup = activeGroup,
+                    totalCount = tab.items.size,
+                    folderTint = folderTint,
+                    rootPath = tab.rootPath,
+                    onBackToGroups = { onSelectFolderGroup(null) },
+                    onOpenSourceFolder = onOpenSourceFolder
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            }
+            MediaFolderChipBar(
+                quickFilter = tab.quickFilter ?: QuickFilter.IMAGES,
                 totalCount = tab.items.size,
                 groups = folderGroups,
-                selectedFolderPath = tab.selectedFolderGroupPath,
-                folderTint = folderTint,
-                rootPath = tab.rootPath,
-                onSelectGroup = onSelectFolderGroup,
-                onOpenSourceFolder = onOpenSourceFolder
+                selectedFolderPath = activeGroupPath,
+                onSelectGroup = { key -> onSelectFolderGroup(key) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        }
+
+        if (tab.supportsDocumentSubFilters && !tab.isSearchActive) {
+            DocumentFilterHeader(
+                allItems = tab.items,
+                selectedSubFilter = tab.selectedDocumentSubFilter,
+                storageUsedPercent = storageUsedPercent,
+                onSelectSubFilter = onSelectDocumentSubFilter
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         }
@@ -1039,7 +1129,7 @@ private fun TabFileBrowserContent(
                 )
             }
 
-            !tab.isLoading && visibleItems.isEmpty() -> {
+            !tab.isLoading && tab.items.isEmpty() -> {
                 EmptyDirectoryState(
                     title = when {
                         tab.isSearchActive -> "Không tìm thấy kết quả"
@@ -1059,6 +1149,45 @@ private fun TabFileBrowserContent(
                         null
                     },
                     onActionClick = onCreateFolderClick
+                )
+            }
+
+            tab.isShowingMediaGroupGrid -> {
+                MediaFolderGroupsGrid(
+                    quickFilter = tab.quickFilter ?: QuickFilter.IMAGES,
+                    totalCount = tab.items.size,
+                    allPreviewCovers = allPreviewCovers,
+                    groups = folderGroups,
+                    isWideScreen = isWideScreen,
+                    onSelectGroup = { key -> onSelectFolderGroup(key) }
+                )
+            }
+
+            !tab.isLoading && visibleItems.isEmpty() -> {
+                val activeDocFilter = tab.selectedDocumentSubFilter
+                EmptyDirectoryState(
+                    title = when {
+                        tab.isSearchActive -> "Không tìm thấy kết quả"
+                        activeDocFilter != null -> "Chưa có tệp ${activeDocFilter.badgeLabel}"
+                        else -> "Nhóm đang trống"
+                    },
+                    subtitle = when {
+                        tab.isSearchActive -> "Thử từ khóa khác hoặc bật hiển thị tệp ẩn."
+                        activeDocFilter != null -> "Chọn loại tài liệu khác ở các thẻ phía trên hoặc bấm Tất cả."
+                        else -> "Không còn tệp nào trong thư mục này."
+                    },
+                    actionLabel = when {
+                        activeDocFilter != null -> "Xem tất cả tài liệu"
+                        tab.supportsFolderGrouping && activeGroupPath != null -> "Quay lại nhóm"
+                        else -> null
+                    },
+                    onActionClick = {
+                        if (activeDocFilter != null) {
+                            onSelectDocumentSubFilter(null)
+                        } else {
+                            onSelectFolderGroup(null)
+                        }
+                    }
                 )
             }
 
@@ -1108,100 +1237,6 @@ private fun TabFileBrowserContent(
                             onClick = { onItemClick(item) },
                             onLongClick = { onItemLongClick(item) }
                         )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StorageAnalyzerTabContent(
-    stats: List<StorageFolderStat>,
-    isLoading: Boolean,
-    totalBytes: Long,
-    folderTint: Color,
-    onFolderClick: (StorageFolderStat) -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (isLoading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-        if (!isLoading && stats.isEmpty()) {
-            EmptyDirectoryState(
-                title = "Chưa có dữ liệu phân tích",
-                subtitle = "Hãy cấp quyền bộ nhớ hoặc thêm tệp vào Kho riêng để phân tích."
-            )
-        } else {
-            val maxSize = (stats.maxOfOrNull { it.sizeBytes } ?: 1L).coerceAtLeast(1L)
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item {
-                    Text(
-                        text = "Dung lượng theo thư mục (Tổng đã dùng: ${Formatters.formatFileSize(totalBytes)})",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                items(stats, key = { it.path }) { stat ->
-                    val fraction = (stat.sizeBytes.toFloat() / maxSize.toFloat()).coerceIn(0.02f, 1f)
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onFolderClick(stat) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Folder,
-                                        contentDescription = null,
-                                        tint = folderTint,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = stat.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "${Formatters.formatFileSize(stat.sizeBytes)} • ${stat.itemCount} mục",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            LinearProgressIndicator(
-                                progress = { fraction },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(999.dp)),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
-                            )
-                        }
                     }
                 }
             }
@@ -1283,10 +1318,15 @@ private fun NormalBottomBar(
     onRefresh: () -> Unit,
     onOpenViewAndSort: () -> Unit,
     onOpenWindows: () -> Unit,
+    onEnterSelectionMode: () -> Unit,
     onSelectAll: () -> Unit,
     onOpenAppearance: () -> Unit,
     onEmptyTrash: () -> Unit
 ) {
+    val canSelectItemsInTab = (activeTab.kind == TabKind.DIRECTORY ||
+        activeTab.kind == TabKind.CATEGORY ||
+        activeTab.kind == TabKind.RECYCLE_BIN) && !activeTab.isShowingMediaGroupGrid
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1374,15 +1414,24 @@ private fun NormalBottomBar(
                     onDismissRequest = { onToggleMoreMenu(false) },
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
+                    if (canSelectItemsInTab) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_select_items), color = MaterialTheme.colorScheme.onSurface) },
+                            leadingIcon = { Icon(Icons.Filled.CheckBox, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                            onClick = { onToggleMoreMenu(false); onEnterSelectionMode() },
+                            modifier = Modifier.testTag("more_menu_select_items")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_select_all), color = MaterialTheme.colorScheme.onSurface) },
+                            leadingIcon = { Icon(Icons.Filled.SelectAll, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                            onClick = { onToggleMoreMenu(false); onSelectAll() },
+                            modifier = Modifier.testTag("more_menu_select_all")
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_windows), color = MaterialTheme.colorScheme.onSurface) },
                         leadingIcon = { Icon(Icons.Filled.Tab, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                         onClick = { onToggleMoreMenu(false); onOpenWindows() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_select_all), color = MaterialTheme.colorScheme.onSurface) },
-                        leadingIcon = { Icon(Icons.Filled.SelectAll, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
-                        onClick = { onToggleMoreMenu(false); onSelectAll() }
                     )
                     if (activeTab.kind == TabKind.RECYCLE_BIN) {
                         DropdownMenuItem(
@@ -1416,6 +1465,7 @@ private fun SelectionBottomBar(
     onDetails: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
+    val hasSelection = selectedCount > 0
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1426,6 +1476,7 @@ private fun SelectionBottomBar(
         BottomActionButton(
             icon = Icons.Filled.ContentCopy,
             label = stringResource(R.string.action_copy),
+            enabled = hasSelection,
             onClick = onCopy,
             modifier = Modifier
                 .weight(1f)
@@ -1434,6 +1485,7 @@ private fun SelectionBottomBar(
         BottomActionButton(
             icon = Icons.AutoMirrored.Filled.DriveFileMove,
             label = stringResource(R.string.action_move),
+            enabled = hasSelection,
             onClick = onMove,
             modifier = Modifier
                 .weight(1f)
@@ -1442,6 +1494,7 @@ private fun SelectionBottomBar(
         BottomActionButton(
             icon = Icons.Filled.Delete,
             label = stringResource(R.string.action_delete),
+            enabled = hasSelection,
             onClick = onDelete,
             modifier = Modifier
                 .weight(1f)
@@ -1469,20 +1522,22 @@ private fun SelectionBottomBar(
                 onDismissRequest = { onToggleMoreMenu(false) },
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_share), color = MaterialTheme.colorScheme.onSurface) },
-                    leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
-                    onClick = { onToggleMoreMenu(false); onShare() }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_favorite), color = MaterialTheme.colorScheme.onSurface) },
-                    onClick = { onToggleMoreMenu(false); onToggleFavorite() }
-                )
-                if (selectedCount == 1) {
+                if (hasSelection) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_details), color = MaterialTheme.colorScheme.onSurface) },
-                        onClick = { onToggleMoreMenu(false); onDetails() }
+                        text = { Text(stringResource(R.string.action_share), color = MaterialTheme.colorScheme.onSurface) },
+                        leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                        onClick = { onToggleMoreMenu(false); onShare() }
                     )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_favorite), color = MaterialTheme.colorScheme.onSurface) },
+                        onClick = { onToggleMoreMenu(false); onToggleFavorite() }
+                    )
+                    if (selectedCount == 1) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_details), color = MaterialTheme.colorScheme.onSurface) },
+                            onClick = { onToggleMoreMenu(false); onDetails() }
+                        )
+                    }
                 }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_select_all), color = MaterialTheme.colorScheme.onSurface) },
@@ -1498,12 +1553,18 @@ private fun BottomActionButton(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
+    val contentTint = if (enabled) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    }
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -1511,14 +1572,14 @@ private fun BottomActionButton(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = contentTint,
             modifier = Modifier.size(21.dp)
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-            color = MaterialTheme.colorScheme.onSurface,
+            color = contentTint,
             maxLines = 1,
             textAlign = TextAlign.Center
         )

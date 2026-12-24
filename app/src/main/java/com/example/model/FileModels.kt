@@ -24,7 +24,8 @@ enum class FileCategory {
             "mp3", "wav", "flac", "aac", "ogg", "m4a", "opus", "wma", "amr"
         )
         private val documentExtensions = setOf(
-            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "csv", "epub", "odt", "mobi"
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "csv",
+            "epub", "odt", "ods", "odp", "mobi", "azw", "azw3", "fb2", "djvu"
         )
         private val archiveExtensions = setOf(
             "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso"
@@ -70,10 +71,19 @@ data class FileItem(
         if (canWrite) "-rw" else "-r-"
     }
 ) {
+    val isPdfPreviewable: Boolean
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) == "pdf"
+
+    val isWordPreviewable: Boolean
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("doc", "docx", "odt", "rtf")
+
+    val isExcelPreviewable: Boolean
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("xls", "xlsx", "ods", "csv", "tsv")
+
     val isTextPreviewable: Boolean
         get() = !isDirectory && (
             category == FileCategory.CODE ||
-                extension.lowercase(Locale.ROOT) in setOf("txt", "md", "csv", "log", "json", "xml")
+                extension.lowercase(Locale.ROOT) in setOf("txt", "md", "log", "json", "xml")
             )
 
     val isImagePreviewable: Boolean
@@ -85,8 +95,17 @@ data class FileItem(
     val isAudioPreviewable: Boolean
         get() = !isDirectory && category == FileCategory.AUDIO
 
+    val isApkIconExtractable: Boolean
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) == "apk"
+
     val isInAppPreviewable: Boolean
-        get() = isImagePreviewable || isVideoPreviewable || isAudioPreviewable || isTextPreviewable
+        get() = isImagePreviewable ||
+            isVideoPreviewable ||
+            isAudioPreviewable ||
+            isPdfPreviewable ||
+            isWordPreviewable ||
+            isExcelPreviewable ||
+            isTextPreviewable
 }
 
 data class StorageSummary(
@@ -258,6 +277,64 @@ data class CleanerState(
     val selectedCount: Int get() = selectedPaths.size
 }
 
+enum class DocumentSubFilter(
+    val badgeLabel: String,
+    val subtitleVi: String,
+    val colorHex: Long,
+    val extensions: Set<String>
+) {
+    DOC("DOC", "Word", 0xFF2196F3, setOf("doc", "docx", "odt", "rtf")),
+    XLS("XLS", "Excel", 0xFF22C55E, setOf("xls", "xlsx", "csv", "ods")),
+    PPT("PPT", "Slide", 0xFFFF7043, setOf("ppt", "pptx", "odp")),
+    PDF("PDF", "PDF", 0xFFEF5350, setOf("pdf")),
+    TXT("TXT", "Văn bản", 0xFFF5B700, setOf("txt", "md", "log", "xml", "json", "ini", "conf")),
+    EBOOK("EBOOK", "Sách", 0xFF6366F1, setOf("epub", "mobi", "azw", "azw3", "fb2", "djvu"))
+}
+
+enum class AnalyzeFilter(val labelVi: String) {
+    INTERNAL("Bộ nhớ trong (Tất cả)"),
+    PICTURES("Phân tích Hình ảnh"),
+    MUSIC("Phân tích Nhạc"),
+    VIDEOS("Phân tích Video"),
+    DOCUMENTS("Phân tích Tài liệu"),
+    APPS("Phân tích Ứng dụng")
+}
+
+data class AnalyzeOverviewBreakdown(
+    val imagesBytes: Long = 0L,
+    val audioBytes: Long = 0L,
+    val videosBytes: Long = 0L,
+    val documentsBytes: Long = 0L,
+    val appsBytes: Long = 0L,
+    val othersBytes: Long = 0L,
+    val totalStorageBytes: Long = 0L,
+    val usedStorageBytes: Long = 0L,
+    val filteredBytes: Long = 0L,
+    val filteredFileCount: Int = 0
+) {
+    val usedPercent: Int
+        get() = if (totalStorageBytes > 0L) {
+            ((usedStorageBytes.toDouble() / totalStorageBytes.toDouble()) * 100.0)
+                .toInt()
+                .coerceIn(0, 100)
+        } else {
+            0
+        }
+}
+
+data class ComprehensiveStorageAnalysis(
+    val filter: AnalyzeFilter = AnalyzeFilter.INTERNAL,
+    val overview: AnalyzeOverviewBreakdown = AnalyzeOverviewBreakdown(),
+    val folderStats: List<StorageFolderStat> = emptyList(),
+    val largeFiles: List<FileItem> = emptyList(),
+    val recentFiles: List<FileItem> = emptyList(),
+    val emptyFolders: List<FileItem> = emptyList()
+) {
+    val totalFoldersBytes: Long get() = folderStats.sumOf { it.sizeBytes }
+    val totalLargeFilesBytes: Long get() = largeFiles.sumOf { it.sizeBytes }
+    val totalRecentFilesBytes: Long get() = recentFiles.sumOf { it.sizeBytes }
+}
+
 data class MediaFolderGroup(
     val folderPath: String,
     val displayName: String,
@@ -274,6 +351,7 @@ data class WorkspaceTab(
     val currentPath: String = "",
     val quickFilter: QuickFilter? = null,
     val selectedFolderGroupPath: String? = null,
+    val selectedDocumentSubFilter: DocumentSubFilter? = null,
     val items: List<FileItem> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
@@ -284,17 +362,39 @@ data class WorkspaceTab(
     val supportsFolderGrouping: Boolean
         get() = kind == TabKind.CATEGORY &&
             (quickFilter == QuickFilter.IMAGES || quickFilter == QuickFilter.VIDEOS)
+    val supportsDocumentSubFilters: Boolean
+        get() = kind == TabKind.CATEGORY && quickFilter == QuickFilter.DOCUMENTS
+    val isShowingMediaGroupGrid: Boolean
+        get() = supportsFolderGrouping && !isSearchActive && selectedFolderGroupPath == null
     val displayedItems: List<FileItem>
-        get() {
-            val groupPath = selectedFolderGroupPath
-            if (!supportsFolderGrouping || groupPath.isNullOrBlank()) return items
-            return items.filter { java.io.File(it.path).parent == groupPath }
+        get() = when {
+            supportsFolderGrouping -> {
+                val groupPath = selectedFolderGroupPath
+                if (groupPath.isNullOrBlank() || groupPath == ALL_MEDIA_GROUP_KEY) {
+                    items
+                } else {
+                    items.filter { java.io.File(it.path).parent == groupPath }
+                }
+            }
+            supportsDocumentSubFilters -> {
+                val docFilter = selectedDocumentSubFilter
+                if (docFilter == null) {
+                    items
+                } else {
+                    items.filter { it.extension.lowercase(Locale.ROOT) in docFilter.extensions }
+                }
+            }
+            else -> items
         }
     val canNavigateUp: Boolean
         get() = kind == TabKind.DIRECTORY &&
             currentPath.isNotBlank() &&
             rootPath.isNotBlank() &&
             java.io.File(currentPath).absolutePath != java.io.File(rootPath).absolutePath
+
+    companion object {
+        const val ALL_MEDIA_GROUP_KEY = "__ALL__"
+    }
 }
 
 data class StorageFolderStat(
@@ -328,5 +428,6 @@ data class UserPreferences(
     val customWallpaperPath: String? = null,
     val backgroundBlurDp: Float = 8f,
     val folderColor: FolderColorPreset = FolderColorPreset.GREEN,
-    val favoritePaths: Set<String> = emptySet()
+    val favoritePaths: Set<String> = emptySet(),
+    val recentMediaFolderPaths: List<String> = emptyList()
 )

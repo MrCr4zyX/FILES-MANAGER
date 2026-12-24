@@ -184,6 +184,33 @@ fun InAppMediaViewerDialog(
                 )
             }
 
+            item.isPdfPreviewable -> {
+                BuiltInPdfViewer(
+                    item = item,
+                    onDismiss = onDismiss,
+                    onOpenExternal = { onOpenExternal(item) },
+                    onShare = { onShare(item) }
+                )
+            }
+
+            item.isWordPreviewable -> {
+                BuiltInWordViewer(
+                    item = item,
+                    onDismiss = onDismiss,
+                    onOpenExternal = { onOpenExternal(item) },
+                    onShare = { onShare(item) }
+                )
+            }
+
+            item.isExcelPreviewable -> {
+                BuiltInExcelViewer(
+                    item = item,
+                    onDismiss = onDismiss,
+                    onOpenExternal = { onOpenExternal(item) },
+                    onShare = { onShare(item) }
+                )
+            }
+
             else -> {
                 BuiltInTextViewer(
                     item = item,
