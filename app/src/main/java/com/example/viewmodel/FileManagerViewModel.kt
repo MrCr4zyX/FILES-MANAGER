@@ -28,6 +28,7 @@ import com.example.model.UserPreferences
 import com.example.model.ViewPreset
 import com.example.model.WorkspaceTab
 import com.example.util.Formatters
+import com.example.util.VaultSecurityUtils
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -45,6 +46,7 @@ data class FileManagerUiState(
     val hasAllFilesPermission: Boolean = false,
     val primaryRootPath: String = "",
     val primaryRootLabel: String = "Local Data",
+    val personalSpacePath: String = "",
     val storageSummary: StorageSummary? = null,
     val categoryCounts: CategoryCounts = CategoryCounts(),
     val analyzerStats: List<StorageFolderStat> = emptyList(),
@@ -66,6 +68,7 @@ data class FileManagerUiState(
     val isExplicitSelectionMode: Boolean = false,
     val clipboard: ClipboardState? = null,
     val preferences: UserPreferences = UserPreferences(),
+    val isVaultUnlocked: Boolean = false,
     val previewFile: FileItem? = null,
     val previewPlaylist: List<FileItem> = emptyList(),
     val previewTextContent: String? = null,
@@ -160,6 +163,7 @@ class FileManagerViewModel(
                     hasAllFilesPermission = hasFullAccess,
                     primaryRootPath = primaryRoot.absolutePath,
                     primaryRootLabel = rootLabel,
+                    personalSpacePath = fileRepository.getPersonalSpaceRoot().absolutePath,
                     storageSummary = summary,
                     quickDirectories = quickDirs,
                     tabs = updatedTabs
@@ -757,7 +761,10 @@ class FileManagerViewModel(
             item.isAudioPreviewable ||
             item.isPdfPreviewable ||
             item.isWordPreviewable ||
-            item.isExcelPreviewable
+            item.isExcelPreviewable ||
+            item.isPptPreviewable ||
+            item.isEpubPreviewable ||
+            item.isZipPreviewable
         ) {
             _uiState.update {
                 it.copy(
@@ -891,6 +898,108 @@ class FileManagerViewModel(
                     emitMessage(error.message ?: "Đổi tên thất bại.")
                 }
             )
+        }
+    }
+
+    fun batchRename(renamePairs: List<Pair<String, String>>) {
+        if (renamePairs.isEmpty()) return
+        viewModelScope.launch {
+            fileRepository.batchRenameFiles(renamePairs).fold(
+                onSuccess = { count ->
+                    renamePairs.forEach { (oldPath, newName) ->
+                        val parent = File(oldPath).parentFile
+                        if (parent != null) {
+                            preferencesRepository.updateFavoritePath(oldPath, File(parent, newName).absolutePath)
+                        }
+                    }
+                    clearSelection()
+                    reloadAllContentTabs()
+                    refreshCategoryCounts()
+                    emitMessage("Đã đổi tên $count mục.")
+                },
+                onFailure = { error ->
+                    emitMessage(error.message ?: "Đổi tên hàng loạt thất bại.")
+                }
+            )
+        }
+    }
+
+    fun extractZipFile(item: FileItem, createSubfolder: Boolean) {
+        val zipFile = File(item.path)
+        val parentDir = zipFile.parentFile ?: File(
+            _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
+        )
+        val baseName = item.name.substringBeforeLast('.').ifBlank { "Archive" }
+        val destinationDir = if (createSubfolder) File(parentDir, baseName) else parentDir
+
+        viewModelScope.launch {
+            fileRepository.extractZip(zipFile, destinationDir).fold(
+                onSuccess = { count ->
+                    closePreview()
+                    reloadAllContentTabs()
+                    refreshStorageAndCounts()
+                    val folderNote = if (createSubfolder) " vào thư mục \"${destinationDir.name}\"" else ""
+                    emitMessage("Đã giải nén $count tệp$folderNote.")
+                },
+                onFailure = { error ->
+                    emitMessage(error.message ?: "Giải nén ZIP thất bại.")
+                }
+            )
+        }
+    }
+
+    fun compressItemsToZip(paths: Collection<String>, zipName: String) {
+        if (paths.isEmpty()) return
+        val active = _uiState.value.activeTab
+        val firstParent = File(paths.first()).parentFile
+        val destDir = when {
+            active.kind == TabKind.DIRECTORY && active.currentPath.isNotBlank() -> File(active.currentPath)
+            firstParent != null && firstParent.exists() -> firstParent
+            else -> File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+        }
+        viewModelScope.launch {
+            fileRepository.compressToZip(paths, zipName, destDir).fold(
+                onSuccess = { outZip ->
+                    clearSelection()
+                    reloadAllContentTabs()
+                    refreshStorageAndCounts()
+                    emitMessage("Đã nén thành \"${outZip.name}\".")
+                },
+                onFailure = { error ->
+                    emitMessage(error.message ?: "Nén ZIP thất bại.")
+                }
+            )
+        }
+    }
+
+    fun unlockVault() {
+        _uiState.update { it.copy(isVaultUnlocked = true) }
+    }
+
+    fun lockVault() {
+        _uiState.update { it.copy(isVaultUnlocked = false) }
+    }
+
+    fun setVaultPin(pin: String?) {
+        viewModelScope.launch {
+            if (pin == null) {
+                preferencesRepository.setVaultPinHash(null)
+                preferencesRepository.setVaultBiometricEnabled(false)
+                _uiState.update { it.copy(isVaultUnlocked = false) }
+                emitMessage("Đã tắt khóa Kho riêng.")
+            } else {
+                val hash = VaultSecurityUtils.hashPin(pin)
+                preferencesRepository.setVaultPinHash(hash)
+                _uiState.update { it.copy(isVaultUnlocked = true) }
+                emitMessage("Đã bật mã PIN bảo vệ Kho riêng.")
+            }
+        }
+    }
+
+    fun setVaultBiometric(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setVaultBiometricEnabled(enabled)
+            emitMessage(if (enabled) "Đã bật mở khóa bằng vân tay / khuôn mặt." else "Đã tắt mở khóa sinh trắc học.")
         }
     }
 

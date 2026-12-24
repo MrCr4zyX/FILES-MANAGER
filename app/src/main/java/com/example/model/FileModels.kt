@@ -80,6 +80,15 @@ data class FileItem(
     val isExcelPreviewable: Boolean
         get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("xls", "xlsx", "ods", "csv", "tsv")
 
+    val isZipPreviewable: Boolean
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) == "zip"
+
+    val isPptPreviewable: Boolean
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("ppt", "pptx", "odp")
+
+    val isEpubPreviewable: Boolean
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) == "epub"
+
     val isTextPreviewable: Boolean
         get() = !isDirectory && (
             category == FileCategory.CODE ||
@@ -105,8 +114,19 @@ data class FileItem(
             isPdfPreviewable ||
             isWordPreviewable ||
             isExcelPreviewable ||
+            isPptPreviewable ||
+            isEpubPreviewable ||
+            isZipPreviewable ||
             isTextPreviewable
 }
+
+data class ZipEntryNode(
+    val entryName: String,
+    val displayName: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val compressedSizeBytes: Long
+)
 
 data class StorageSummary(
     val rootPath: String,
@@ -429,5 +449,9 @@ data class UserPreferences(
     val backgroundBlurDp: Float = 8f,
     val folderColor: FolderColorPreset = FolderColorPreset.GREEN,
     val favoritePaths: Set<String> = emptySet(),
-    val recentMediaFolderPaths: List<String> = emptyList()
-)
+    val recentMediaFolderPaths: List<String> = emptyList(),
+    val vaultPinHash: String? = null,
+    val vaultBiometricEnabled: Boolean = false
+) {
+    val isVaultLockedEnabled: Boolean get() = !vaultPinHash.isNullOrBlank()
+}

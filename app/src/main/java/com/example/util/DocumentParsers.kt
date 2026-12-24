@@ -1059,7 +1059,8 @@ object DocumentParsers {
     }
 
     private fun mergeAdjacentSpans(spans: List<WordSpanStyle>): List<WordSpanStyle> {
-        if (spans.size <= 1) return spans
+        if (spans.isEmpty()) return emptyList()
+        if (spans.size == 1) return spans.toList()
         val merged = mutableListOf<WordSpanStyle>()
         for (span in spans) {
             val prev = merged.lastOrNull()

@@ -40,6 +40,8 @@ class PreferencesRepository(private val context: Context) {
         val FOLDER_COLOR = stringPreferencesKey("folder_color")
         val FAVORITE_PATHS = stringSetPreferencesKey("favorite_paths")
         val RECENT_MEDIA_FOLDERS = stringPreferencesKey("recent_media_folders")
+        val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
+        val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userPreferencesDataStore.data.map { prefs ->
@@ -66,7 +68,9 @@ class PreferencesRepository(private val context: Context) {
                 ?.split('\n')
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
-                ?: emptyList()
+                ?: emptyList(),
+            vaultPinHash = prefs[Keys.VAULT_PIN_HASH]?.takeIf { it.isNotBlank() },
+            vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false
         )
     }
 
@@ -175,6 +179,23 @@ class PreferencesRepository(private val context: Context) {
                 ?: emptyList()
             val updated = (listOf(normalized) + existing).take(40)
             prefs[Keys.RECENT_MEDIA_FOLDERS] = updated.joinToString("\n")
+        }
+    }
+
+    suspend fun setVaultPinHash(pinHash: String?) {
+        context.userPreferencesDataStore.edit { prefs ->
+            if (pinHash.isNullOrBlank()) {
+                prefs.remove(Keys.VAULT_PIN_HASH)
+                prefs[Keys.VAULT_BIOMETRIC_ENABLED] = false
+            } else {
+                prefs[Keys.VAULT_PIN_HASH] = pinHash
+            }
+        }
+    }
+
+    suspend fun setVaultBiometricEnabled(enabled: Boolean) {
+        context.userPreferencesDataStore.edit { prefs ->
+            prefs[Keys.VAULT_BIOMETRIC_ENABLED] = enabled
         }
     }
 }

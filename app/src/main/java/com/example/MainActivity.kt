@@ -2,10 +2,10 @@ package com.example
 
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.FileRepository
@@ -14,7 +14,7 @@ import com.example.ui.FileManagerApp
 import com.example.ui.theme.TepSachTheme
 import com.example.viewmodel.FileManagerViewModel
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val fileRepository by lazy { FileRepository(applicationContext) }
     private val preferencesRepository by lazy { PreferencesRepository(applicationContext) }

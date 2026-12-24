@@ -61,9 +61,11 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
@@ -75,6 +77,7 @@ import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -142,9 +145,11 @@ import com.example.model.ViewPreset
 import com.example.model.ViewStyle
 import com.example.model.WorkspaceTab
 import com.example.ui.components.AppearanceSettingsDialog
+import com.example.ui.components.BatchRenameDialog
 import com.example.ui.components.CleanerScreen
 import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateTextFileDialog
+import com.example.ui.components.CreateZipDialog
 import com.example.ui.components.DeleteConfirmDialog
 import com.example.ui.components.DocumentFilterHeader
 import com.example.ui.components.EmptyDirectoryState
@@ -160,6 +165,8 @@ import com.example.ui.components.OverviewScreen
 import com.example.ui.components.RenameDialog
 import com.example.ui.components.StorageAnalyzerScreen
 import com.example.ui.components.TabSwitcherBottomSheet
+import com.example.ui.components.VaultLockGateOverlay
+import com.example.ui.components.VaultSecurityDialog
 import com.example.ui.components.ViewAndSortDialog
 import com.example.ui.components.buildMediaFolderGroups
 import com.example.util.FileIntents
@@ -184,6 +191,8 @@ fun FileManagerApp(
 
     var actionSheetItem by remember { mutableStateOf<FileItem?>(null) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
+    var batchRenameTargets by remember { mutableStateOf<List<FileItem>?>(null) }
+    var zipTargets by remember { mutableStateOf<List<String>?>(null) }
     var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateTextFileDialog by remember { mutableStateOf(false) }
@@ -192,6 +201,7 @@ fun FileManagerApp(
     var showViewAndSortDialog by remember { mutableStateOf(false) }
     var showTabSwitcherSheet by remember { mutableStateOf(false) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
+    var showVaultSecurityDialog by remember { mutableStateOf(false) }
 
     val wallpaperPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -321,6 +331,10 @@ fun FileManagerApp(
                 onOpenAppearance = {
                     scope.launch { drawerState.close() }
                     showAppearanceDialog = true
+                },
+                onOpenVaultSecurity = {
+                    scope.launch { drawerState.close() }
+                    showVaultSecurityDialog = true
                 }
             )
         }
@@ -354,80 +368,100 @@ fun FileManagerApp(
                     )
                 },
                 bottomBar = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
-                            .navigationBarsPadding()
-                    ) {
-                        AnimatedVisibility(
-                            visible = state.clipboard != null,
-                            enter = slideInVertically { it } + fadeIn(),
-                            exit = slideOutVertically { it } + fadeOut()
+                    val activeIsVaultLocked = isVaultDirectoryTab(activeTab, state.personalSpacePath) &&
+                        state.preferences.isVaultLockedEnabled &&
+                        !state.isVaultUnlocked
+                    if (!activeIsVaultLocked) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+                                .navigationBarsPadding()
                         ) {
-                            state.clipboard?.let { clip ->
-                                LinkedClipboardBar(
-                                    clipboard = clip,
-                                    canPasteHere = activeTab.kind == TabKind.DIRECTORY,
-                                    activeTabTitle = activeTab.title,
-                                    onPaste = { viewModel.pasteClipboardHere() },
-                                    onCancel = { viewModel.clearClipboard() }
+                            AnimatedVisibility(
+                                visible = state.clipboard != null,
+                                enter = slideInVertically { it } + fadeIn(),
+                                exit = slideOutVertically { it } + fadeOut()
+                            ) {
+                                state.clipboard?.let { clip ->
+                                    LinkedClipboardBar(
+                                        clipboard = clip,
+                                        canPasteHere = activeTab.kind == TabKind.DIRECTORY,
+                                        activeTabTitle = activeTab.title,
+                                        onPaste = { viewModel.pasteClipboardHere() },
+                                        onCancel = { viewModel.clearClipboard() }
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                            if (state.isSelectionMode) {
+                                SelectionBottomBar(
+                                    selectedCount = state.selectedPaths.size,
+                                    showMoreMenu = showMoreMenu,
+                                    onToggleMoreMenu = { showMoreMenu = it },
+                                    onCopy = {
+                                        viewModel.stageClipboard(state.selectedPaths, ClipboardOperation.COPY)
+                                    },
+                                    onMove = {
+                                        viewModel.stageClipboard(state.selectedPaths, ClipboardOperation.MOVE)
+                                    },
+                                    onDelete = { deleteTargets = state.selectedPaths.toList() },
+                                    onRename = {
+                                        if (state.selectedPaths.size == 1) {
+                                            val path = state.selectedPaths.first()
+                                            renameTarget = activeTab.items.firstOrNull { it.path == path }
+                                        }
+                                    },
+                                    onBatchRename = {
+                                        val targets = activeTab.displayedItems.filter { it.path in state.selectedPaths }
+                                        if (targets.size >= 2) {
+                                            batchRenameTargets = targets
+                                        }
+                                    },
+                                    onCompressZip = {
+                                        if (state.selectedPaths.isNotEmpty()) {
+                                            zipTargets = state.selectedPaths.toList()
+                                        }
+                                    },
+                                    onShare = { viewModel.shareItems(state.selectedPaths) },
+                                    onSelectAll = { viewModel.selectAllVisible() },
+                                    onDetails = {
+                                        if (state.selectedPaths.size == 1) {
+                                            val path = state.selectedPaths.first()
+                                            activeTab.items.firstOrNull { it.path == path }?.let {
+                                                viewModel.showDetails(it)
+                                            }
+                                        }
+                                    },
+                                    onToggleFavorite = {
+                                        state.selectedPaths.forEach { viewModel.toggleFavorite(it) }
+                                    }
+                                )
+                            } else {
+                                NormalBottomBar(
+                                    activeTab = activeTab,
+                                    isVaultPinEnabled = state.preferences.isVaultLockedEnabled,
+                                    isVaultUnlocked = state.isVaultUnlocked,
+                                    showCreateMenu = showCreateMenu,
+                                    showMoreMenu = showMoreMenu,
+                                    onToggleCreateMenu = { showCreateMenu = it },
+                                    onToggleMoreMenu = { showMoreMenu = it },
+                                    onNewFolder = { showCreateFolderDialog = true },
+                                    onNewTextFile = { showCreateTextFileDialog = true },
+                                    onSearch = { viewModel.openSearchInActiveTab() },
+                                    onRefresh = { viewModel.refreshActiveTab() },
+                                    onOpenViewAndSort = { showViewAndSortDialog = true },
+                                    onOpenWindows = { showTabSwitcherSheet = true },
+                                    onEnterSelectionMode = { viewModel.enterSelectionMode() },
+                                    onSelectAll = { viewModel.selectAllVisible() },
+                                    onOpenAppearance = { showAppearanceDialog = true },
+                                    onOpenVaultSecurity = { showVaultSecurityDialog = true },
+                                    onLockVault = { viewModel.lockVault() },
+                                    onEmptyTrash = { viewModel.emptyRecycleBin() }
                                 )
                             }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                        if (state.isSelectionMode) {
-                            SelectionBottomBar(
-                                selectedCount = state.selectedPaths.size,
-                                showMoreMenu = showMoreMenu,
-                                onToggleMoreMenu = { showMoreMenu = it },
-                                onCopy = {
-                                    viewModel.stageClipboard(state.selectedPaths, ClipboardOperation.COPY)
-                                },
-                                onMove = {
-                                    viewModel.stageClipboard(state.selectedPaths, ClipboardOperation.MOVE)
-                                },
-                                onDelete = { deleteTargets = state.selectedPaths.toList() },
-                                onRename = {
-                                    if (state.selectedPaths.size == 1) {
-                                        val path = state.selectedPaths.first()
-                                        renameTarget = activeTab.items.firstOrNull { it.path == path }
-                                    }
-                                },
-                                onShare = { viewModel.shareItems(state.selectedPaths) },
-                                onSelectAll = { viewModel.selectAllVisible() },
-                                onDetails = {
-                                    if (state.selectedPaths.size == 1) {
-                                        val path = state.selectedPaths.first()
-                                        activeTab.items.firstOrNull { it.path == path }?.let {
-                                            viewModel.showDetails(it)
-                                        }
-                                    }
-                                },
-                                onToggleFavorite = {
-                                    state.selectedPaths.forEach { viewModel.toggleFavorite(it) }
-                                }
-                            )
-                        } else {
-                            NormalBottomBar(
-                                activeTab = activeTab,
-                                showCreateMenu = showCreateMenu,
-                                showMoreMenu = showMoreMenu,
-                                onToggleCreateMenu = { showCreateMenu = it },
-                                onToggleMoreMenu = { showMoreMenu = it },
-                                onNewFolder = { showCreateFolderDialog = true },
-                                onNewTextFile = { showCreateTextFileDialog = true },
-                                onSearch = { viewModel.openSearchInActiveTab() },
-                                onRefresh = { viewModel.refreshActiveTab() },
-                                onOpenViewAndSort = { showViewAndSortDialog = true },
-                                onOpenWindows = { showTabSwitcherSheet = true },
-                                onEnterSelectionMode = { viewModel.enterSelectionMode() },
-                                onSelectAll = { viewModel.selectAllVisible() },
-                                onOpenAppearance = { showAppearanceDialog = true },
-                                onEmptyTrash = { viewModel.emptyRecycleBin() }
-                            )
                         }
                     }
                 }
@@ -511,38 +545,57 @@ fun FileManagerApp(
                             }
 
                             TabKind.DIRECTORY, TabKind.CATEGORY, TabKind.RECYCLE_BIN -> {
-                                val usedPercent = ((state.storageSummary?.usedFraction ?: 0f) * 100f)
-                                    .toInt()
-                                    .coerceIn(0, 100)
-                                TabFileBrowserContent(
-                                    tab = tab,
-                                    viewPreset = state.preferences.viewPreset,
-                                    selectedPaths = state.selectedPaths,
-                                    favoritePaths = state.preferences.favoritePaths,
-                                    recentMediaFolderPaths = state.preferences.recentMediaFolderPaths,
-                                    folderTint = folderTint,
-                                    storageUsedPercent = usedPercent,
-                                    isSelectionMode = state.isSelectionMode,
-                                    isWideScreen = isWide,
-                                    onItemClick = { viewModel.onItemClick(it) },
-                                    onItemLongClick = { item ->
-                                        if (state.isSelectionMode) {
-                                            viewModel.toggleSelection(item.path)
-                                        } else {
-                                            actionSheetItem = item
+                                val isVaultLockedHere = isVaultDirectoryTab(tab, state.personalSpacePath) &&
+                                    state.preferences.isVaultLockedEnabled &&
+                                    !state.isVaultUnlocked
+
+                                if (isVaultLockedHere) {
+                                    VaultLockGateOverlay(
+                                        storedPinHash = state.preferences.vaultPinHash.orEmpty(),
+                                        biometricEnabled = state.preferences.vaultBiometricEnabled,
+                                        onUnlockSuccess = { viewModel.unlockVault() },
+                                        onExitTab = {
+                                            if (tab.isClosable) {
+                                                viewModel.closeTab(pageIndex)
+                                            } else {
+                                                viewModel.selectTab(0)
+                                            }
                                         }
-                                    },
-                                    onCreateFolderClick = { showCreateFolderDialog = true },
-                                    onSelectFolderGroup = { folderPath ->
-                                        viewModel.selectMediaFolderGroup(tab.id, folderPath)
-                                    },
-                                    onSelectDocumentSubFilter = { docFilter ->
-                                        viewModel.selectDocumentSubFilter(tab.id, docFilter)
-                                    },
-                                    onOpenSourceFolder = { path, label ->
-                                        viewModel.openStorageInNewTab(path = path, label = label)
-                                    }
-                                )
+                                    )
+                                } else {
+                                    val usedPercent = ((state.storageSummary?.usedFraction ?: 0f) * 100f)
+                                        .toInt()
+                                        .coerceIn(0, 100)
+                                    TabFileBrowserContent(
+                                        tab = tab,
+                                        viewPreset = state.preferences.viewPreset,
+                                        selectedPaths = state.selectedPaths,
+                                        favoritePaths = state.preferences.favoritePaths,
+                                        recentMediaFolderPaths = state.preferences.recentMediaFolderPaths,
+                                        folderTint = folderTint,
+                                        storageUsedPercent = usedPercent,
+                                        isSelectionMode = state.isSelectionMode,
+                                        isWideScreen = isWide,
+                                        onItemClick = { viewModel.onItemClick(it) },
+                                        onItemLongClick = { item ->
+                                            if (state.isSelectionMode) {
+                                                viewModel.toggleSelection(item.path)
+                                            } else {
+                                                actionSheetItem = item
+                                            }
+                                        },
+                                        onCreateFolderClick = { showCreateFolderDialog = true },
+                                        onSelectFolderGroup = { folderPath ->
+                                            viewModel.selectMediaFolderGroup(tab.id, folderPath)
+                                        },
+                                        onSelectDocumentSubFilter = { docFilter ->
+                                            viewModel.selectDocumentSubFilter(tab.id, docFilter)
+                                        },
+                                        onOpenSourceFolder = { path, label ->
+                                            viewModel.openStorageInNewTab(path = path, label = label)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -565,6 +618,7 @@ fun FileManagerApp(
             onRename = { renameTarget = item },
             onCopy = { viewModel.stageClipboard(setOf(item.path), ClipboardOperation.COPY) },
             onMove = { viewModel.stageClipboard(setOf(item.path), ClipboardOperation.MOVE) },
+            onCompressZip = { zipTargets = listOf(item.path) },
             onDetails = { viewModel.showDetails(item) },
             onDelete = { deleteTargets = listOf(item.path) }
         )
@@ -630,6 +684,39 @@ fun FileManagerApp(
         )
     }
 
+    batchRenameTargets?.let { items ->
+        BatchRenameDialog(
+            items = items,
+            onDismiss = { batchRenameTargets = null },
+            onConfirm = { pairs -> viewModel.batchRename(pairs) }
+        )
+    }
+
+    zipTargets?.let { paths ->
+        val defaultName = if (paths.size == 1) {
+            "${File(paths.first()).nameWithoutExtension.ifBlank { File(paths.first()).name }}.zip"
+        } else {
+            "Archive_${paths.size}_items.zip"
+        }
+        CreateZipDialog(
+            selectedCount = paths.size,
+            defaultZipName = defaultName,
+            onDismiss = { zipTargets = null },
+            onConfirm = { zipName -> viewModel.compressItemsToZip(paths, zipName) }
+        )
+    }
+
+    if (showVaultSecurityDialog) {
+        VaultSecurityDialog(
+            isPinEnabled = state.preferences.isVaultLockedEnabled,
+            isBiometricEnabled = state.preferences.vaultBiometricEnabled,
+            onDismiss = { showVaultSecurityDialog = false },
+            onSetPin = { newPin -> viewModel.setVaultPin(newPin) },
+            onDisablePin = { viewModel.setVaultPin(null) },
+            onToggleBiometric = { enabled -> viewModel.setVaultBiometric(enabled) }
+        )
+    }
+
     deleteTargets?.let { paths ->
         val singleName = if (paths.size == 1) File(paths.first()).name else null
         DeleteConfirmDialog(
@@ -654,13 +741,21 @@ fun FileManagerApp(
             playlist = state.previewPlaylist,
             textContent = state.previewTextContent,
             isLoading = state.isPreviewLoading,
+            folderTint = folderTint,
             onDismiss = { viewModel.closePreview() },
             onSelectItem = { viewModel.selectPreviewItem(it) },
             onOpenExternal = { viewModel.openExternally(it) },
             onShare = { viewModel.shareItems(listOf(it.path)) },
-            onSaveText = { updated -> viewModel.savePreviewText(updated) }
+            onSaveText = { updated -> viewModel.savePreviewText(updated) },
+            onExtractZip = { item, createSubfolder -> viewModel.extractZipFile(item, createSubfolder) }
         )
     }
+}
+
+private fun isVaultDirectoryTab(tab: WorkspaceTab, personalSpacePath: String): Boolean {
+    if (tab.kind != TabKind.DIRECTORY || personalSpacePath.isBlank()) return false
+    return tab.currentPath == personalSpacePath ||
+        tab.currentPath.startsWith("$personalSpacePath${File.separator}")
 }
 
 @Composable
@@ -1308,6 +1403,8 @@ private fun LinkedClipboardBar(
 @Composable
 private fun NormalBottomBar(
     activeTab: WorkspaceTab,
+    isVaultPinEnabled: Boolean,
+    isVaultUnlocked: Boolean,
     showCreateMenu: Boolean,
     showMoreMenu: Boolean,
     onToggleCreateMenu: (Boolean) -> Unit,
@@ -1321,6 +1418,8 @@ private fun NormalBottomBar(
     onEnterSelectionMode: () -> Unit,
     onSelectAll: () -> Unit,
     onOpenAppearance: () -> Unit,
+    onOpenVaultSecurity: () -> Unit,
+    onLockVault: () -> Unit,
     onEmptyTrash: () -> Unit
 ) {
     val canSelectItemsInTab = (activeTab.kind == TabKind.DIRECTORY ||
@@ -1440,6 +1539,18 @@ private fun NormalBottomBar(
                             onClick = { onToggleMoreMenu(false); onEmptyTrash() }
                         )
                     }
+                    if (isVaultPinEnabled && isVaultUnlocked) {
+                        DropdownMenuItem(
+                            text = { Text("Khóa lại Kho riêng", color = MaterialTheme.colorScheme.onSurface) },
+                            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                            onClick = { onToggleMoreMenu(false); onLockVault() }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Bảo mật Kho riêng (PIN)", color = MaterialTheme.colorScheme.onSurface) },
+                        leadingIcon = { Icon(Icons.Filled.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                        onClick = { onToggleMoreMenu(false); onOpenVaultSecurity() }
+                    )
                     DropdownMenuItem(
                         text = { Text("Giao diện & Hình nền", color = MaterialTheme.colorScheme.onSurface) },
                         leadingIcon = { Icon(Icons.Filled.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
@@ -1460,6 +1571,8 @@ private fun SelectionBottomBar(
     onMove: () -> Unit,
     onDelete: () -> Unit,
     onRename: () -> Unit,
+    onBatchRename: () -> Unit,
+    onCompressZip: () -> Unit,
     onShare: () -> Unit,
     onSelectAll: () -> Unit,
     onDetails: () -> Unit,
@@ -1509,6 +1622,15 @@ private fun SelectionBottomBar(
                     .weight(1f)
                     .testTag("selection_rename_button")
             )
+        } else if (selectedCount >= 2) {
+            BottomActionButton(
+                icon = Icons.Filled.DriveFileRenameOutline,
+                label = "Đổi tên loạt",
+                onClick = onBatchRename,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("selection_batch_rename_button")
+            )
         }
         Box(modifier = Modifier.weight(1f)) {
             BottomActionButton(
@@ -1523,6 +1645,12 @@ private fun SelectionBottomBar(
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 if (hasSelection) {
+                    DropdownMenuItem(
+                        text = { Text("Nén thành .zip", color = MaterialTheme.colorScheme.onSurface) },
+                        leadingIcon = { Icon(Icons.Filled.FolderZip, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                        onClick = { onToggleMoreMenu(false); onCompressZip() },
+                        modifier = Modifier.testTag("selection_compress_zip_menu")
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_share), color = MaterialTheme.colorScheme.onSurface) },
                         leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
@@ -1596,7 +1724,8 @@ private fun AppNavigationDrawerContent(
     onOpenRecycleBin: () -> Unit,
     onOpenAnalyzer: () -> Unit,
     onOpenCleaner: () -> Unit,
-    onOpenAppearance: () -> Unit
+    onOpenAppearance: () -> Unit,
+    onOpenVaultSecurity: () -> Unit
 ) {
     ModalDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.surface,
@@ -1641,6 +1770,13 @@ private fun AppNavigationDrawerContent(
                 selected = false,
                 onClick = onOpenPersonalSpace,
                 icon = { Icon(Icons.Filled.FolderSpecial, contentDescription = null) },
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+            NavigationDrawerItem(
+                label = { Text("Bảo mật Kho riêng (PIN)") },
+                selected = false,
+                onClick = onOpenVaultSecurity,
+                icon = { Icon(Icons.Filled.Shield, contentDescription = null) },
                 modifier = Modifier.padding(horizontal = 12.dp)
             )
 

@@ -21,6 +21,7 @@ import com.example.model.SortDirection
 import com.example.model.SortOption
 import com.example.model.StorageFolderStat
 import com.example.model.StorageSummary
+import com.example.model.ZipEntryNode
 import com.example.util.FileIntents
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -28,9 +29,15 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 class FileRepository(private val context: Context) {
 
@@ -1305,6 +1312,164 @@ class FileRepository(private val context: Context) {
         }
         return items.sortedWith(compareBy<FileItem> { !it.isDirectory }.then(directionalComparator))
     }
+
+    suspend fun listZipEntries(zipFile: File): Result<List<ZipEntryNode>> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(zipFile.exists() && zipFile.isFile) { "Tệp ZIP không tồn tại." }
+            val result = mutableListOf<ZipEntryNode>()
+            ZipFile(zipFile).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    currentCoroutineContext().ensureActive()
+                    val entry = entries.nextElement()
+                    if (entry.name.startsWith("__MACOSX/")) continue
+                    val normalizedName = entry.name.trimEnd('/')
+                    if (normalizedName.isEmpty()) continue
+                    val displayName = normalizedName.substringAfterLast('/')
+                    result.add(
+                        ZipEntryNode(
+                            entryName = entry.name,
+                            displayName = displayName,
+                            isDirectory = entry.isDirectory,
+                            sizeBytes = entry.size.coerceAtLeast(0L),
+                            compressedSizeBytes = entry.compressedSize.coerceAtLeast(0L)
+                        )
+                    )
+                }
+            }
+            result.sortedWith(
+                compareBy<ZipEntryNode> { !it.isDirectory }
+                    .thenBy { it.entryName.lowercase(Locale.ROOT) }
+            )
+        }
+    }
+
+    suspend fun extractZip(zipFile: File, destinationDir: File): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(zipFile.exists() && zipFile.isFile) { "Tệp ZIP không tồn tại." }
+            if (!destinationDir.exists()) {
+                require(destinationDir.mkdirs()) { "Không thể tạo thư mục đích để giải nén." }
+            }
+            var extractedCount = 0
+            ZipFile(zipFile).use { zip ->
+                val entries = zip.entries()
+                val buffer = ByteArray(16 * 1024)
+                while (entries.hasMoreElements()) {
+                    currentCoroutineContext().ensureActive()
+                    val entry = entries.nextElement()
+                    if (entry.name.startsWith("__MACOSX/")) continue
+                    val relName = entry.name.trimStart('/').trimEnd('/')
+                    if (relName.isEmpty()) continue
+                    val outFile = File(destinationDir, relName)
+                    verifyInsideDirectory(destinationDir, outFile)
+
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        val uniqueTarget = resolveUniqueTarget(outFile.parentFile ?: destinationDir, outFile.name)
+                        zip.getInputStream(entry).use { input ->
+                            BufferedOutputStream(uniqueTarget.outputStream()).use { output ->
+                                var len: Int
+                                while (input.read(buffer).also { len = it } != -1) {
+                                    output.write(buffer, 0, len)
+                                }
+                            }
+                        }
+                        extractedCount++
+                    }
+                }
+            }
+            extractedCount
+        }
+    }
+
+    suspend fun compressToZip(sourcePaths: Collection<String>, rawZipName: String, destinationDir: File): Result<File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(sourcePaths.isNotEmpty()) { "Hãy chọn ít nhất 1 mục để nén." }
+                val cleanName = validateFileName(rawZipName).let {
+                    if (it.lowercase(Locale.ROOT).endsWith(".zip")) it else "$it.zip"
+                }
+                if (!destinationDir.exists()) destinationDir.mkdirs()
+                val outZip = resolveUniqueTarget(destinationDir, cleanName)
+                val outZipCanonical = outZip.canonicalPath
+                val buffer = ByteArray(16 * 1024)
+                val coroutineCtx = currentCoroutineContext()
+
+                ZipOutputStream(BufferedOutputStream(outZip.outputStream())).use { zos ->
+                    fun addRecursively(file: File, basePrefix: String) {
+                        coroutineCtx.ensureActive()
+                        if (!file.exists()) return
+                        if (file.canonicalPath == outZipCanonical) return
+                        val entryPath = if (basePrefix.isEmpty()) file.name else "$basePrefix/${file.name}"
+                        if (file.isDirectory) {
+                            val children = file.listFiles()
+                            if (children.isNullOrEmpty()) {
+                                zos.putNextEntry(ZipEntry("$entryPath/"))
+                                zos.closeEntry()
+                            } else {
+                                children.forEach { child -> addRecursively(child, entryPath) }
+                            }
+                        } else {
+                            zos.putNextEntry(ZipEntry(entryPath))
+                            BufferedInputStream(file.inputStream()).use { input ->
+                                var len: Int
+                                while (input.read(buffer).also { len = it } != -1) {
+                                    zos.write(buffer, 0, len)
+                                }
+                            }
+                            zos.closeEntry()
+                        }
+                    }
+
+                    for (path in sourcePaths) {
+                        addRecursively(File(path), "")
+                    }
+                }
+                outZip
+            }
+        }
+
+    suspend fun batchRenameFiles(renamePairs: List<Pair<String, String>>): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val activePairs = renamePairs.mapNotNull { (srcPath, rawNewName) ->
+                    val src = File(srcPath)
+                    if (!src.exists()) return@mapNotNull null
+                    val validNew = validateFileName(rawNewName)
+                    if (src.name == validNew) return@mapNotNull null
+                    val parent = src.parentFile ?: throw IllegalStateException("Không xác định được thư mục cha.")
+                    val target = File(parent, validNew)
+                    verifyInsideDirectory(parent, target)
+                    Triple(src, File(parent, ".tmp_batch_${UUID.randomUUID()}"), target)
+                }
+
+                val movedToTemp = mutableListOf<Triple<File, File, File>>()
+                try {
+                    for (triple in activePairs) {
+                        currentCoroutineContext().ensureActive()
+                        val (src, temp, _) = triple
+                        check(src.renameTo(temp)) { "Không thể đổi tên ${src.name}" }
+                        movedToTemp.add(triple)
+                    }
+                    var count = 0
+                    for ((_, temp, target) in movedToTemp) {
+                        check(!target.exists()) { "Tệp ${target.name} đã tồn tại." }
+                        check(temp.renameTo(target)) { "Không thể hoàn tất tên ${target.name}" }
+                        count++
+                    }
+                    count
+                } catch (t: Throwable) {
+                    movedToTemp.forEach { (src, temp, _) ->
+                        if (temp.exists() && !src.exists()) {
+                            temp.renameTo(src)
+                        }
+                    }
+                    throw t
+                }
+            }
+        }
 
     fun buildFileItem(path: String): FileItem? {
         val file = File(path)

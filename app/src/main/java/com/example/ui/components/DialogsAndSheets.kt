@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -491,6 +492,7 @@ fun FileActionsBottomSheet(
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
+    onCompressZip: () -> Unit,
     onDetails: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -542,7 +544,7 @@ fun FileActionsBottomSheet(
                 if (item.isInAppPreviewable) {
                     SheetActionRow(
                         icon = Icons.Filled.Visibility,
-                        label = "Xem / Phát trong app",
+                        label = if (item.isZipPreviewable) "Xem / Giải nén ZIP" else "Xem / Phát trong app",
                         onClick = { onDismiss(); onPreview() }
                     )
                 }
@@ -578,6 +580,13 @@ fun FileActionsBottomSheet(
                 label = stringResource(R.string.action_move),
                 onClick = { onDismiss(); onMove() }
             )
+            if (!item.isZipPreviewable) {
+                SheetActionRow(
+                    icon = Icons.Filled.FolderZip,
+                    label = "Nén thành tệp .zip",
+                    onClick = { onDismiss(); onCompressZip() }
+                )
+            }
             SheetActionRow(
                 icon = Icons.Filled.Info,
                 label = stringResource(R.string.action_details),
