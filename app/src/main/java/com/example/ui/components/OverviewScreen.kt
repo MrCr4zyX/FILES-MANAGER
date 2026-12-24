@@ -404,11 +404,7 @@ private fun EsStyleStorageCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (hasAllFilesPermission) {
-                            summary?.rootLabel ?: "0"
-                        } else {
-                            "Kho cá nhân"
-                        },
+                        text = summary?.rootLabel?.ifBlank { "Local Data" } ?: "Local Data",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )

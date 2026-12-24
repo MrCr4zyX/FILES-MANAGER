@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "TepSach"
+rootProject.name = "PROFiles"
 
 include(":app")

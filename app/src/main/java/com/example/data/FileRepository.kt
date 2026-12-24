@@ -65,7 +65,7 @@ class FileRepository(private val context: Context) {
     }
 
     fun getRootLabel(hasFullAccess: Boolean): String {
-        return if (hasFullAccess) "Nội bộ" else "Không gian cá nhân"
+        return "Local Data"
     }
 
     suspend fun getStorageSummary(root: File, hasFullAccess: Boolean): StorageSummary =
@@ -77,7 +77,7 @@ class FileRepository(private val context: Context) {
             val used = (total - free).coerceAtLeast(0L)
             StorageSummary(
                 rootPath = target.absolutePath,
-                rootLabel = if (hasFullAccess) "0" else "Kho riêng",
+                rootLabel = "Local Data",
                 totalBytes = total,
                 freeBytes = free,
                 usedBytes = used,

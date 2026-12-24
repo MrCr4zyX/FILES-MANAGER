@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -12,8 +17,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +38,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +58,7 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -63,6 +74,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -71,7 +83,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +96,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -99,9 +114,17 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 fun InAppMediaViewerDialog(
@@ -129,8 +152,8 @@ fun InAppMediaViewerDialog(
                     playlist = playlist,
                     onDismiss = onDismiss,
                     onSelectItem = onSelectItem,
-                    onOpenExternal = { onOpenExternal(item) },
-                    onShare = { onShare(item) }
+                    onOpenExternal = onOpenExternal,
+                    onShare = onShare
                 )
             }
 
@@ -177,58 +200,70 @@ private fun ImageGalleryViewer(
     playlist: List<FileItem>,
     onDismiss: () -> Unit,
     onSelectItem: (FileItem) -> Unit,
-    onOpenExternal: () -> Unit,
-    onShare: () -> Unit
+    onOpenExternal: (FileItem) -> Unit,
+    onShare: (FileItem) -> Unit
 ) {
-    val currentIndex = remember(item.path, playlist) {
-        playlist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+    val gallery = remember(playlist, item.path) {
+        if (playlist.isNotEmpty()) playlist else listOf(item)
     }
-    var scale by remember(item.path) { mutableFloatStateOf(1f) }
-    var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
+    val initialIndex = remember(gallery) {
+        gallery.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialIndex,
+        pageCount = { gallery.size }
+    )
+    val scope = rememberCoroutineScope()
     var showChrome by remember { mutableStateOf(true) }
+    var activePageScale by remember { mutableFloatStateOf(1f) }
+
+    LaunchedEffect(pagerState, gallery) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                activePageScale = 1f
+                gallery.getOrNull(page)?.let { target ->
+                    if (target.path != item.path) {
+                        onSelectItem(target)
+                    }
+                }
+            }
+    }
+
+    LaunchedEffect(item.path, gallery) {
+        val targetIndex = gallery.indexOfFirst { it.path == item.path }
+        if (targetIndex >= 0 && targetIndex != pagerState.currentPage) {
+            pagerState.animateScrollToPage(targetIndex)
+        }
+    }
+
+    val currentIndex = pagerState.currentPage.coerceIn(0, (gallery.size - 1).coerceAtLeast(0))
+    val displayedItem = gallery.getOrElse(currentIndex) { item }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF06080D))
-            .pointerInput(item.path) {
-                detectTapGestures(
-                    onTap = { showChrome = !showChrome },
-                    onDoubleTap = {
-                        if (scale > 1.15f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            scale = 2.5f
-                        }
-                    }
-                )
-            }
-            .pointerInput(item.path) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val newScale = (scale * zoom).coerceIn(1f, 5f)
-                    scale = newScale
-                    if (newScale > 1f) {
-                        offset += pan
-                    } else {
-                        offset = Offset.Zero
-                    }
-                }
-            }
     ) {
-        AsyncImage(
-            model = File(item.path),
-            contentDescription = item.name,
-            contentScale = ContentScale.Fit,
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = activePageScale <= 1.02f,
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y
-                )
-        )
+                .testTag("image_gallery_pager")
+        ) { pageIndex ->
+            val pageItem = gallery[pageIndex]
+            ZoomableGalleryImagePage(
+                item = pageItem,
+                isActivePage = pageIndex == pagerState.currentPage,
+                onToggleChrome = { showChrome = !showChrome },
+                onScaleChange = { newScale ->
+                    if (pageIndex == pagerState.currentPage) {
+                        activePageScale = newScale
+                    }
+                }
+            )
+        }
 
         AnimatedVisibility(
             visible = showChrome,
@@ -257,19 +292,22 @@ private fun ImageGalleryViewer(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = item.name,
+                        text = displayedItem.name,
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${currentIndex + 1} / ${playlist.size} • ${Formatters.formatFileSize(item.sizeBytes)}",
+                        text = "${currentIndex + 1} / ${gallery.size} • ${Formatters.formatFileSize(displayedItem.sizeBytes)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.78f)
                     )
                 }
-                IconButton(onClick = onShare) {
+                IconButton(
+                    onClick = { onShare(displayedItem) },
+                    modifier = Modifier.testTag("preview_share_button")
+                ) {
                     Icon(
                         imageVector = Icons.Filled.Share,
                         contentDescription = stringResource(R.string.action_share),
@@ -277,7 +315,7 @@ private fun ImageGalleryViewer(
                     )
                 }
                 IconButton(
-                    onClick = onOpenExternal,
+                    onClick = { onOpenExternal(displayedItem) },
                     modifier = Modifier.testTag("preview_open_external_button")
                 ) {
                     Icon(
@@ -290,7 +328,7 @@ private fun ImageGalleryViewer(
         }
 
         AnimatedVisibility(
-            visible = showChrome && playlist.size > 1,
+            visible = showChrome && gallery.size > 1,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -304,13 +342,15 @@ private fun ImageGalleryViewer(
                         )
                     )
                     .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
                     onClick = {
-                        if (currentIndex > 0) onSelectItem(playlist[currentIndex - 1])
+                        if (currentIndex > 0) {
+                            scope.launch { pagerState.animateScrollToPage(currentIndex - 1) }
+                        }
                     },
                     enabled = currentIndex > 0
                 ) {
@@ -323,27 +363,111 @@ private fun ImageGalleryViewer(
                 }
 
                 Text(
-                    text = if (scale > 1.05f) "${String.format(Locale.US, "%.1fx", scale)} (chạm đúp thu nhỏ)" else "Chạm đúp hoặc chụm 2 ngón để phóng to",
+                    text = if (activePageScale > 1.05f) {
+                        "${String.format(Locale.US, "%.1fx", activePageScale)} (chạm đúp thu nhỏ)"
+                    } else {
+                        "Vuốt trái/phải đổi ảnh • Chạm đúp phóng to"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.8f),
-                    textAlign = TextAlign.Center
+                    color = Color.White.copy(alpha = 0.85f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
                 )
 
                 IconButton(
                     onClick = {
-                        if (currentIndex < playlist.lastIndex) onSelectItem(playlist[currentIndex + 1])
+                        if (currentIndex < gallery.lastIndex) {
+                            scope.launch { pagerState.animateScrollToPage(currentIndex + 1) }
+                        }
                     },
-                    enabled = currentIndex < playlist.lastIndex
+                    enabled = currentIndex < gallery.lastIndex
                 ) {
                     Icon(
                         imageVector = Icons.Filled.SkipNext,
                         contentDescription = "Ảnh tiếp",
-                        tint = if (currentIndex < playlist.lastIndex) Color.White else Color.White.copy(alpha = 0.35f),
+                        tint = if (currentIndex < gallery.lastIndex) Color.White else Color.White.copy(alpha = 0.35f),
                         modifier = Modifier.size(30.dp)
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ZoomableGalleryImagePage(
+    item: FileItem,
+    isActivePage: Boolean,
+    onToggleChrome: () -> Unit,
+    onScaleChange: (Float) -> Unit
+) {
+    var scale by remember(item.path) { mutableFloatStateOf(1f) }
+    var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(isActivePage) {
+        if (!isActivePage && scale != 1f) {
+            scale = 1f
+            offset = Offset.Zero
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(item.path) {
+                detectTapGestures(
+                    onTap = { onToggleChrome() },
+                    onDoubleTap = {
+                        if (scale > 1.15f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                        }
+                        onScaleChange(scale)
+                    }
+                )
+            }
+            .pointerInput(item.path) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+
+                        if (pressedCount >= 2 || scale > 1.02f) {
+                            val newScale = (scale * zoomChange).coerceIn(1f, 5f)
+                            scale = newScale
+                            if (newScale > 1.02f) {
+                                offset += panChange
+                            } else {
+                                offset = Offset.Zero
+                            }
+                            onScaleChange(scale)
+                            event.changes.forEach { change ->
+                                if (change.pressed) change.consume()
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = File(item.path),
+            contentDescription = item.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offset.x,
+                    translationY = offset.y
+                )
+        )
     }
 }
 
@@ -356,6 +480,24 @@ private fun BuiltInVideoPlayer(
     onOpenExternal: () -> Unit,
     onShare: () -> Unit
 ) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    val toggleOrientation: () -> Unit = {
+        activity?.requestedOrientation = if (isLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     val currentIndex = remember(item.path, playlist) {
         playlist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
     }
@@ -498,6 +640,16 @@ private fun BuiltInVideoPlayer(
                     )
                 }
                 IconButton(
+                    onClick = toggleOrientation,
+                    modifier = Modifier.testTag("video_rotate_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ScreenRotation,
+                        contentDescription = if (isLandscape) "Xoay dọc" else "Xoay ngang",
+                        tint = Color.White
+                    )
+                }
+                IconButton(
                     onClick = {
                         isMuted = !isMuted
                         val v = if (isMuted) 0f else 1f
@@ -561,13 +713,42 @@ private fun BuiltInVideoPlayer(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = formatMediaDuration(positionMs),
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White
                     )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.White.copy(alpha = 0.16f),
+                        contentColor = Color.White,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = toggleOrientation)
+                            .testTag("video_rotate_pill_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ScreenRotation,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (isLandscape) "Xoay dọc" else "Xoay ngang",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
+                    }
                     Text(
                         text = formatMediaDuration(durationMs),
                         style = MaterialTheme.typography.labelSmall,

@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
+import android.os.Build
+import android.util.LruCache
+import android.util.Size
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -10,7 +16,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,10 +47,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -70,13 +78,88 @@ import com.example.ui.theme.CategoryAudioColor
 import com.example.ui.theme.CategoryCodeColor
 import com.example.ui.theme.CategoryDocumentColor
 import com.example.ui.theme.CategoryFolderColor
-import com.example.ui.theme.CategoryFolderHiddenColor
 import com.example.ui.theme.CategoryImageColor
 import com.example.ui.theme.CategoryOtherColor
 import com.example.ui.theme.CategoryVideoColor
 import com.example.util.Formatters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
+private object VideoThumbnailCache {
+    private val decodeSemaphore = Semaphore(permits = 3)
+    private val cache = object : LruCache<String, Bitmap>(16 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): Bitmap? = synchronized(cache) { cache.get(key) }
+
+    suspend fun loadOrExtract(path: String, lastModified: Long): Bitmap? {
+        val key = "${path}_$lastModified"
+        get(key)?.let { return it }
+
+        return decodeSemaphore.withPermit {
+            get(key)?.let { return@withPermit it }
+            withContext(Dispatchers.IO) {
+                val bmp = extractVideoFrame(path)
+                if (bmp != null) {
+                    synchronized(cache) { cache.put(key, bmp) }
+                }
+                bmp
+            }
+        }
+    }
+
+    private fun extractVideoFrame(path: String): Bitmap? {
+        val file = File(path)
+        if (!file.exists() || !file.isFile) return null
+
+        val retriever = MediaMetadataRetriever()
+        val fromRetriever = try {
+            retriever.setDataSource(path)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    -1L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    240,
+                    240
+                )
+            } else {
+                retriever.getFrameAtTime(-1L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { raw ->
+                    scaleDownBitmap(raw, 240)
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+        if (fromRetriever != null) return fromRetriever
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                ThumbnailUtils.createVideoThumbnail(file, Size(240, 240), null)
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    private fun scaleDownBitmap(source: Bitmap, maxDim: Int): Bitmap {
+        val width = source.width
+        val height = source.height
+        if (width <= maxDim && height <= maxDim) return source
+        val ratio = minOf(maxDim.toFloat() / width.toFloat(), maxDim.toFloat() / height.toFloat())
+        val targetW = (width * ratio).toInt().coerceAtLeast(1)
+        val targetH = (height * ratio).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
+        if (scaled != source) source.recycle()
+        return scaled
+    }
+}
 
 fun categoryIcon(category: FileCategory): ImageVector = when (category) {
     FileCategory.FOLDER -> Icons.Filled.Folder
@@ -317,17 +400,29 @@ fun FileGridTileByPreset(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (item.isImagePreviewable) {
-                    AsyncImage(
-                        model = File(item.path),
-                        contentDescription = item.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(iconSize)
-                            .clip(RoundedCornerShape(10.dp))
-                    )
-                } else {
-                    FolderOrFileIcon(item = item, size = iconSize, folderTint = folderTint)
+                when {
+                    item.isImagePreviewable -> {
+                        AsyncImage(
+                            model = File(item.path),
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(iconSize)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    }
+
+                    item.isVideoPreviewable -> {
+                        VideoThumbnailBox(
+                            item = item,
+                            size = iconSize,
+                            cornerRadius = 10.dp
+                        )
+                    }
+
+                    else -> {
+                        FolderOrFileIcon(item = item, size = iconSize, folderTint = folderTint)
+                    }
                 }
 
                 Text(
@@ -386,6 +481,12 @@ fun FolderOrFileIcon(
                     .fillMaxSize()
                     .clip(RoundedCornerShape(8.dp))
             )
+        } else if (item.isVideoPreviewable) {
+            VideoThumbnailBox(
+                item = item,
+                size = size,
+                cornerRadius = 8.dp
+            )
         } else if (item.isDirectory) {
             Icon(
                 imageVector = Icons.Filled.Folder,
@@ -425,6 +526,63 @@ fun FolderOrFileIcon(
                     modifier = Modifier.size(size * 0.62f)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun VideoThumbnailBox(
+    item: FileItem,
+    size: Dp,
+    cornerRadius: Dp
+) {
+    val cacheKey = "${item.path}_${item.lastModified}"
+    val thumbnail by produceState<Bitmap?>(
+        initialValue = VideoThumbnailCache.get(cacheKey),
+        key1 = item.path,
+        key2 = item.lastModified
+    ) {
+        if (value == null) {
+            value = VideoThumbnailCache.loadOrExtract(item.path, item.lastModified)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(CategoryVideoColor.copy(alpha = 0.16f)),
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = thumbnail
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .size((size * 0.44f).coerceIn(16.dp, 24.dp))
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.58f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size((size * 0.30f).coerceIn(12.dp, 16.dp))
+                )
+            }
+        } else {
+            Icon(
+                imageVector = Icons.Filled.VideoFile,
+                contentDescription = stringResource(R.string.cd_file_icon),
+                tint = CategoryVideoColor,
+                modifier = Modifier.size(size * 0.62f)
+            )
         }
     }
 }
