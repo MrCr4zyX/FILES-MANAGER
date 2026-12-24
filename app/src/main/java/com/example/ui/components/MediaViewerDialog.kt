@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
@@ -46,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
@@ -119,6 +121,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -512,6 +517,27 @@ private fun BuiltInVideoPlayer(
     var playbackError by remember(item.path) { mutableStateOf<String?>(null) }
     var showControls by remember { mutableStateOf(true) }
 
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    val maxVolume = remember(audioManager) {
+        audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+    }
+    var volumeFraction by remember {
+        val current = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxVolume / 2)
+        mutableFloatStateOf((current.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f))
+    }
+    var isAdjustingVolume by remember { mutableStateOf(false) }
+    var showVolumeHud by remember { mutableStateOf(false) }
+    var volumeHudPulse by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(volumeHudPulse, isAdjustingVolume) {
+        if (showVolumeHud && !isAdjustingVolume) {
+            delay(900L)
+            showVolumeHud = false
+        }
+    }
+
     LaunchedEffect(item.path, isPlaying, isSeeking) {
         while (true) {
             val view = videoViewRef
@@ -537,10 +563,6 @@ private fun BuiltInVideoPlayer(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { showControls = !showControls }
     ) {
         AndroidView(
             modifier = Modifier
@@ -582,6 +604,148 @@ private fun BuiltInVideoPlayer(
             }
         )
 
+        // Tap anywhere to toggle controls; swipe up/down on the right edge to adjust volume
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(item.path, audioManager, maxVolume) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val isRightEdgeZone = down.position.x >= size.width * 0.55f
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var draggingVolume = false
+                        var movedBeyondSlop = false
+                        val touchSlop = viewConfiguration.touchSlop
+                        val dragRangePx = (size.height * 0.55f).coerceAtLeast(220f)
+                        val startVol = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat()
+                        var lastAppliedVol = startVol.roundToInt()
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                    ?: break
+
+                                if (!change.pressed) {
+                                    break
+                                }
+
+                                val delta = change.position - change.previousPosition
+                                totalDx += delta.x
+                                totalDy += delta.y
+
+                                if (!movedBeyondSlop && hypot(totalDx, totalDy) > touchSlop) {
+                                    movedBeyondSlop = true
+                                    if (isRightEdgeZone && abs(totalDy) > abs(totalDx) * 1.15f) {
+                                        draggingVolume = true
+                                        isAdjustingVolume = true
+                                        showVolumeHud = true
+                                    }
+                                }
+
+                                if (draggingVolume) {
+                                    change.consume()
+                                    val deltaVol = (-totalDy / dragRangePx) * maxVolume.toFloat()
+                                    val targetFloat = (startVol + deltaVol).coerceIn(0f, maxVolume.toFloat())
+                                    val targetInt = targetFloat.roundToInt().coerceIn(0, maxVolume)
+                                    volumeFraction = (targetFloat / maxVolume.toFloat()).coerceIn(0f, 1f)
+
+                                    if (targetInt != lastAppliedVol) {
+                                        lastAppliedVol = targetInt
+                                        runCatching {
+                                            audioManager?.setStreamVolume(
+                                                AudioManager.STREAM_MUSIC,
+                                                targetInt,
+                                                0
+                                            )
+                                        }
+                                        if (targetInt > 0 && isMuted) {
+                                            isMuted = false
+                                            runCatching { mediaPlayerRef?.setVolume(1f, 1f) }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!movedBeyondSlop && !draggingVolume) {
+                                showControls = !showControls
+                            }
+                        } finally {
+                            if (draggingVolume) {
+                                isAdjustingVolume = false
+                                volumeHudPulse += 1
+                            }
+                        }
+                    }
+                }
+                .testTag("video_gesture_layer")
+        )
+
+        AnimatedVisibility(
+            visible = showVolumeHud,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            val volumePercent = (volumeFraction * 100f).roundToInt().coerceIn(0, 100)
+            val volIcon = when {
+                volumePercent == 0 -> Icons.AutoMirrored.Filled.VolumeOff
+                volumePercent < 50 -> Icons.AutoMirrored.Filled.VolumeDown
+                else -> Icons.AutoMirrored.Filled.VolumeUp
+            }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xCC0D111A),
+                contentColor = Color.White,
+                modifier = Modifier.testTag("video_volume_hud")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = volIcon,
+                            contentDescription = "Âm lượng",
+                            tint = if (volumePercent == 0) Color.White.copy(alpha = 0.7f) else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "$volumePercent%",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(140.dp)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.22f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(volumeFraction.coerceIn(0f, 1f))
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                    Text(
+                        text = "Âm lượng",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.75f)
+                    )
+                }
+            }
+        }
+
         if (playbackError != null) {
             Column(
                 modifier = Modifier
@@ -618,6 +782,10 @@ private fun BuiltInVideoPlayer(
                             colors = listOf(Color(0xD9000000), Color.Transparent)
                         )
                     )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
                     .statusBarsPadding()
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -689,6 +857,10 @@ private fun BuiltInVideoPlayer(
                             colors = listOf(Color.Transparent, Color(0xE6000000))
                         )
                     )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)

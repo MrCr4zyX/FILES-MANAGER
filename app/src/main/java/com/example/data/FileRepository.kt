@@ -41,7 +41,7 @@ class FileRepository(private val context: Context) {
     }
 
     fun getPersonalSpaceRoot(): File {
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        val dir = context.getExternalFilesDir(null) ?: File(context.filesDir, "PersonalSpace")
         if (!dir.exists()) {
             dir.mkdirs()
         }
@@ -537,6 +537,7 @@ class FileRepository(private val context: Context) {
         runCatching {
             val name = validateFileName(rawName)
             val newDir = File(parent, name)
+            verifyInsideDirectory(parent, newDir)
             if (newDir.exists()) {
                 throw IllegalStateException("Thư mục \"$name\" đã tồn tại.")
             }
@@ -553,6 +554,7 @@ class FileRepository(private val context: Context) {
                 val baseName = validateFileName(rawName)
                 val finalName = if (baseName.contains(".")) baseName else "$baseName.txt"
                 val newFile = File(parent, finalName)
+                verifyInsideDirectory(parent, newFile)
                 if (newFile.exists()) {
                     throw IllegalStateException("Tệp \"$finalName\" đã tồn tại.")
                 }
@@ -567,6 +569,7 @@ class FileRepository(private val context: Context) {
             val parent = source.parentFile
                 ?: throw IllegalStateException("Không thể xác định thư mục cha.")
             val destination = File(parent, newName)
+            verifyInsideDirectory(parent, destination)
             if (destination.exists()) {
                 throw IllegalStateException("Tên \"$newName\" đã được sử dụng.")
             }
@@ -976,6 +979,14 @@ class FileRepository(private val context: Context) {
             "Tên không được chứa ký tự đặc biệt (/ hoặc \\)."
         }
         return trimmed
+    }
+
+    private fun verifyInsideDirectory(parent: File, target: File) {
+        val parentCanonical = parent.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
+        val targetCanonical = target.canonicalPath
+        require(targetCanonical.startsWith(parentCanonical)) {
+            "Đường dẫn mục tiêu không hợp lệ."
+        }
     }
 
     private fun resolveUniqueTarget(destDir: File, originalName: String): File {

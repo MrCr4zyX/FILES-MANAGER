@@ -258,6 +258,13 @@ data class CleanerState(
     val selectedCount: Int get() = selectedPaths.size
 }
 
+data class MediaFolderGroup(
+    val folderPath: String,
+    val displayName: String,
+    val itemCount: Int,
+    val coverItem: FileItem
+)
+
 data class WorkspaceTab(
     val id: String,
     val kind: TabKind,
@@ -266,6 +273,7 @@ data class WorkspaceTab(
     val rootLabel: String = "",
     val currentPath: String = "",
     val quickFilter: QuickFilter? = null,
+    val selectedFolderGroupPath: String? = null,
     val items: List<FileItem> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
@@ -273,6 +281,15 @@ data class WorkspaceTab(
     val isSearchActive: Boolean = false
 ) {
     val isClosable: Boolean get() = kind != TabKind.HOMEPAGE
+    val supportsFolderGrouping: Boolean
+        get() = kind == TabKind.CATEGORY &&
+            (quickFilter == QuickFilter.IMAGES || quickFilter == QuickFilter.VIDEOS)
+    val displayedItems: List<FileItem>
+        get() {
+            val groupPath = selectedFolderGroupPath
+            if (!supportsFolderGrouping || groupPath.isNullOrBlank()) return items
+            return items.filter { java.io.File(it.path).parent == groupPath }
+        }
     val canNavigateUp: Boolean
         get() = kind == TabKind.DIRECTORY &&
             currentPath.isNotBlank() &&

@@ -151,10 +151,12 @@ import com.example.ui.components.FileDetailsDialog
 import com.example.ui.components.FileGridTileByPreset
 import com.example.ui.components.FileRowByPreset
 import com.example.ui.components.InAppMediaViewerDialog
+import com.example.ui.components.MediaFolderGroupBar
 import com.example.ui.components.OverviewScreen
 import com.example.ui.components.RenameDialog
 import com.example.ui.components.TabSwitcherBottomSheet
 import com.example.ui.components.ViewAndSortDialog
+import com.example.ui.components.buildMediaFolderGroups
 import com.example.util.FileIntents
 import com.example.util.Formatters
 import com.example.viewmodel.FileManagerEvent
@@ -503,7 +505,13 @@ fun FileManagerApp(
                                             actionSheetItem = item
                                         }
                                     },
-                                    onCreateFolderClick = { showCreateFolderDialog = true }
+                                    onCreateFolderClick = { showCreateFolderDialog = true },
+                                    onSelectFolderGroup = { folderPath ->
+                                        viewModel.selectMediaFolderGroup(tab.id, folderPath)
+                                    },
+                                    onOpenSourceFolder = { path, label ->
+                                        viewModel.openStorageInNewTab(path = path, label = label)
+                                    }
                                 )
                             }
                         }
@@ -985,11 +993,42 @@ private fun TabFileBrowserContent(
     isWideScreen: Boolean,
     onItemClick: (FileItem) -> Unit,
     onItemLongClick: (FileItem) -> Unit,
-    onCreateFolderClick: () -> Unit
+    onCreateFolderClick: () -> Unit,
+    onSelectFolderGroup: (String?) -> Unit,
+    onOpenSourceFolder: (folderPath: String, label: String) -> Unit
 ) {
+    val folderGroups = remember(tab.items, tab.rootLabel, tab.supportsFolderGrouping) {
+        if (tab.supportsFolderGrouping) {
+            buildMediaFolderGroups(
+                items = tab.items,
+                fallbackRootLabel = tab.rootLabel.ifBlank { "Local Data" }
+            )
+        } else {
+            emptyList()
+        }
+    }
+    val visibleItems = remember(tab.items, tab.selectedFolderGroupPath, tab.supportsFolderGrouping) {
+        tab.displayedItems
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (tab.isLoading) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        if (tab.supportsFolderGrouping && !tab.isSearchActive && tab.items.isNotEmpty()) {
+            val quickFilter = tab.quickFilter ?: QuickFilter.IMAGES
+            MediaFolderGroupBar(
+                quickFilter = quickFilter,
+                totalCount = tab.items.size,
+                groups = folderGroups,
+                selectedFolderPath = tab.selectedFolderGroupPath,
+                folderTint = folderTint,
+                rootPath = tab.rootPath,
+                onSelectGroup = onSelectFolderGroup,
+                onOpenSourceFolder = onOpenSourceFolder
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         }
 
         when {
@@ -1000,7 +1039,7 @@ private fun TabFileBrowserContent(
                 )
             }
 
-            !tab.isLoading && tab.items.isEmpty() -> {
+            !tab.isLoading && visibleItems.isEmpty() -> {
                 EmptyDirectoryState(
                     title = when {
                         tab.isSearchActive -> "Không tìm thấy kết quả"
@@ -1037,7 +1076,7 @@ private fun TabFileBrowserContent(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(tab.items, key = { it.path }) { item ->
+                    items(visibleItems, key = { it.path }) { item ->
                         FileGridTileByPreset(
                             item = item,
                             preset = viewPreset,
@@ -1058,7 +1097,7 @@ private fun TabFileBrowserContent(
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    items(tab.items, key = { it.path }) { item ->
+                    items(visibleItems, key = { it.path }) { item ->
                         FileRowByPreset(
                             item = item,
                             preset = viewPreset,

@@ -40,7 +40,7 @@ import java.util.UUID
 data class FileManagerUiState(
     val hasAllFilesPermission: Boolean = false,
     val primaryRootPath: String = "",
-    val primaryRootLabel: String = "Nội bộ",
+    val primaryRootLabel: String = "Local Data",
     val storageSummary: StorageSummary? = null,
     val categoryCounts: CategoryCounts = CategoryCounts(),
     val analyzerStats: List<StorageFolderStat> = emptyList(),
@@ -258,6 +258,14 @@ class FileManagerViewModel(
         )
         appendAndFocusTab(newTab)
         loadTabContent(newTab.id)
+    }
+
+    fun selectMediaFolderGroup(tabId: String, folderPath: String?) {
+        updateTab(tabId) { tab ->
+            if (tab.selectedFolderGroupPath == folderPath) tab
+            else tab.copy(selectedFolderGroupPath = folderPath)
+        }
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
     }
 
     fun openRecycleBinTab() {
@@ -514,6 +522,10 @@ class FileManagerViewModel(
             closeSearchInActiveTab()
             return true
         }
+        if (active.supportsFolderGrouping && active.selectedFolderGroupPath != null) {
+            selectMediaFolderGroup(active.id, null)
+            return true
+        }
         if (active.canNavigateUp) {
             val parent = File(active.currentPath).parentFile
             if (parent != null && parent.absolutePath.startsWith(active.rootPath)) {
@@ -618,7 +630,7 @@ class FileManagerViewModel(
     }
 
     fun selectAllVisible() {
-        val visible = _uiState.value.activeTab.items.map { it.path }.toSet()
+        val visible = _uiState.value.activeTab.displayedItems.map { it.path }.toSet()
         _uiState.update { it.copy(selectedPaths = visible) }
     }
 
@@ -648,7 +660,7 @@ class FileManagerViewModel(
     }
 
     fun openPreview(item: FileItem) {
-        val currentItems = _uiState.value.activeTab.items
+        val currentItems = _uiState.value.activeTab.displayedItems
         val playlist = when {
             item.isImagePreviewable -> currentItems.filter { it.isImagePreviewable }
             item.isVideoPreviewable -> currentItems.filter { it.isVideoPreviewable }
@@ -1007,7 +1019,17 @@ class FileManagerViewModel(
 
             result.fold(
                 onSuccess = { list ->
-                    updateTab(tabId) { it.copy(items = list, isLoading = false, errorMessage = null) }
+                    updateTab(tabId) { currentTab ->
+                        val activeGroup = currentTab.selectedFolderGroupPath
+                        val keepGroup = activeGroup != null &&
+                            list.any { File(it.path).parent == activeGroup }
+                        currentTab.copy(
+                            items = list,
+                            selectedFolderGroupPath = if (keepGroup) activeGroup else null,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
                 },
                 onFailure = { error ->
                     updateTab(tabId) {

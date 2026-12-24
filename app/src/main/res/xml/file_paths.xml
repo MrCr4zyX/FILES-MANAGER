@@ -7,8 +7,11 @@
         name="external_app_files"
         path="." />
     <files-path
-        name="internal_files"
-        path="." />
+        name="personal_space_files"
+        path="PersonalSpace/" />
+    <files-path
+        name="trash_files"
+        path=".tepsach_trash/" />
     <cache-path
         name="cache_files"
         path="." />
