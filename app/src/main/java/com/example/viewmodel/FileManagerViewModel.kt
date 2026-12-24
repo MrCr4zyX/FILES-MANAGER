@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,6 +12,7 @@ import com.example.model.CleanerState
 import com.example.model.ClipboardOperation
 import com.example.model.ClipboardState
 import com.example.model.FileItem
+import com.example.model.FolderColorPreset
 import com.example.model.QuickFilter
 import com.example.model.SortDirection
 import com.example.model.SortOption
@@ -58,6 +60,7 @@ data class FileManagerUiState(
     val clipboard: ClipboardState? = null,
     val preferences: UserPreferences = UserPreferences(),
     val previewFile: FileItem? = null,
+    val previewPlaylist: List<FileItem> = emptyList(),
     val previewTextContent: String? = null,
     val isPreviewLoading: Boolean = false,
     val detailsFile: FileItem? = null
@@ -593,7 +596,7 @@ class FileManagerViewModel(
         }
         if (item.isDirectory) {
             navigateDirectoryInActiveTab(item.path)
-        } else if (item.isTextPreviewable || item.isImagePreviewable) {
+        } else if (item.isInAppPreviewable) {
             openPreview(item)
         } else {
             openExternally(item)
@@ -645,10 +648,19 @@ class FileManagerViewModel(
     }
 
     fun openPreview(item: FileItem) {
-        if (item.isImagePreviewable) {
+        val currentItems = _uiState.value.activeTab.items
+        val playlist = when {
+            item.isImagePreviewable -> currentItems.filter { it.isImagePreviewable }
+            item.isVideoPreviewable -> currentItems.filter { it.isVideoPreviewable }
+            item.isAudioPreviewable -> currentItems.filter { it.isAudioPreviewable }
+            else -> listOf(item)
+        }.ifEmpty { listOf(item) }
+
+        if (item.isImagePreviewable || item.isVideoPreviewable || item.isAudioPreviewable) {
             _uiState.update {
                 it.copy(
                     previewFile = item,
+                    previewPlaylist = playlist,
                     previewTextContent = null,
                     isPreviewLoading = false
                 )
@@ -659,6 +671,7 @@ class FileManagerViewModel(
             _uiState.update {
                 it.copy(
                     previewFile = item,
+                    previewPlaylist = listOf(item),
                     previewTextContent = null,
                     isPreviewLoading = true
                 )
@@ -674,6 +687,16 @@ class FileManagerViewModel(
                     }
                 )
             }
+        }
+    }
+
+    fun selectPreviewItem(item: FileItem) {
+        _uiState.update {
+            it.copy(
+                previewFile = item,
+                previewTextContent = null,
+                isPreviewLoading = false
+            )
         }
     }
 
@@ -694,7 +717,14 @@ class FileManagerViewModel(
     }
 
     fun closePreview() {
-        _uiState.update { it.copy(previewFile = null, previewTextContent = null, isPreviewLoading = false) }
+        _uiState.update {
+            it.copy(
+                previewFile = null,
+                previewPlaylist = emptyList(),
+                previewTextContent = null,
+                isPreviewLoading = false
+            )
+        }
     }
 
     fun showDetails(item: FileItem) {
@@ -884,6 +914,30 @@ class FileManagerViewModel(
 
     fun setAtmosphericBackground(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setAtmosphericBackground(enabled) }
+    }
+
+    fun setBackgroundBlurDp(blurDp: Float) {
+        viewModelScope.launch { preferencesRepository.setBackgroundBlurDp(blurDp) }
+    }
+
+    fun setFolderColor(preset: FolderColorPreset) {
+        viewModelScope.launch { preferencesRepository.setFolderColor(preset) }
+    }
+
+    fun setCustomWallpaper(uri: Uri) {
+        viewModelScope.launch {
+            preferencesRepository.saveCustomWallpaper(uri).fold(
+                onSuccess = { emitMessage("Đã cập nhật hình nền ứng dụng.") },
+                onFailure = { err -> emitMessage(err.message ?: "Không thể đặt hình nền.") }
+            )
+        }
+    }
+
+    fun clearCustomWallpaper() {
+        viewModelScope.launch {
+            preferencesRepository.clearCustomWallpaper()
+            emitMessage("Đã khôi phục nền mặc định.")
+        }
     }
 
     fun refreshActiveTab() {

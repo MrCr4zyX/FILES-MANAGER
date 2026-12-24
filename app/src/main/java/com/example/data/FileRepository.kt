@@ -1,9 +1,11 @@
 package com.example.data
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import com.example.model.CategoryCounts
 import com.example.model.CleanerCategory
 import com.example.model.CleanerGroup
@@ -18,6 +20,8 @@ import com.example.model.StorageFolderStat
 import com.example.model.StorageSummary
 import com.example.util.FileIntents
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -83,6 +87,13 @@ class FileRepository(private val context: Context) {
 
     suspend fun computeCategoryCounts(root: File, showHidden: Boolean): CategoryCounts =
         withContext(Dispatchers.IO) {
+            if (hasAllFilesAccess()) {
+                val fastCounts = runCatching { queryMediaStoreCounts() }.getOrNull()
+                if (fastCounts != null) {
+                    return@withContext fastCounts
+                }
+            }
+
             if (!root.exists() || !root.canRead()) {
                 return@withContext CategoryCounts()
             }
@@ -130,6 +141,50 @@ class FileRepository(private val context: Context) {
                 isScanning = false
             )
         }
+
+    private suspend fun queryMediaStoreCounts(): CategoryCounts = coroutineScope {
+        val imagesDeferred = async(Dispatchers.IO) {
+            countMediaStoreUri(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        }
+        val audioDeferred = async(Dispatchers.IO) {
+            countMediaStoreUri(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+        }
+        val videosDeferred = async(Dispatchers.IO) {
+            countMediaStoreUri(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        }
+        val filesUri = MediaStore.Files.getContentUri("external")
+        val booksDeferred = async(Dispatchers.IO) {
+            countMediaStoreUri(filesUri, DOCUMENT_SQL_SELECTION, DOCUMENT_SQL_ARGS)
+        }
+        val appsDeferred = async(Dispatchers.IO) {
+            countMediaStoreUri(filesUri, APK_SQL_SELECTION, APK_SQL_ARGS)
+        }
+
+        CategoryCounts(
+            images = imagesDeferred.await(),
+            audio = audioDeferred.await(),
+            videos = videosDeferred.await(),
+            books = booksDeferred.await(),
+            apps = appsDeferred.await(),
+            isScanning = false
+        )
+    }
+
+    private fun countMediaStoreUri(
+        uri: Uri,
+        selection: String? = "${MediaStore.MediaColumns.SIZE} > 0",
+        selectionArgs: Array<String>? = null
+    ): Int {
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns._ID),
+                selection,
+                selectionArgs,
+                null
+            )?.use { cursor -> cursor.count } ?: 0
+        }.getOrDefault(0)
+    }
 
     suspend fun analyzeTopFolders(root: File, showHidden: Boolean): List<StorageFolderStat> =
         withContext(Dispatchers.IO) {
@@ -252,9 +307,24 @@ class FileRepository(private val context: Context) {
         showHidden: Boolean,
         sortOption: SortOption,
         sortDirection: SortDirection,
-        maxResults: Int = 500
+        maxResults: Int = 800
     ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
         runCatching {
+            // Fast path: indexed MediaStore SQLite query (instant response!)
+            if (hasAllFilesAccess()) {
+                val indexed = queryMediaStoreByFilter(
+                    filter = filter,
+                    showHidden = showHidden,
+                    sortOption = sortOption,
+                    sortDirection = sortDirection,
+                    maxResults = maxResults
+                )
+                if (indexed.isNotEmpty()) {
+                    return@runCatching indexed
+                }
+            }
+
+            // Fallback path for personal space or non-indexed locations
             val targetCategory = when (filter) {
                 QuickFilter.IMAGES -> FileCategory.IMAGE
                 QuickFilter.AUDIO -> FileCategory.AUDIO
@@ -288,6 +358,172 @@ class FileRepository(private val context: Context) {
             }
             sortItems(results, sortOption, sortDirection)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryMediaStoreByFilter(
+        filter: QuickFilter,
+        showHidden: Boolean,
+        sortOption: SortOption,
+        sortDirection: SortDirection,
+        maxResults: Int
+    ): List<FileItem> {
+        val filesUri = MediaStore.Files.getContentUri("external")
+        val (uri, selection, selectionArgs, category) = when (filter) {
+            QuickFilter.IMAGES -> QuerySpec(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                "${MediaStore.MediaColumns.SIZE} > 0",
+                null,
+                FileCategory.IMAGE
+            )
+
+            QuickFilter.AUDIO -> QuerySpec(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                "${MediaStore.MediaColumns.SIZE} > 0",
+                null,
+                FileCategory.AUDIO
+            )
+
+            QuickFilter.VIDEOS -> QuerySpec(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                "${MediaStore.MediaColumns.SIZE} > 0",
+                null,
+                FileCategory.VIDEO
+            )
+
+            QuickFilter.DOCUMENTS -> QuerySpec(
+                filesUri,
+                DOCUMENT_SQL_SELECTION,
+                DOCUMENT_SQL_ARGS,
+                FileCategory.DOCUMENT
+            )
+
+            QuickFilter.APPS -> QuerySpec(
+                filesUri,
+                APK_SQL_SELECTION,
+                APK_SQL_ARGS,
+                FileCategory.APK
+            )
+
+            QuickFilter.ARCHIVES -> QuerySpec(
+                filesUri,
+                ARCHIVE_SQL_SELECTION,
+                ARCHIVE_SQL_ARGS,
+                FileCategory.ARCHIVE
+            )
+
+            QuickFilter.CODE -> QuerySpec(
+                filesUri,
+                CODE_SQL_SELECTION,
+                CODE_SQL_ARGS,
+                FileCategory.CODE
+            )
+        }
+
+        val sortCol = when (sortOption) {
+            SortOption.NAME -> MediaStore.MediaColumns.DISPLAY_NAME
+            SortOption.SIZE -> MediaStore.MediaColumns.SIZE
+            SortOption.DATE -> MediaStore.MediaColumns.DATE_MODIFIED
+            SortOption.TYPE -> MediaStore.MediaColumns.MIME_TYPE
+        }
+        val sortDir = if (sortDirection == SortDirection.ASCENDING) "ASC" else "DESC"
+        val projection = arrayOf(
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.MIME_TYPE
+        )
+
+        val results = ArrayList<FileItem>(128)
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                projection,
+                selection,
+                selectionArgs,
+                "$sortCol $sortDir"
+            )?.use { cursor ->
+                val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+
+                while (cursor.moveToNext() && results.size < maxResults) {
+                    val path = if (dataCol >= 0) cursor.getString(dataCol) else null
+                    if (path.isNullOrBlank()) continue
+                    val file = File(path)
+                    if (!file.exists() || file.isDirectory) continue
+                    val name = (if (nameCol >= 0) cursor.getString(nameCol) else null) ?: file.name
+                    val isHidden = file.isHidden || name.startsWith(".")
+                    if (!showHidden && isHidden) continue
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else file.length()
+                    val dateSec = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                    val modifiedMillis = if (dateSec > 0L) dateSec * 1000L else file.lastModified()
+                    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)
+                        ?: FileIntents.resolveMimeType(file)
+
+                    results.add(
+                        FileItem(
+                            path = path,
+                            name = name,
+                            isDirectory = false,
+                            sizeBytes = size,
+                            lastModified = modifiedMillis,
+                            childCount = 0,
+                            extension = ext,
+                            mimeType = mime,
+                            category = category,
+                            isHidden = isHidden,
+                            canRead = true,
+                            canWrite = file.canWrite(),
+                            permissionsLabel = if (file.canWrite()) "-rw" else "-r-"
+                        )
+                    )
+                }
+            }
+        }
+        return if (sortOption == SortOption.TYPE || sortOption == SortOption.NAME) {
+            sortItems(results, sortOption, sortDirection)
+        } else {
+            results
+        }
+    }
+
+    private data class QuerySpec(
+        val uri: Uri,
+        val selection: String?,
+        val selectionArgs: Array<String>?,
+        val category: FileCategory
+    )
+
+    companion object {
+        @Suppress("DEPRECATION")
+        private val DATA_COL = MediaStore.MediaColumns.DATA
+
+        private val DOCUMENT_SQL_SELECTION =
+            "${MediaStore.MediaColumns.SIZE} > 0 AND (" +
+                "$DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR " +
+                "$DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR " +
+                "$DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
+
+        private val DOCUMENT_SQL_ARGS = arrayOf(
+            "%.pdf", "%.doc", "%.docx", "%.xls", "%.xlsx", "%.ppt", "%.pptx", "%.txt", "%.epub"
+        )
+
+        private val APK_SQL_SELECTION =
+            "${MediaStore.MediaColumns.SIZE} > 0 AND ($DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
+        private val APK_SQL_ARGS = arrayOf("%.apk", "%.aab")
+
+        private val ARCHIVE_SQL_SELECTION =
+            "${MediaStore.MediaColumns.SIZE} > 0 AND ($DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
+        private val ARCHIVE_SQL_ARGS = arrayOf("%.zip", "%.rar", "%.7z", "%.tar")
+
+        private val CODE_SQL_SELECTION =
+            "${MediaStore.MediaColumns.SIZE} > 0 AND ($DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
+        private val CODE_SQL_ARGS = arrayOf("%.kt", "%.java", "%.json", "%.xml", "%.md")
     }
 
     suspend fun resolveFavorites(paths: Set<String>): List<FileItem> = withContext(Dispatchers.IO) {

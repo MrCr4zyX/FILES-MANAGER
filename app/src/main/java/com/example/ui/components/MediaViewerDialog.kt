@@ -1,0 +1,1142 @@
+package com.example.ui.components
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.net.Uri
+import android.widget.VideoView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.model.FileItem
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.util.Formatters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+@Composable
+fun InAppMediaViewerDialog(
+    item: FileItem,
+    playlist: List<FileItem>,
+    textContent: String?,
+    isLoading: Boolean,
+    onDismiss: () -> Unit,
+    onSelectItem: (FileItem) -> Unit,
+    onOpenExternal: (FileItem) -> Unit,
+    onShare: (FileItem) -> Unit,
+    onSaveText: (String) -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        when {
+            item.isImagePreviewable -> {
+                ImageGalleryViewer(
+                    item = item,
+                    playlist = playlist,
+                    onDismiss = onDismiss,
+                    onSelectItem = onSelectItem,
+                    onOpenExternal = { onOpenExternal(item) },
+                    onShare = { onShare(item) }
+                )
+            }
+
+            item.isVideoPreviewable -> {
+                BuiltInVideoPlayer(
+                    item = item,
+                    playlist = playlist,
+                    onDismiss = onDismiss,
+                    onSelectItem = onSelectItem,
+                    onOpenExternal = { onOpenExternal(item) },
+                    onShare = { onShare(item) }
+                )
+            }
+
+            item.isAudioPreviewable -> {
+                BuiltInAudioPlayer(
+                    item = item,
+                    playlist = playlist,
+                    onDismiss = onDismiss,
+                    onSelectItem = onSelectItem,
+                    onOpenExternal = { onOpenExternal(item) },
+                    onShare = { onShare(item) }
+                )
+            }
+
+            else -> {
+                BuiltInTextViewer(
+                    item = item,
+                    textContent = textContent,
+                    isLoading = isLoading,
+                    onDismiss = onDismiss,
+                    onOpenExternal = { onOpenExternal(item) },
+                    onShare = { onShare(item) },
+                    onSaveText = onSaveText
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageGalleryViewer(
+    item: FileItem,
+    playlist: List<FileItem>,
+    onDismiss: () -> Unit,
+    onSelectItem: (FileItem) -> Unit,
+    onOpenExternal: () -> Unit,
+    onShare: () -> Unit
+) {
+    val currentIndex = remember(item.path, playlist) {
+        playlist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+    }
+    var scale by remember(item.path) { mutableFloatStateOf(1f) }
+    var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
+    var showChrome by remember { mutableStateOf(true) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF06080D))
+            .pointerInput(item.path) {
+                detectTapGestures(
+                    onTap = { showChrome = !showChrome },
+                    onDoubleTap = {
+                        if (scale > 1.15f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            }
+            .pointerInput(item.path) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val newScale = (scale * zoom).coerceIn(1f, 5f)
+                    scale = newScale
+                    if (newScale > 1f) {
+                        offset += pan
+                    } else {
+                        offset = Offset.Zero
+                    }
+                }
+            }
+    ) {
+        AsyncImage(
+            model = File(item.path),
+            contentDescription = item.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offset.x,
+                    translationY = offset.y
+                )
+        )
+
+        AnimatedVisibility(
+            visible = showChrome,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xCC000000), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        tint = Color.White
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${currentIndex + 1} / ${playlist.size} • ${Formatters.formatFileSize(item.sizeBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                }
+                IconButton(onClick = onShare) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = stringResource(R.string.action_share),
+                        tint = Color.White
+                    )
+                }
+                IconButton(
+                    onClick = onOpenExternal,
+                    modifier = Modifier.testTag("preview_open_external_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = stringResource(R.string.action_open_external),
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showChrome && playlist.size > 1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xCC000000))
+                        )
+                    )
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        if (currentIndex > 0) onSelectItem(playlist[currentIndex - 1])
+                    },
+                    enabled = currentIndex > 0
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SkipPrevious,
+                        contentDescription = "Ảnh trước",
+                        tint = if (currentIndex > 0) Color.White else Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                Text(
+                    text = if (scale > 1.05f) "${String.format(Locale.US, "%.1fx", scale)} (chạm đúp thu nhỏ)" else "Chạm đúp hoặc chụm 2 ngón để phóng to",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.8f),
+                    textAlign = TextAlign.Center
+                )
+
+                IconButton(
+                    onClick = {
+                        if (currentIndex < playlist.lastIndex) onSelectItem(playlist[currentIndex + 1])
+                    },
+                    enabled = currentIndex < playlist.lastIndex
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SkipNext,
+                        contentDescription = "Ảnh tiếp",
+                        tint = if (currentIndex < playlist.lastIndex) Color.White else Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BuiltInVideoPlayer(
+    item: FileItem,
+    playlist: List<FileItem>,
+    onDismiss: () -> Unit,
+    onSelectItem: (FileItem) -> Unit,
+    onOpenExternal: () -> Unit,
+    onShare: () -> Unit
+) {
+    val currentIndex = remember(item.path, playlist) {
+        playlist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+    }
+
+    var videoViewRef by remember(item.path) { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember(item.path) { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember(item.path) { mutableStateOf(true) }
+    var isMuted by remember(item.path) { mutableStateOf(false) }
+    var durationMs by remember(item.path) { mutableIntStateOf(0) }
+    var positionMs by remember(item.path) { mutableIntStateOf(0) }
+    var isSeeking by remember(item.path) { mutableStateOf(false) }
+    var playbackError by remember(item.path) { mutableStateOf<String?>(null) }
+    var showControls by remember { mutableStateOf(true) }
+
+    LaunchedEffect(item.path, isPlaying, isSeeking) {
+        while (true) {
+            val view = videoViewRef
+            if (view != null && !isSeeking) {
+                runCatching {
+                    if (view.duration > 0) durationMs = view.duration
+                    positionMs = view.currentPosition
+                    isPlaying = view.isPlaying
+                }
+            }
+            delay(250L)
+        }
+    }
+
+    DisposableEffect(item.path) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+            mediaPlayerRef = null
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { showControls = !showControls }
+    ) {
+        AndroidView(
+            modifier = Modifier
+                .fillMaxSize()
+                .align(Alignment.Center),
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    videoViewRef = this
+                    setOnPreparedListener { mp ->
+                        mediaPlayerRef = mp
+                        durationMs = mp.duration.coerceAtLeast(0)
+                        mp.setVolume(if (isMuted) 0f else 1f, if (isMuted) 0f else 1f)
+                        playbackError = null
+                        start()
+                        isPlaying = true
+                    }
+                    setOnCompletionListener {
+                        isPlaying = false
+                        if (currentIndex < playlist.lastIndex) {
+                            onSelectItem(playlist[currentIndex + 1])
+                        }
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        playbackError = "Định dạng video này chưa hỗ trợ phát trực tiếp. Bạn có thể mở bằng app ngoài."
+                        isPlaying = false
+                        true
+                    }
+                    setVideoURI(Uri.fromFile(File(item.path)))
+                }
+            },
+            update = { view ->
+                videoViewRef = view
+                val targetUri = Uri.fromFile(File(item.path))
+                if (view.tag != item.path) {
+                    view.tag = item.path
+                    playbackError = null
+                    view.setVideoURI(targetUri)
+                }
+            }
+        )
+
+        if (playbackError != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = playbackError.orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Button(onClick = onOpenExternal) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_open_external))
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showControls,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xD9000000), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close), tint = Color.White)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${currentIndex + 1} / ${playlist.size} • ${Formatters.formatFileSize(item.sizeBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        isMuted = !isMuted
+                        val v = if (isMuted) 0f else 1f
+                        runCatching { mediaPlayerRef?.setVolume(v, v) }
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (isMuted) "Bật tiếng" else "Tắt tiếng",
+                        tint = Color.White
+                    )
+                }
+                IconButton(onClick = onShare) {
+                    Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
+                }
+                IconButton(onClick = onOpenExternal) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = stringResource(R.string.action_open_external),
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showControls && playbackError == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xE6000000))
+                        )
+                    )
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Slider(
+                    value = if (durationMs > 0) positionMs.coerceIn(0, durationMs).toFloat() else 0f,
+                    onValueChange = {
+                        isSeeking = true
+                        positionMs = it.toInt()
+                    },
+                    onValueChangeFinished = {
+                        runCatching { videoViewRef?.seekTo(positionMs) }
+                        isSeeking = false
+                    },
+                    valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                    )
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = formatMediaDuration(positionMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White
+                    )
+                    Text(
+                        text = formatMediaDuration(durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { if (currentIndex > 0) onSelectItem(playlist[currentIndex - 1]) },
+                        enabled = currentIndex > 0
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipPrevious,
+                            contentDescription = "Video trước",
+                            tint = if (currentIndex > 0) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val target = (positionMs - 10_000).coerceAtLeast(0)
+                            runCatching { videoViewRef?.seekTo(target) }
+                            positionMs = target
+                        }
+                    ) {
+                        Icon(Icons.Filled.Replay10, contentDescription = "Tua lùi 10 giây", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val view = videoViewRef ?: return@clickable
+                                if (view.isPlaying) {
+                                    view.pause()
+                                    isPlaying = false
+                                } else {
+                                    view.start()
+                                    isPlaying = true
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
+                                tint = Color.Black,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            val target = (positionMs + 10_000).coerceAtMost(durationMs)
+                            runCatching { videoViewRef?.seekTo(target) }
+                            positionMs = target
+                        }
+                    ) {
+                        Icon(Icons.Filled.Forward10, contentDescription = "Tua tới 10 giây", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    IconButton(
+                        onClick = { if (currentIndex < playlist.lastIndex) onSelectItem(playlist[currentIndex + 1]) },
+                        enabled = currentIndex < playlist.lastIndex
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipNext,
+                            contentDescription = "Video tiếp",
+                            tint = if (currentIndex < playlist.lastIndex) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class AudioTrackMeta(
+    val title: String,
+    val artist: String,
+    val albumArt: Bitmap?
+)
+
+@Composable
+private fun BuiltInAudioPlayer(
+    item: FileItem,
+    playlist: List<FileItem>,
+    onDismiss: () -> Unit,
+    onSelectItem: (FileItem) -> Unit,
+    onOpenExternal: () -> Unit,
+    onShare: () -> Unit
+) {
+    val context = LocalContext.current
+    val currentIndex = remember(item.path, playlist) {
+        playlist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+    }
+
+    var meta by remember(item.path) {
+        mutableStateOf(AudioTrackMeta(title = item.name.substringBeforeLast('.'), artist = "Tệp âm thanh cục bộ", albumArt = null))
+    }
+    var mediaPlayer by remember(item.path) { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember(item.path) { mutableStateOf(false) }
+    var isLooping by remember { mutableStateOf(false) }
+    var durationMs by remember(item.path) { mutableIntStateOf(0) }
+    var positionMs by remember(item.path) { mutableIntStateOf(0) }
+    var isSeeking by remember(item.path) { mutableStateOf(false) }
+    var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(item.path) {
+        val loaded = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(item.path)
+                val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: item.name.substringBeforeLast('.')
+                val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Nghệ sĩ không rõ"
+                val artBytes = retriever.embeddedPicture
+                val bmp = artBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                AudioTrackMeta(title = title, artist = artist, albumArt = bmp)
+            } catch (_: Exception) {
+                AudioTrackMeta(title = item.name.substringBeforeLast('.'), artist = "Tệp âm thanh cục bộ", albumArt = null)
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        meta = loaded
+    }
+
+    DisposableEffect(item.path) {
+        val player = MediaPlayer()
+        mediaPlayer = player
+        runCatching {
+            player.setDataSource(context, Uri.fromFile(File(item.path)))
+            player.isLooping = isLooping
+            player.setOnPreparedListener { mp ->
+                durationMs = mp.duration.coerceAtLeast(0)
+                mp.start()
+                isPlaying = true
+            }
+            player.setOnCompletionListener {
+                if (!isLooping) {
+                    isPlaying = false
+                    if (currentIndex < playlist.lastIndex) {
+                        onSelectItem(playlist[currentIndex + 1])
+                    }
+                }
+            }
+            player.setOnErrorListener { _, _, _ ->
+                errorMessage = "Không thể phát tệp âm thanh này trực tiếp."
+                isPlaying = false
+                true
+            }
+            player.prepareAsync()
+        }.onFailure {
+            errorMessage = "Không thể mở tệp âm thanh này."
+        }
+
+        onDispose {
+            runCatching {
+                if (player.isPlaying) player.stop()
+                player.release()
+            }
+            mediaPlayer = null
+        }
+    }
+
+    LaunchedEffect(isLooping, mediaPlayer) {
+        runCatching { mediaPlayer?.isLooping = isLooping }
+    }
+
+    LaunchedEffect(item.path, isPlaying, isSeeking) {
+        while (true) {
+            val mp = mediaPlayer
+            if (mp != null && !isSeeking) {
+                runCatching {
+                    if (mp.duration > 0) durationMs = mp.duration
+                    positionMs = mp.currentPosition
+                    isPlaying = mp.isPlaying
+                }
+            }
+            delay(250L)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF0E1728), Color(0xFF090D16), Color(0xFF06080E))
+                )
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 520.dp)
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close), tint = Color.White)
+                }
+                Text(
+                    text = "Trình phát nhạc (${currentIndex + 1}/${playlist.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center
+                )
+                IconButton(onClick = onShare) {
+                    Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
+                }
+                IconButton(onClick = onOpenExternal) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_external), tint = Color.White)
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(0.6f))
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .aspectRatio(1f),
+                shape = RoundedCornerShape(28.dp),
+                color = Color(0xFF172238),
+                tonalElevation = 8.dp
+            ) {
+                val bmp = meta.albumArt
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = meta.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(Color(0xFF1D4ED8), Color(0xFF121C33))
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MusicNote,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.size(92.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(28.dp))
+
+            Text(
+                text = meta.title,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "${meta.artist} • ${Formatters.formatFileSize(item.sizeBytes)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (errorMessage != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(text = errorMessage.orEmpty(), color = Color(0xFFF87171), style = MaterialTheme.typography.bodySmall)
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Slider(
+                value = if (durationMs > 0) positionMs.coerceIn(0, durationMs).toFloat() else 0f,
+                onValueChange = {
+                    isSeeking = true
+                    positionMs = it.toInt()
+                },
+                onValueChangeFinished = {
+                    runCatching { mediaPlayer?.seekTo(positionMs) }
+                    isSeeking = false
+                },
+                valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = formatMediaDuration(positionMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+                Text(
+                    text = formatMediaDuration(durationMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.65f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { isLooping = !isLooping }) {
+                    Icon(
+                        imageVector = if (isLooping) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                        contentDescription = if (isLooping) "Lặp 1 bài" else "Không lặp",
+                        tint = if (isLooping) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.65f)
+                    )
+                }
+                IconButton(
+                    onClick = { if (currentIndex > 0) onSelectItem(playlist[currentIndex - 1]) },
+                    enabled = currentIndex > 0
+                ) {
+                    Icon(
+                        Icons.Filled.SkipPrevious,
+                        contentDescription = "Bài trước",
+                        tint = if (currentIndex > 0) Color.White else Color.White.copy(alpha = 0.3f),
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .size(66.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            val mp = mediaPlayer ?: return@clickable
+                            runCatching {
+                                if (mp.isPlaying) {
+                                    mp.pause()
+                                    isPlaying = false
+                                } else {
+                                    mp.start()
+                                    isPlaying = true
+                                }
+                            }
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
+                            tint = Color.Black,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { if (currentIndex < playlist.lastIndex) onSelectItem(playlist[currentIndex + 1]) },
+                    enabled = currentIndex < playlist.lastIndex
+                ) {
+                    Icon(
+                        Icons.Filled.SkipNext,
+                        contentDescription = "Bài tiếp",
+                        tint = if (currentIndex < playlist.lastIndex) Color.White else Color.White.copy(alpha = 0.3f),
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val target = (positionMs + 10_000).coerceAtMost(durationMs)
+                        runCatching { mediaPlayer?.seekTo(target) }
+                        positionMs = target
+                    }
+                ) {
+                    Icon(Icons.Filled.Forward10, contentDescription = "Tua tới 10 giây", tint = Color.White.copy(alpha = 0.85f))
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(0.8f))
+        }
+    }
+}
+
+@Composable
+private fun BuiltInTextViewer(
+    item: FileItem,
+    textContent: String?,
+    isLoading: Boolean,
+    onDismiss: () -> Unit,
+    onOpenExternal: () -> Unit,
+    onShare: () -> Unit,
+    onSaveText: (String) -> Unit
+) {
+    var isEditing by remember(item.path) { mutableStateOf(false) }
+    var editableText by remember(item.path, textContent) { mutableStateOf(textContent.orEmpty()) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(10.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 4.dp
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = Formatters.formatFileSize(item.sizeBytes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (item.isTextPreviewable && item.canWrite && !isLoading) {
+                    IconButton(
+                        onClick = {
+                            if (isEditing) {
+                                onSaveText(editableText)
+                                isEditing = false
+                            } else {
+                                isEditing = true
+                            }
+                        },
+                        modifier = Modifier.testTag("preview_edit_save_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isEditing) Icons.Filled.Save else Icons.Filled.Edit,
+                            contentDescription = if (isEditing) "Lưu" else "Chỉnh sửa",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                IconButton(onClick = onShare) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = stringResource(R.string.action_share),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(
+                    onClick = onOpenExternal,
+                    modifier = Modifier.testTag("preview_open_external_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = stringResource(R.string.action_open_external),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    isLoading -> CircularProgressIndicator()
+                    item.isTextPreviewable -> {
+                        if (isEditing) {
+                            OutlinedTextField(
+                                value = editableText,
+                                onValueChange = { editableText = it },
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = textContent.orEmpty().ifEmpty { "(Tệp trống)" },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = JetBrainsMonoFamily
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        OutlinedButton(onClick = onOpenExternal) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.action_open_external))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatMediaDuration(ms: Int): String {
+    val totalSeconds = (ms.coerceAtLeast(0)) / 1000
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}

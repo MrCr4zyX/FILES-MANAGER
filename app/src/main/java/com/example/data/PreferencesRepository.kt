@@ -1,20 +1,26 @@
 package com.example.data
 
 import android.content.Context
+import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.FolderColorPreset
 import com.example.model.SortDirection
 import com.example.model.SortOption
 import com.example.model.ThemeMode
 import com.example.model.UserPreferences
 import com.example.model.ViewPreset
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
 
 private val Context.userPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "tep_sach_preferences"
@@ -29,10 +35,16 @@ class PreferencesRepository(private val context: Context) {
         val SORT_DIRECTION = stringPreferencesKey("sort_direction")
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden_files")
         val ATMOSPHERIC_BG = booleanPreferencesKey("atmospheric_bg")
+        val CUSTOM_WALLPAPER_PATH = stringPreferencesKey("custom_wallpaper_path")
+        val BACKGROUND_BLUR_DP = floatPreferencesKey("background_blur_dp")
+        val FOLDER_COLOR = stringPreferencesKey("folder_color")
         val FAVORITE_PATHS = stringSetPreferencesKey("favorite_paths")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userPreferencesDataStore.data.map { prefs ->
+        val rawWallpaper = prefs[Keys.CUSTOM_WALLPAPER_PATH]?.takeIf { path ->
+            path.isNotBlank() && File(path).exists()
+        }
         UserPreferences(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
                 ?: ThemeMode.DARK,
@@ -44,6 +56,10 @@ class PreferencesRepository(private val context: Context) {
                 ?: SortDirection.DESCENDING,
             showHiddenFiles = prefs[Keys.SHOW_HIDDEN] ?: false,
             atmosphericBackground = prefs[Keys.ATMOSPHERIC_BG] ?: true,
+            customWallpaperPath = rawWallpaper,
+            backgroundBlurDp = (prefs[Keys.BACKGROUND_BLUR_DP] ?: 8f).coerceIn(0f, 24f),
+            folderColor = prefs[Keys.FOLDER_COLOR]?.let { runCatching { FolderColorPreset.valueOf(it) }.getOrNull() }
+                ?: FolderColorPreset.GREEN,
             favoritePaths = prefs[Keys.FAVORITE_PATHS] ?: emptySet()
         )
     }
@@ -69,6 +85,43 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAtmosphericBackground(enabled: Boolean) {
         context.userPreferencesDataStore.edit { it[Keys.ATMOSPHERIC_BG] = enabled }
+    }
+
+    suspend fun setBackgroundBlurDp(blurDp: Float) {
+        context.userPreferencesDataStore.edit {
+            it[Keys.BACKGROUND_BLUR_DP] = blurDp.coerceIn(0f, 24f)
+        }
+    }
+
+    suspend fun setFolderColor(preset: FolderColorPreset) {
+        context.userPreferencesDataStore.edit { it[Keys.FOLDER_COLOR] = preset.name }
+    }
+
+    suspend fun saveCustomWallpaper(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val wallpaperDir = File(context.filesDir, "wallpapers").apply { mkdirs() }
+            // Delete previous wallpaper files so cache stays clean and Coil always loads the new file
+            wallpaperDir.listFiles()?.forEach { it.delete() }
+            val outFile = File(wallpaperDir, "bg_${System.currentTimeMillis()}.jpg")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                outFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            } ?: throw IllegalStateException("Không thể đọc hình ảnh đã chọn.")
+
+            context.userPreferencesDataStore.edit {
+                it[Keys.CUSTOM_WALLPAPER_PATH] = outFile.absolutePath
+            }
+            outFile.absolutePath
+        }
+    }
+
+    suspend fun clearCustomWallpaper() = withContext(Dispatchers.IO) {
+        val wallpaperDir = File(context.filesDir, "wallpapers")
+        wallpaperDir.listFiles()?.forEach { it.delete() }
+        context.userPreferencesDataStore.edit {
+            it.remove(Keys.CUSTOM_WALLPAPER_PATH)
+        }
     }
 
     suspend fun toggleFavorite(path: String): Boolean {

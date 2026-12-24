@@ -78,6 +78,15 @@ data class FileItem(
 
     val isImagePreviewable: Boolean
         get() = !isDirectory && category == FileCategory.IMAGE && extension.lowercase(Locale.ROOT) != "svg"
+
+    val isVideoPreviewable: Boolean
+        get() = !isDirectory && category == FileCategory.VIDEO
+
+    val isAudioPreviewable: Boolean
+        get() = !isDirectory && category == FileCategory.AUDIO
+
+    val isInAppPreviewable: Boolean
+        get() = isImagePreviewable || isVideoPreviewable || isAudioPreviewable || isTextPreviewable
 }
 
 data class StorageSummary(
@@ -278,6 +287,20 @@ data class StorageFolderStat(
     val itemCount: Int
 )
 
+enum class FolderColorPreset(
+    val labelVi: String,
+    val colorHex: Long
+) {
+    GREEN("Lục", 0xFF8BC34A),
+    GOLD("Vàng", 0xFFF5B700),
+    BLUE("Lam", 0xFF29B6F6),
+    ORANGE("Cam", 0xFFFB8C00),
+    PURPLE("Tím", 0xFFAB47BC),
+    CORAL("Đỏ", 0xFFEF5350),
+    TEAL("Ngọc", 0xFF26A69A),
+    SILVER("Bạc", 0xFF90A4AE)
+}
+
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val viewPreset: ViewPreset = ViewPreset.DETAIL_LARGE,
@@ -285,5 +308,8 @@ data class UserPreferences(
     val sortDirection: SortDirection = SortDirection.DESCENDING,
     val showHiddenFiles: Boolean = false,
     val atmosphericBackground: Boolean = true,
+    val customWallpaperPath: String? = null,
+    val backgroundBlurDp: Float = 8f,
+    val folderColor: FolderColorPreset = FolderColorPreset.GREEN,
     val favoritePaths: Set<String> = emptySet()
 )

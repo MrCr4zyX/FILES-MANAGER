@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,22 +30,21 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SortByAlpha
@@ -53,11 +55,11 @@ import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.ViewComfy
 import androidx.compose.material.icons.filled.ViewHeadline
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -67,6 +69,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -80,6 +84,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -92,10 +97,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.FileItem
+import com.example.model.FolderColorPreset
 import com.example.model.SortDirection
 import com.example.model.SortOption
 import com.example.model.TabKind
@@ -124,6 +129,7 @@ fun ViewAndSortDialog(
                 .testTag("view_and_sort_dialog"),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             tonalElevation = 6.dp
         ) {
@@ -171,6 +177,7 @@ fun ViewAndSortDialog(
                                     } else {
                                         Color.Transparent
                                     },
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                     border = if (selected) {
                                         BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
                                     } else {
@@ -264,6 +271,7 @@ fun ViewAndSortDialog(
                                 } else {
                                     Color.Transparent
                                 },
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 border = if (isSelected) {
                                     BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
                                 } else {
@@ -345,7 +353,8 @@ fun TabSwitcherBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
@@ -362,7 +371,8 @@ fun TabSwitcherBottomSheet(
             ) {
                 Text(
                     text = "Cửa sổ đang mở (${tabs.size})",
-                    style = MaterialTheme.typography.titleLarge
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 OutlinedButton(
                     onClick = {
@@ -402,6 +412,7 @@ fun TabSwitcherBottomSheet(
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                         },
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = if (isActive) {
                             BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
                         } else {
@@ -488,7 +499,8 @@ fun FileActionsBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
@@ -500,6 +512,7 @@ fun FileActionsBottomSheet(
                 Text(
                     text = item.name,
                     style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -526,18 +539,18 @@ fun FileActionsBottomSheet(
                     onClick = { onDismiss(); onOpenInNewTab() }
                 )
             } else {
+                if (item.isInAppPreviewable) {
+                    SheetActionRow(
+                        icon = Icons.Filled.Visibility,
+                        label = "Xem / Phát trong app",
+                        onClick = { onDismiss(); onPreview() }
+                    )
+                }
                 SheetActionRow(
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
                     label = stringResource(R.string.action_open_external),
                     onClick = { onDismiss(); onOpenExternal() }
                 )
-                if (item.isTextPreviewable || item.isImagePreviewable) {
-                    SheetActionRow(
-                        icon = Icons.Filled.Visibility,
-                        label = "Xem trước nhanh",
-                        onClick = { onDismiss(); onPreview() }
-                    )
-                }
                 SheetActionRow(
                     icon = Icons.Filled.Share,
                     label = stringResource(R.string.action_share),
@@ -619,91 +632,384 @@ fun AppearanceSettingsDialog(
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onShowHiddenChange: (Boolean) -> Unit,
-    onAtmosphericBgChange: (Boolean) -> Unit
+    onAtmosphericBgChange: (Boolean) -> Unit,
+    onPickWallpaper: () -> Unit,
+    onClearWallpaper: () -> Unit,
+    onBlurChange: (Float) -> Unit,
+    onFolderColorChange: (FolderColorPreset) -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Cài đặt hiển thị") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(
-                    text = "Chế độ màu",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("appearance_settings_dialog"),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = preferences.themeMode == mode,
-                            onClick = { onThemeModeChange(mode) },
-                            label = {
-                                Text(
-                                    text = when (mode) {
-                                        ThemeMode.SYSTEM -> "Hệ thống"
-                                        ThemeMode.LIGHT -> "Sáng"
-                                        ThemeMode.DARK -> "Tối"
+                    Text(
+                        text = "Cài đặt giao diện",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // 1. Theme mode
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Chế độ màu",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ThemeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = preferences.themeMode == mode,
+                                    onClick = { onThemeModeChange(mode) },
+                                    label = {
+                                        Text(
+                                            text = when (mode) {
+                                                ThemeMode.SYSTEM -> "Hệ thống"
+                                                ThemeMode.LIGHT -> "Sáng"
+                                                ThemeMode.DARK -> "Tối"
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     },
-                                    maxLines = 1
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("theme_chip_${mode.name.lowercase()}")
                                 )
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("theme_chip_${mode.name.lowercase()}")
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 2. Custom wallpaper + blur
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Hình nền ứng dụng",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        val wallpaperFile = preferences.customWallpaperPath?.let { File(it) }
+                        val hasCustomWallpaper = wallpaperFile != null && wallpaperFile.exists()
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (hasCustomWallpaper) {
+                                        AsyncImage(
+                                            model = wallpaperFile,
+                                            contentDescription = "Xem trước hình nền",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .then(
+                                                    if (preferences.backgroundBlurDp > 0.5f) {
+                                                        Modifier.blur((preferences.backgroundBlurDp / 2.5f).dp)
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.Wallpaper,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (hasCustomWallpaper) "Đang dùng ảnh nền riêng" else "Hình nền mặc định",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (hasCustomWallpaper) {
+                                            "Tự động phủ lớp tối giúp chữ luôn rõ nét"
+                                        } else {
+                                            "Chọn ảnh từ thư viện máy để làm nền"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onPickWallpaper,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("pick_wallpaper_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Wallpaper,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Chọn ảnh nền", maxLines = 1)
+                            }
+                            if (hasCustomWallpaper) {
+                                OutlinedButton(
+                                    onClick = onClearWallpaper,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("clear_wallpaper_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "Xóa ảnh nền",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Xóa")
+                                }
+                            }
+                        }
+
+                        // Blur slider
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Độ mờ nền (Blur)",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${preferences.backgroundBlurDp.toInt()} dp",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = preferences.backgroundBlurDp,
+                                onValueChange = onBlurChange,
+                                valueRange = 0f..24f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("background_blur_slider")
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 3. Folder color presets
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Màu thư mục",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val rows = FolderColorPreset.entries.chunked(4)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rows.forEach { rowPresets ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowPresets.forEach { preset ->
+                                        val isSelected = preferences.folderColor == preset
+                                        val swatchColor = Color(preset.colorHex)
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(
+                                                    if (isSelected) {
+                                                        swatchColor.copy(alpha = 0.16f)
+                                                    } else {
+                                                        Color.Transparent
+                                                    }
+                                                )
+                                                .border(
+                                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                                    color = if (isSelected) {
+                                                        swatchColor
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable { onFolderColorChange(preset) }
+                                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                                .testTag("folder_color_${preset.name.lowercase()}"),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .background(swatchColor.copy(alpha = 0.22f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Folder,
+                                                    contentDescription = preset.labelVi,
+                                                    tint = swatchColor,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Check,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = preset.labelVi,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 4. Toggles
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Nền bầu trời đêm",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Hiệu ứng sao nhẹ khi dùng nền tối mặc định",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.atmosphericBackground,
+                            onCheckedChange = onAtmosphericBgChange
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Hiển thị tệp ẩn",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Tệp và thư mục bắt đầu bằng dấu chấm (.)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.showHiddenFiles,
+                            onCheckedChange = onShowHiddenChange,
+                            modifier = Modifier.testTag("show_hidden_switch")
                         )
                     }
                 }
-
-                HorizontalDivider()
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.End
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Nền bầu trời đêm", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Hiệu ứng sao nhẹ trong chế độ tối",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_close))
                     }
-                    Switch(
-                        checked = preferences.atmosphericBackground,
-                        onCheckedChange = onAtmosphericBgChange
-                    )
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Hiển thị tệp ẩn", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Tệp và thư mục bắt đầu bằng dấu chấm (.)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = preferences.showHiddenFiles,
-                        onCheckedChange = onShowHiddenChange,
-                        modifier = Modifier.testTag("show_hidden_switch")
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_close))
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -715,6 +1021,9 @@ fun CreateFolderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         title = { Text(stringResource(R.string.action_new_folder)) },
         text = {
             OutlinedTextField(
@@ -754,6 +1063,9 @@ fun CreateTextFileDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         title = { Text(stringResource(R.string.action_new_text_file)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -805,6 +1117,9 @@ fun RenameDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         title = { Text(stringResource(R.string.action_rename)) },
         text = {
             OutlinedTextField(
@@ -846,6 +1161,9 @@ fun DeleteConfirmDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         title = { Text(if (deletePermanently) "Xác nhận xóa vĩnh viễn" else "Xóa mục đã chọn") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -854,7 +1172,8 @@ fun DeleteConfirmDialog(
                         "Bạn muốn xử lý \"$singleItemName\" như thế nào?"
                     } else {
                         "Bạn muốn xử lý $count mục đã chọn như thế nào?"
-                    }
+                    },
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 if (!isInRecycleBin) {
                     Row(
@@ -869,7 +1188,8 @@ fun DeleteConfirmDialog(
                         )
                         Text(
                             text = "Xóa vĩnh viễn (không đưa vào Recycle Bin)",
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -902,6 +1222,9 @@ fun FileDetailsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         title = { Text("Thuộc tính tệp") },
         text = {
             Column(
@@ -948,156 +1271,5 @@ private fun DetailRow(
             },
             color = MaterialTheme.colorScheme.onSurface
         )
-    }
-}
-
-@Composable
-fun FilePreviewDialog(
-    item: FileItem,
-    textContent: String?,
-    isLoading: Boolean,
-    onDismiss: () -> Unit,
-    onOpenExternal: () -> Unit,
-    onShare: () -> Unit,
-    onSaveText: (String) -> Unit
-) {
-    var isEditing by remember(item.path) { mutableStateOf(false) }
-    var editableText by remember(item.path, textContent) { mutableStateOf(textContent.orEmpty()) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 4.dp
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.action_close)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = Formatters.formatFileSize(item.sizeBytes),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (item.isTextPreviewable && item.canWrite && !isLoading) {
-                        IconButton(
-                            onClick = {
-                                if (isEditing) {
-                                    onSaveText(editableText)
-                                    isEditing = false
-                                } else {
-                                    isEditing = true
-                                }
-                            },
-                            modifier = Modifier.testTag("preview_edit_save_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isEditing) Icons.Filled.Save else Icons.Filled.Edit,
-                                contentDescription = if (isEditing) "Lưu" else "Chỉnh sửa"
-                            )
-                        }
-                    }
-                    IconButton(onClick = onShare) {
-                        Icon(
-                            imageVector = Icons.Filled.Share,
-                            contentDescription = stringResource(R.string.action_share)
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenExternal,
-                        modifier = Modifier.testTag("preview_open_external_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = stringResource(R.string.action_open_external)
-                        )
-                    }
-                }
-
-                HorizontalDivider()
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    when {
-                        isLoading -> CircularProgressIndicator()
-                        item.isImagePreviewable -> {
-                            AsyncImage(
-                                model = File(item.path),
-                                contentDescription = item.name,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-
-                        item.isTextPreviewable -> {
-                            if (isEditing) {
-                                OutlinedTextField(
-                                    value = editableText,
-                                    onValueChange = { editableText = it },
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = JetBrainsMonoFamily
-                                    ),
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                ) {
-                                    Text(
-                                        text = textContent.orEmpty().ifEmpty { "(Tệp trống)" },
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = JetBrainsMonoFamily
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-
-                        else -> {
-                            OutlinedButton(onClick = onOpenExternal) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.action_open_external))
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }

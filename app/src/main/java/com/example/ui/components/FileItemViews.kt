@@ -90,8 +90,12 @@ fun categoryIcon(category: FileCategory): ImageVector = when (category) {
     FileCategory.OTHER -> Icons.Filled.InsertDriveFile
 }
 
-fun categoryColor(category: FileCategory, isHidden: Boolean = false): Color = when (category) {
-    FileCategory.FOLDER -> if (isHidden) CategoryFolderHiddenColor else CategoryFolderColor
+fun categoryColor(
+    category: FileCategory,
+    isHidden: Boolean = false,
+    folderTint: Color = CategoryFolderColor
+): Color = when (category) {
+    FileCategory.FOLDER -> if (isHidden) folderTint.copy(alpha = 0.52f) else folderTint
     FileCategory.IMAGE -> CategoryImageColor
     FileCategory.VIDEO -> CategoryVideoColor
     FileCategory.AUDIO -> CategoryAudioColor
@@ -122,6 +126,7 @@ fun FileRowByPreset(
     isSelected: Boolean,
     isSelectionMode: Boolean,
     isFavorite: Boolean,
+    folderTint: Color = CategoryFolderColor,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -164,6 +169,7 @@ fun FileRowByPreset(
             )
             .testTag("file_row_${item.name}"),
         color = rowBackground,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(10.dp),
         border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
     ) {
@@ -175,7 +181,8 @@ fun FileRowByPreset(
         ) {
             FolderOrFileIcon(
                 item = item,
-                size = iconSize
+                size = iconSize,
+                folderTint = folderTint
             )
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -266,6 +273,7 @@ fun FileGridTileByPreset(
     isSelected: Boolean,
     isSelectionMode: Boolean,
     isFavorite: Boolean,
+    folderTint: Color = CategoryFolderColor,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -296,6 +304,7 @@ fun FileGridTileByPreset(
         } else {
             Color.Transparent
         },
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
     ) {
         Box(
@@ -318,7 +327,7 @@ fun FileGridTileByPreset(
                             .clip(RoundedCornerShape(10.dp))
                     )
                 } else {
-                    FolderOrFileIcon(item = item, size = iconSize)
+                    FolderOrFileIcon(item = item, size = iconSize, folderTint = folderTint)
                 }
 
                 Text(
@@ -360,9 +369,10 @@ fun FileGridTileByPreset(
 fun FolderOrFileIcon(
     item: FileItem,
     size: Dp,
+    folderTint: Color = CategoryFolderColor,
     modifier: Modifier = Modifier
 ) {
-    val tint = categoryColor(item.category, item.isHidden)
+    val tint = categoryColor(item.category, item.isHidden, folderTint)
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center

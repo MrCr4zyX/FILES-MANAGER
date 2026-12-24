@@ -1,6 +1,9 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -72,7 +75,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tab
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -81,6 +83,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -96,6 +99,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,11 +109,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -121,6 +127,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.ClipboardOperation
 import com.example.model.ClipboardState
@@ -142,8 +149,8 @@ import com.example.ui.components.EmptyDirectoryState
 import com.example.ui.components.FileActionsBottomSheet
 import com.example.ui.components.FileDetailsDialog
 import com.example.ui.components.FileGridTileByPreset
-import com.example.ui.components.FilePreviewDialog
 import com.example.ui.components.FileRowByPreset
+import com.example.ui.components.InAppMediaViewerDialog
 import com.example.ui.components.OverviewScreen
 import com.example.ui.components.RenameDialog
 import com.example.ui.components.TabSwitcherBottomSheet
@@ -178,6 +185,16 @@ fun FileManagerApp(
     var showViewAndSortDialog by remember { mutableStateOf(false) }
     var showTabSwitcherSheet by remember { mutableStateOf(false) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
+
+    val wallpaperPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setCustomWallpaper(uri)
+        }
+    }
+
+    val folderTint = Color(state.preferences.folderColor.colorHex)
 
     val pagerState = rememberPagerState(
         initialPage = state.activeTabIndex,
@@ -302,13 +319,17 @@ fun FileManagerApp(
         Box(modifier = Modifier.fillMaxSize()) {
             AtmosphericBackdrop(
                 isDark = isDarkEffective,
-                enableStars = state.preferences.atmosphericBackground
+                enableStars = state.preferences.atmosphericBackground,
+                customWallpaperPath = state.preferences.customWallpaperPath,
+                blurDp = state.preferences.backgroundBlurDp
             )
 
-            Scaffold(
-                containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 topBar = {
                     EsStyleTopWorkspaceHeader(
                         state = state,
@@ -455,6 +476,7 @@ fun FileManagerApp(
                                     stats = state.analyzerStats,
                                     isLoading = state.isAnalyzerLoading,
                                     totalBytes = state.storageSummary?.usedBytes ?: 0L,
+                                    folderTint = folderTint,
                                     onFolderClick = { stat ->
                                         val file = File(stat.path)
                                         if (file.isDirectory) {
@@ -470,6 +492,7 @@ fun FileManagerApp(
                                     viewPreset = state.preferences.viewPreset,
                                     selectedPaths = state.selectedPaths,
                                     favoritePaths = state.preferences.favoritePaths,
+                                    folderTint = folderTint,
                                     isSelectionMode = state.isSelectionMode,
                                     isWideScreen = isWide,
                                     onItemClick = { viewModel.onItemClick(it) },
@@ -486,6 +509,7 @@ fun FileManagerApp(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -534,7 +558,15 @@ fun FileManagerApp(
             onDismiss = { showAppearanceDialog = false },
             onThemeModeChange = { viewModel.setThemeMode(it) },
             onShowHiddenChange = { viewModel.setShowHiddenFiles(it) },
-            onAtmosphericBgChange = { viewModel.setAtmosphericBackground(it) }
+            onAtmosphericBgChange = { viewModel.setAtmosphericBackground(it) },
+            onPickWallpaper = {
+                wallpaperPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onClearWallpaper = { viewModel.clearCustomWallpaper() },
+            onBlurChange = { viewModel.setBackgroundBlurDp(it) },
+            onFolderColorChange = { viewModel.setFolderColor(it) }
         )
     }
 
@@ -579,13 +611,15 @@ fun FileManagerApp(
     }
 
     state.previewFile?.let { previewItem ->
-        FilePreviewDialog(
+        InAppMediaViewerDialog(
             item = previewItem,
+            playlist = state.previewPlaylist,
             textContent = state.previewTextContent,
             isLoading = state.isPreviewLoading,
             onDismiss = { viewModel.closePreview() },
-            onOpenExternal = { viewModel.openExternally(previewItem) },
-            onShare = { viewModel.shareItems(listOf(previewItem.path)) },
+            onSelectItem = { viewModel.selectPreviewItem(it) },
+            onOpenExternal = { viewModel.openExternally(it) },
+            onShare = { viewModel.shareItems(listOf(it.path)) },
             onSaveText = { updated -> viewModel.savePreviewText(updated) }
         )
     }
@@ -594,8 +628,40 @@ fun FileManagerApp(
 @Composable
 private fun AtmosphericBackdrop(
     isDark: Boolean,
-    enableStars: Boolean
+    enableStars: Boolean,
+    customWallpaperPath: String?,
+    blurDp: Float
 ) {
+    val wallpaperFile = remember(customWallpaperPath) {
+        customWallpaperPath?.let { File(it) }?.takeIf { it.exists() }
+    }
+
+    if (wallpaperFile != null) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AsyncImage(
+                model = wallpaperFile,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (blurDp > 0.5f) Modifier.blur(blurDp.dp) else Modifier)
+            )
+            val scrimColor = if (isDark) {
+                val alpha = (0.48f + (blurDp / 24f) * 0.24f).coerceIn(0.48f, 0.74f)
+                Color(0xFF070A10).copy(alpha = alpha)
+            } else {
+                val alpha = (0.58f + (blurDp / 24f) * 0.22f).coerceIn(0.58f, 0.82f)
+                Color(0xFFF3F6FA).copy(alpha = alpha)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrimColor)
+            )
+        }
+        return
+    }
+
     if (!isDark) {
         Box(
             modifier = Modifier
@@ -612,7 +678,11 @@ private fun AtmosphericBackdrop(
         }
     }
 
-    Canvas(modifier = Modifier.fillMaxSize()) {
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (blurDp > 0.5f) Modifier.blur((blurDp * 0.4f).dp) else Modifier)
+    ) {
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
@@ -716,7 +786,11 @@ private fun EsStyleTopWorkspaceHeader(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onClearSelection) {
-                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_clear_selection))
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.action_clear_selection),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     Text(
                         text = "${state.selectedPaths.size} đã chọn",
@@ -725,7 +799,11 @@ private fun EsStyleTopWorkspaceHeader(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onSelectAll) {
-                        Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.action_select_all))
+                        Icon(
+                            imageVector = Icons.Filled.SelectAll,
+                            contentDescription = stringResource(R.string.action_select_all),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
@@ -739,14 +817,26 @@ private fun EsStyleTopWorkspaceHeader(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onCloseSearch) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     TextField(
                         value = activeTab.searchQuery,
                         onValueChange = onSearchQueryChange,
-                        placeholder = { Text("Tìm kiếm trong ${activeTab.title}...") },
+                        placeholder = {
+                            Text(
+                                text = "Tìm kiếm trong ${activeTab.title}...",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
                         singleLine = true,
                         colors = TextFieldDefaults.colors(
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            cursorColor = MaterialTheme.colorScheme.primary,
                             focusedContainerColor = Color.Transparent,
                             unfocusedContainerColor = Color.Transparent,
                             focusedIndicatorColor = Color.Transparent,
@@ -758,7 +848,11 @@ private fun EsStyleTopWorkspaceHeader(
                     )
                     if (activeTab.searchQuery.isNotEmpty()) {
                         IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close))
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.action_close),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }
@@ -886,6 +980,7 @@ private fun TabFileBrowserContent(
     viewPreset: ViewPreset,
     selectedPaths: Set<String>,
     favoritePaths: Set<String>,
+    folderTint: Color,
     isSelectionMode: Boolean,
     isWideScreen: Boolean,
     onItemClick: (FileItem) -> Unit,
@@ -949,6 +1044,7 @@ private fun TabFileBrowserContent(
                             isSelected = selectedPaths.contains(item.path),
                             isSelectionMode = isSelectionMode,
                             isFavorite = favoritePaths.contains(item.path),
+                            folderTint = folderTint,
                             onClick = { onItemClick(item) },
                             onLongClick = { onItemLongClick(item) }
                         )
@@ -969,6 +1065,7 @@ private fun TabFileBrowserContent(
                             isSelected = selectedPaths.contains(item.path),
                             isSelectionMode = isSelectionMode,
                             isFavorite = favoritePaths.contains(item.path),
+                            folderTint = folderTint,
                             onClick = { onItemClick(item) },
                             onLongClick = { onItemLongClick(item) }
                         )
@@ -984,6 +1081,7 @@ private fun StorageAnalyzerTabContent(
     stats: List<StorageFolderStat>,
     isLoading: Boolean,
     totalBytes: Long,
+    folderTint: Color,
     onFolderClick: (StorageFolderStat) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1005,8 +1103,8 @@ private fun StorageAnalyzerTabContent(
                 item {
                     Text(
                         text = "Dung lượng theo thư mục (Tổng đã dùng: ${Formatters.formatFileSize(totalBytes)})",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                 }
                 items(stats, key = { it.path }) { stat ->
@@ -1017,23 +1115,38 @@ private fun StorageAnalyzerTabContent(
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onFolderClick(stat) },
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                        contentColor = MaterialTheme.colorScheme.onSurface
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = stat.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.weight(1f)
-                                )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Folder,
+                                        contentDescription = null,
+                                        tint = folderTint,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = stat.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "${Formatters.formatFileSize(stat.sizeBytes)} • ${stat.itemCount} mục",
                                     style = MaterialTheme.typography.labelMedium,
@@ -1045,7 +1158,9 @@ private fun StorageAnalyzerTabContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(999.dp)),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
                             )
                         }
                     }
@@ -1151,17 +1266,18 @@ private fun NormalBottomBar(
             )
             DropdownMenu(
                 expanded = showCreateMenu,
-                onDismissRequest = { onToggleCreateMenu(false) }
+                onDismissRequest = { onToggleCreateMenu(false) },
+                containerColor = MaterialTheme.colorScheme.surface
             ) {
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_new_folder)) },
-                    leadingIcon = { Icon(Icons.Filled.CreateNewFolder, contentDescription = null) },
+                    text = { Text(stringResource(R.string.action_new_folder), color = MaterialTheme.colorScheme.onSurface) },
+                    leadingIcon = { Icon(Icons.Filled.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                     onClick = { onToggleCreateMenu(false); onNewFolder() },
                     modifier = Modifier.testTag("fab_new_folder_item")
                 )
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_new_text_file)) },
-                    leadingIcon = { Icon(Icons.Filled.NoteAdd, contentDescription = null) },
+                    text = { Text(stringResource(R.string.action_new_text_file), color = MaterialTheme.colorScheme.onSurface) },
+                    leadingIcon = { Icon(Icons.Filled.NoteAdd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                     onClick = { onToggleCreateMenu(false); onNewTextFile() },
                     modifier = Modifier.testTag("fab_new_file_item")
                 )
@@ -1216,28 +1332,29 @@ private fun NormalBottomBar(
                 )
                 DropdownMenu(
                     expanded = showMoreMenu,
-                    onDismissRequest = { onToggleMoreMenu(false) }
+                    onDismissRequest = { onToggleMoreMenu(false) },
+                    containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_windows)) },
-                        leadingIcon = { Icon(Icons.Filled.Tab, contentDescription = null) },
+                        text = { Text(stringResource(R.string.action_windows), color = MaterialTheme.colorScheme.onSurface) },
+                        leadingIcon = { Icon(Icons.Filled.Tab, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                         onClick = { onToggleMoreMenu(false); onOpenWindows() }
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_select_all)) },
-                        leadingIcon = { Icon(Icons.Filled.SelectAll, contentDescription = null) },
+                        text = { Text(stringResource(R.string.action_select_all), color = MaterialTheme.colorScheme.onSurface) },
+                        leadingIcon = { Icon(Icons.Filled.SelectAll, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                         onClick = { onToggleMoreMenu(false); onSelectAll() }
                     )
                     if (activeTab.kind == TabKind.RECYCLE_BIN) {
                         DropdownMenuItem(
-                            text = { Text("Dọn sạch Recycle Bin") },
-                            leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null) },
+                            text = { Text("Dọn sạch Recycle Bin", color = MaterialTheme.colorScheme.onSurface) },
+                            leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                             onClick = { onToggleMoreMenu(false); onEmptyTrash() }
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("Giao diện & Tệp ẩn") },
-                        leadingIcon = { Icon(Icons.Filled.Palette, contentDescription = null) },
+                        text = { Text("Giao diện & Hình nền", color = MaterialTheme.colorScheme.onSurface) },
+                        leadingIcon = { Icon(Icons.Filled.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                         onClick = { onToggleMoreMenu(false); onOpenAppearance() }
                     )
                 }
@@ -1310,25 +1427,26 @@ private fun SelectionBottomBar(
             )
             DropdownMenu(
                 expanded = showMoreMenu,
-                onDismissRequest = { onToggleMoreMenu(false) }
+                onDismissRequest = { onToggleMoreMenu(false) },
+                containerColor = MaterialTheme.colorScheme.surface
             ) {
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_share)) },
-                    leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                    text = { Text(stringResource(R.string.action_share), color = MaterialTheme.colorScheme.onSurface) },
+                    leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                     onClick = { onToggleMoreMenu(false); onShare() }
                 )
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_favorite)) },
+                    text = { Text(stringResource(R.string.action_favorite), color = MaterialTheme.colorScheme.onSurface) },
                     onClick = { onToggleMoreMenu(false); onToggleFavorite() }
                 )
                 if (selectedCount == 1) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_details)) },
+                        text = { Text(stringResource(R.string.action_details), color = MaterialTheme.colorScheme.onSurface) },
                         onClick = { onToggleMoreMenu(false); onDetails() }
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_select_all)) },
+                    text = { Text(stringResource(R.string.action_select_all), color = MaterialTheme.colorScheme.onSurface) },
                     onClick = { onToggleMoreMenu(false); onSelectAll() }
                 )
             }
@@ -1381,7 +1499,8 @@ private fun AppNavigationDrawerContent(
     onOpenAppearance: () -> Unit
 ) {
     ModalDrawerSheet(
-        drawerContainerColor = MaterialTheme.colorScheme.surface
+        drawerContainerColor = MaterialTheme.colorScheme.surface,
+        drawerContentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
