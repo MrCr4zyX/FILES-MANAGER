@@ -1,0 +1,6 @@
+{
+  "name": "Tệp Sạch",
+  "description": "Ứng dụng quản lý tệp cá nhân hiện đại, sạch, không quảng cáo và không theo dõi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

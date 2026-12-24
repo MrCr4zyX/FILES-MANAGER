@@ -1,0 +1,813 @@
+package com.example.data
+
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import com.example.model.CategoryCounts
+import com.example.model.CleanerCategory
+import com.example.model.CleanerGroup
+import com.example.model.CleanerItem
+import com.example.model.ClipboardOperation
+import com.example.model.FileCategory
+import com.example.model.FileItem
+import com.example.model.QuickFilter
+import com.example.model.SortDirection
+import com.example.model.SortOption
+import com.example.model.StorageFolderStat
+import com.example.model.StorageSummary
+import com.example.util.FileIntents
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
+
+class FileRepository(private val context: Context) {
+
+    fun hasAllFilesAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            val root = Environment.getExternalStorageDirectory()
+            root.exists() && root.canRead()
+        }
+    }
+
+    fun getPersonalSpaceRoot(): File {
+        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
+    }
+
+    fun getTrashDirectory(): File {
+        val trash = File(context.filesDir, ".tepsach_trash")
+        if (!trash.exists()) {
+            trash.mkdirs()
+        }
+        return trash
+    }
+
+    fun getPrimaryRoot(): File {
+        return if (hasAllFilesAccess()) {
+            Environment.getExternalStorageDirectory()
+        } else {
+            getPersonalSpaceRoot()
+        }
+    }
+
+    fun getRootLabel(hasFullAccess: Boolean): String {
+        return if (hasFullAccess) "Nội bộ" else "Không gian cá nhân"
+    }
+
+    suspend fun getStorageSummary(root: File, hasFullAccess: Boolean): StorageSummary =
+        withContext(Dispatchers.IO) {
+            val target = if (root.exists()) root else getPersonalSpaceRoot()
+            val stats = runCatching { StatFs(target.absolutePath) }.getOrNull()
+            val total = stats?.totalBytes ?: 0L
+            val free = stats?.availableBytes ?: 0L
+            val used = (total - free).coerceAtLeast(0L)
+            StorageSummary(
+                rootPath = target.absolutePath,
+                rootLabel = if (hasFullAccess) "0" else "Kho riêng",
+                totalBytes = total,
+                freeBytes = free,
+                usedBytes = used,
+                isFullStorageAccess = hasFullAccess
+            )
+        }
+
+    suspend fun computeCategoryCounts(root: File, showHidden: Boolean): CategoryCounts =
+        withContext(Dispatchers.IO) {
+            if (!root.exists() || !root.canRead()) {
+                return@withContext CategoryCounts()
+            }
+            var images = 0
+            var audio = 0
+            var videos = 0
+            var books = 0
+            var apps = 0
+
+            val queue = ArrayDeque<File>()
+            queue.add(root)
+            var visitedDirs = 0
+            val maxDirsToScan = 1800
+
+            while (queue.isNotEmpty() && visitedDirs < maxDirsToScan) {
+                currentCoroutineContext().ensureActive()
+                val current = queue.removeFirst()
+                visitedDirs++
+                val children = current.listFiles() ?: continue
+                for (child in children) {
+                    if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                    if (isRestrictedAndroidSubdir(child)) continue
+                    if (child.isDirectory) {
+                        if (child.canRead()) queue.add(child)
+                    } else {
+                        val ext = child.extension.lowercase(Locale.ROOT)
+                        when (FileCategory.fromFile(false, ext, null)) {
+                            FileCategory.IMAGE -> images++
+                            FileCategory.AUDIO -> audio++
+                            FileCategory.VIDEO -> videos++
+                            FileCategory.DOCUMENT -> books++
+                            FileCategory.APK -> apps++
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+
+            CategoryCounts(
+                images = images,
+                audio = audio,
+                videos = videos,
+                books = books,
+                apps = apps,
+                isScanning = false
+            )
+        }
+
+    suspend fun analyzeTopFolders(root: File, showHidden: Boolean): List<StorageFolderStat> =
+        withContext(Dispatchers.IO) {
+            if (!root.exists() || !root.canRead()) return@withContext emptyList()
+            val topEntries = root.listFiles()?.filter {
+                showHidden || (!it.isHidden && !it.name.startsWith("."))
+            }.orEmpty()
+
+            topEntries.map { entry ->
+                currentCoroutineContext().ensureActive()
+                if (entry.isDirectory) {
+                    val (bytes, count) = calculateFolderSize(entry, maxDepth = 4)
+                    StorageFolderStat(
+                        name = entry.name,
+                        path = entry.absolutePath,
+                        sizeBytes = bytes,
+                        itemCount = count
+                    )
+                } else {
+                    StorageFolderStat(
+                        name = entry.name,
+                        path = entry.absolutePath,
+                        sizeBytes = entry.length(),
+                        itemCount = 1
+                    )
+                }
+            }.sortedByDescending { it.sizeBytes }
+        }
+
+    private fun calculateFolderSize(dir: File, maxDepth: Int, depth: Int = 0): Pair<Long, Int> {
+        if (depth > maxDepth || !dir.canRead() || isRestrictedAndroidSubdir(dir)) return 0L to 0
+        var total = 0L
+        var count = 0
+        val children = dir.listFiles() ?: return 0L to 0
+        for (child in children) {
+            if (child.isDirectory) {
+                val (subSize, subCount) = calculateFolderSize(child, maxDepth, depth + 1)
+                total += subSize
+                count += subCount + 1
+            } else {
+                total += child.length()
+                count++
+            }
+        }
+        return total to count
+    }
+
+    suspend fun getQuickDirectories(root: File): List<FileItem> = withContext(Dispatchers.IO) {
+        val standardNames = listOf("Download", "Documents", "Pictures", "DCIM", "Music", "Movies")
+        standardNames.mapNotNull { folderName ->
+            val candidate = File(root, folderName)
+            if (candidate.exists() && candidate.isDirectory && candidate.canRead()) {
+                candidate.toFileItem()
+            } else {
+                null
+            }
+        }
+    }
+
+    suspend fun listDirectory(
+        directory: File,
+        showHidden: Boolean,
+        sortOption: SortOption,
+        sortDirection: SortDirection
+    ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!directory.exists()) {
+                throw IllegalStateException("Thư mục không tồn tại: ${directory.name}")
+            }
+            if (!directory.canRead()) {
+                throw SecurityException("Không có quyền đọc thư mục này.")
+            }
+            val rawFiles = directory.listFiles()?.toList().orEmpty()
+            val mapped = rawFiles
+                .filter { showHidden || (!it.isHidden && !it.name.startsWith(".")) }
+                .map { it.toFileItem() }
+            sortItems(mapped, sortOption, sortDirection)
+        }
+    }
+
+    suspend fun searchFiles(
+        rootDirectory: File,
+        query: String,
+        showHidden: Boolean,
+        sortOption: SortOption,
+        sortDirection: SortDirection,
+        maxResults: Int = 250
+    ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanQuery = query.trim().lowercase(Locale.ROOT)
+            if (cleanQuery.isBlank()) return@runCatching emptyList()
+
+            val results = mutableListOf<FileItem>()
+            val queue = ArrayDeque<File>()
+            queue.add(rootDirectory)
+
+            while (queue.isNotEmpty() && results.size < maxResults) {
+                currentCoroutineContext().ensureActive()
+                val current = queue.removeFirst()
+                val children = current.listFiles() ?: continue
+                for (child in children) {
+                    if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                    if (isRestrictedAndroidSubdir(child)) continue
+                    if (child.name.lowercase(Locale.ROOT).contains(cleanQuery)) {
+                        results.add(child.toFileItem())
+                        if (results.size >= maxResults) break
+                    }
+                    if (child.isDirectory && child.canRead()) {
+                        queue.add(child)
+                    }
+                }
+            }
+            sortItems(results, sortOption, sortDirection)
+        }
+    }
+
+    suspend fun scanByCategory(
+        rootDirectory: File,
+        filter: QuickFilter,
+        showHidden: Boolean,
+        sortOption: SortOption,
+        sortDirection: SortDirection,
+        maxResults: Int = 500
+    ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetCategory = when (filter) {
+                QuickFilter.IMAGES -> FileCategory.IMAGE
+                QuickFilter.AUDIO -> FileCategory.AUDIO
+                QuickFilter.VIDEOS -> FileCategory.VIDEO
+                QuickFilter.DOCUMENTS -> FileCategory.DOCUMENT
+                QuickFilter.APPS -> FileCategory.APK
+                QuickFilter.ARCHIVES -> FileCategory.ARCHIVE
+                QuickFilter.CODE -> FileCategory.CODE
+            }
+            val results = mutableListOf<FileItem>()
+            val queue = ArrayDeque<File>()
+            queue.add(rootDirectory)
+
+            while (queue.isNotEmpty() && results.size < maxResults) {
+                currentCoroutineContext().ensureActive()
+                val current = queue.removeFirst()
+                val children = current.listFiles() ?: continue
+                for (child in children) {
+                    if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                    if (isRestrictedAndroidSubdir(child)) continue
+                    if (child.isDirectory) {
+                        if (child.canRead()) queue.add(child)
+                    } else {
+                        val item = child.toFileItem()
+                        if (item.category == targetCategory) {
+                            results.add(item)
+                            if (results.size >= maxResults) break
+                        }
+                    }
+                }
+            }
+            sortItems(results, sortOption, sortDirection)
+        }
+    }
+
+    suspend fun resolveFavorites(paths: Set<String>): List<FileItem> = withContext(Dispatchers.IO) {
+        paths.mapNotNull { path ->
+            val file = File(path)
+            if (file.exists() && file.canRead()) file.toFileItem() else null
+        }.sortedWith(compareBy<FileItem> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
+    }
+
+    suspend fun createFolder(parent: File, rawName: String): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val name = validateFileName(rawName)
+            val newDir = File(parent, name)
+            if (newDir.exists()) {
+                throw IllegalStateException("Thư mục \"$name\" đã tồn tại.")
+            }
+            if (!newDir.mkdirs()) {
+                throw IllegalStateException("Không thể tạo thư mục \"$name\". Kiểm tra quyền ghi.")
+            }
+            newDir
+        }
+    }
+
+    suspend fun createTextFile(parent: File, rawName: String, content: String): Result<File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val baseName = validateFileName(rawName)
+                val finalName = if (baseName.contains(".")) baseName else "$baseName.txt"
+                val newFile = File(parent, finalName)
+                if (newFile.exists()) {
+                    throw IllegalStateException("Tệp \"$finalName\" đã tồn tại.")
+                }
+                newFile.writeText(content)
+                newFile
+            }
+        }
+
+    suspend fun renameFile(source: File, rawNewName: String): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val newName = validateFileName(rawNewName)
+            val parent = source.parentFile
+                ?: throw IllegalStateException("Không thể xác định thư mục cha.")
+            val destination = File(parent, newName)
+            if (destination.exists()) {
+                throw IllegalStateException("Tên \"$newName\" đã được sử dụng.")
+            }
+            if (!source.renameTo(destination)) {
+                throw IllegalStateException("Đổi tên thất bại. Kiểm tra quyền truy cập tệp.")
+            }
+            destination
+        }
+    }
+
+    suspend fun moveToTrash(paths: Collection<String>): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trashDir = getTrashDirectory()
+            var movedCount = 0
+            for (path in paths) {
+                currentCoroutineContext().ensureActive()
+                val source = File(path)
+                if (!source.exists()) continue
+                if (source.canonicalPath.startsWith(trashDir.canonicalPath)) {
+                    if (source.deleteRecursively()) movedCount++
+                    continue
+                }
+                val target = resolveUniqueTarget(trashDir, source.name)
+                if (source.renameTo(target)) {
+                    movedCount++
+                } else {
+                    val copied = if (source.isDirectory) {
+                        source.copyRecursively(target, overwrite = false)
+                    } else {
+                        runCatching { source.copyTo(target, overwrite = false); true }.getOrDefault(false)
+                    }
+                    if (copied && source.deleteRecursively()) {
+                        movedCount++
+                    }
+                }
+            }
+            if (movedCount == 0 && paths.isNotEmpty()) {
+                throw IllegalStateException("Không thể chuyển vào Thùng rác. Kiểm tra quyền ghi.")
+            }
+            movedCount
+        }
+    }
+
+    suspend fun deleteFilesPermanently(paths: Collection<String>): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            var deletedCount = 0
+            for (path in paths) {
+                currentCoroutineContext().ensureActive()
+                val target = File(path)
+                if (target.exists() && target.deleteRecursively()) {
+                    deletedCount++
+                }
+            }
+            if (deletedCount == 0 && paths.isNotEmpty()) {
+                throw IllegalStateException("Không thể xóa tệp đã chọn. Kiểm tra quyền ghi.")
+            }
+            deletedCount
+        }
+    }
+
+    suspend fun emptyTrash(): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trashDir = getTrashDirectory()
+            val items = trashDir.listFiles()?.toList().orEmpty()
+            var deleted = 0
+            for (item in items) {
+                if (item.deleteRecursively()) deleted++
+            }
+            deleted
+        }
+    }
+
+    suspend fun pasteFiles(
+        sourcePaths: Collection<String>,
+        destinationDir: File,
+        operation: ClipboardOperation
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(destinationDir.exists() && destinationDir.isDirectory) {
+                "Thư mục đích không hợp lệ."
+            }
+            var processedCount = 0
+            val destCanonical = destinationDir.canonicalPath
+
+            for (path in sourcePaths) {
+                currentCoroutineContext().ensureActive()
+                val source = File(path)
+                if (!source.exists()) continue
+
+                val sourceCanonical = source.canonicalPath
+                if (source.isDirectory && (destCanonical == sourceCanonical || destCanonical.startsWith("$sourceCanonical${File.separator}"))) {
+                    throw IllegalStateException("Không thể dán thư mục \"${source.name}\" vào chính nó.")
+                }
+
+                if (operation == ClipboardOperation.MOVE && source.parentFile?.canonicalPath == destCanonical) {
+                    continue
+                }
+
+                val targetFile = resolveUniqueTarget(destinationDir, source.name)
+                when (operation) {
+                    ClipboardOperation.COPY -> {
+                        if (source.isDirectory) {
+                            source.copyRecursively(targetFile, overwrite = false)
+                        } else {
+                            source.copyTo(targetFile, overwrite = false)
+                        }
+                        processedCount++
+                    }
+
+                    ClipboardOperation.MOVE -> {
+                        val movedDirectly = source.renameTo(targetFile)
+                        if (movedDirectly) {
+                            processedCount++
+                        } else {
+                            if (source.isDirectory) {
+                                source.copyRecursively(targetFile, overwrite = false)
+                            } else {
+                                source.copyTo(targetFile, overwrite = false)
+                            }
+                            if (source.deleteRecursively()) {
+                                processedCount++
+                            }
+                        }
+                    }
+                }
+            }
+            processedCount
+        }
+    }
+
+    suspend fun readTextPreview(file: File, maxBytes: Int = 128 * 1024): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(file.exists() && file.isFile) { "Tệp không tồn tại." }
+                val bytesToRead = file.length().coerceAtMost(maxBytes.toLong()).toInt()
+                val buffer = ByteArray(bytesToRead)
+                file.inputStream().use { input ->
+                    var offset = 0
+                    while (offset < bytesToRead) {
+                        val read = input.read(buffer, offset, bytesToRead - offset)
+                        if (read <= 0) break
+                        offset += read
+                    }
+                    val text = buffer.copyOf(offset).decodeToString()
+                    if (file.length() > maxBytes) {
+                        "$text\n\n--- Đã hiển thị 128 KB đầu tiên của tệp ---"
+                    } else {
+                        text
+                    }
+                }
+            }
+        }
+
+    suspend fun saveTextContent(file: File, content: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(file.exists() && file.isFile && file.canWrite()) {
+                    "Không có quyền ghi đè tệp này."
+                }
+                file.writeText(content)
+            }
+        }
+
+    data class JunkScanResult(
+        val groups: List<CleanerGroup>,
+        val scannedFilesCount: Int
+    )
+
+    suspend fun scanJunkFiles(
+        rootDirectory: File,
+        onProgress: (Int) -> Unit = {}
+    ): JunkScanResult = withContext(Dispatchers.IO) {
+        val cacheAndTrashItems = mutableListOf<CleanerItem>()
+        val tempAndLogItems = mutableListOf<CleanerItem>()
+        val emptyFolderItems = mutableListOf<CleanerItem>()
+        val apkItems = mutableListOf<CleanerItem>()
+        val sizeBuckets = mutableMapOf<Long, MutableList<File>>()
+        val seenPaths = HashSet<String>()
+        var scannedCount = 0
+
+        // 1. Scan app internal/external cache + app Recycle Bin
+        val cacheRoots = listOfNotNull(
+            context.cacheDir,
+            context.externalCacheDir,
+            getTrashDirectory()
+        )
+        for (cacheRoot in cacheRoots) {
+            if (!cacheRoot.exists() || !cacheRoot.canRead()) continue
+            val children = cacheRoot.listFiles() ?: continue
+            for (child in children) {
+                currentCoroutineContext().ensureActive()
+                val canonical = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
+                if (!seenPaths.add(canonical)) continue
+                val size = if (child.isDirectory) calculateFolderSize(child, maxDepth = 4).first else child.length()
+                cacheAndTrashItems.add(
+                    CleanerItem(
+                        path = child.absolutePath,
+                        name = child.name,
+                        parentPath = child.parent ?: cacheRoot.absolutePath,
+                        sizeBytes = size,
+                        isDirectory = child.isDirectory,
+                        category = CleanerCategory.APP_CACHE_AND_TRASH
+                    )
+                )
+                scannedCount++
+            }
+        }
+
+        // 2. Traverse primary storage safely for temp/log, thumbnails, empty dirs, APKs, and duplicate candidates
+        val protectedTopFolders = setOf(
+            "android", "dcim", "download", "downloads", "documents",
+            "pictures", "music", "movies", "alarms", "notifications", "ringtones", "podcasts"
+        )
+        val tempExtensions = setOf(
+            "tmp", "temp", "log", "bak", "old", "cache", "chk", "dmp", "part", "crdownload", "thumb"
+        )
+        val tempFolderNames = setOf(".thumbnails", "thumbnails", "cache", "temp", "tmp", "logs")
+
+        if (rootDirectory.exists() && rootDirectory.canRead()) {
+            val rootCanonical = runCatching { rootDirectory.canonicalPath }.getOrDefault(rootDirectory.absolutePath)
+            val queue = ArrayDeque<Pair<File, Boolean>>()
+            queue.add(rootDirectory to false)
+            var visitedDirs = 0
+            val maxDirs = 2200
+
+            while (queue.isNotEmpty() && visitedDirs < maxDirs) {
+                currentCoroutineContext().ensureActive()
+                val (dir, insideTempFolder) = queue.removeFirst()
+                visitedDirs++
+
+                val children = dir.listFiles() ?: continue
+                if (children.isEmpty()) {
+                    val dirCanonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+                    val isRoot = dirCanonical == rootCanonical
+                    val isProtected = dir.parentFile?.canonicalPath == rootCanonical &&
+                        dir.name.lowercase(Locale.ROOT) in protectedTopFolders
+                    if (!isRoot && !isProtected && dir.canWrite() && seenPaths.add(dirCanonical)) {
+                        emptyFolderItems.add(
+                            CleanerItem(
+                                path = dir.absolutePath,
+                                name = dir.name,
+                                parentPath = dir.parent ?: rootDirectory.absolutePath,
+                                sizeBytes = 0L,
+                                isDirectory = true,
+                                category = CleanerCategory.EMPTY_FOLDERS
+                            )
+                        )
+                    }
+                    continue
+                }
+
+                for (child in children) {
+                    currentCoroutineContext().ensureActive()
+                    if (isRestrictedAndroidSubdir(child)) continue
+                    scannedCount++
+                    if (scannedCount % 120 == 0) {
+                        onProgress(scannedCount)
+                    }
+
+                    if (child.isDirectory) {
+                        if (child.canRead()) {
+                            val childIsTempDir = insideTempFolder ||
+                                child.name.lowercase(Locale.ROOT) in tempFolderNames
+                            queue.add(child to childIsTempDir)
+                        }
+                    } else {
+                        val canonical = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
+                        if (!seenPaths.add(canonical)) continue
+
+                        val ext = child.extension.lowercase(Locale.ROOT)
+                        val length = child.length()
+                        when {
+                            insideTempFolder || ext in tempExtensions -> {
+                                tempAndLogItems.add(
+                                    CleanerItem(
+                                        path = child.absolutePath,
+                                        name = child.name,
+                                        parentPath = child.parent ?: dir.absolutePath,
+                                        sizeBytes = length,
+                                        isDirectory = false,
+                                        category = CleanerCategory.TEMP_AND_LOGS
+                                    )
+                                )
+                            }
+
+                            ext == "apk" -> {
+                                apkItems.add(
+                                    CleanerItem(
+                                        path = child.absolutePath,
+                                        name = child.name,
+                                        parentPath = child.parent ?: dir.absolutePath,
+                                        sizeBytes = length,
+                                        isDirectory = false,
+                                        category = CleanerCategory.REDUNDANT_APKS
+                                    )
+                                )
+                            }
+
+                            length in 4_096L..50_000_000L && child.canWrite() -> {
+                                sizeBuckets.getOrPut(length) { mutableListOf() }.add(child)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Identify true content duplicates via SHA-256 (only for size collisions)
+        val duplicateItems = mutableListOf<CleanerItem>()
+        for ((_, candidates) in sizeBuckets) {
+            if (candidates.size < 2) continue
+            currentCoroutineContext().ensureActive()
+            val byHash = mutableMapOf<String, MutableList<File>>()
+            for (file in candidates) {
+                val hash = computeQuickSha256(file) ?: continue
+                byHash.getOrPut(hash) { mutableListOf() }.add(file)
+            }
+            for ((_, identicalFiles) in byHash) {
+                if (identicalFiles.size < 2) continue
+                // Keep the oldest copy safe; mark newer copies as redundant duplicates
+                val sorted = identicalFiles.sortedBy { it.lastModified() }
+                sorted.drop(1).forEach { dup ->
+                    duplicateItems.add(
+                        CleanerItem(
+                            path = dup.absolutePath,
+                            name = dup.name,
+                            parentPath = dup.parent ?: "",
+                            sizeBytes = dup.length(),
+                            isDirectory = false,
+                            category = CleanerCategory.DUPLICATE_FILES
+                        )
+                    )
+                }
+            }
+        }
+
+        onProgress(scannedCount)
+
+        val groups = listOf(
+            CleanerGroup(
+                category = CleanerCategory.APP_CACHE_AND_TRASH,
+                items = cacheAndTrashItems.sortedByDescending { it.sizeBytes }
+            ),
+            CleanerGroup(
+                category = CleanerCategory.TEMP_AND_LOGS,
+                items = tempAndLogItems.sortedByDescending { it.sizeBytes }
+            ),
+            CleanerGroup(
+                category = CleanerCategory.EMPTY_FOLDERS,
+                items = emptyFolderItems.sortedBy { it.name.lowercase(Locale.ROOT) }
+            ),
+            CleanerGroup(
+                category = CleanerCategory.REDUNDANT_APKS,
+                items = apkItems.sortedByDescending { it.sizeBytes }
+            ),
+            CleanerGroup(
+                category = CleanerCategory.DUPLICATE_FILES,
+                items = duplicateItems.sortedByDescending { it.sizeBytes }
+            )
+        ).filter { it.items.isNotEmpty() }
+
+        JunkScanResult(groups = groups, scannedFilesCount = scannedCount)
+    }
+
+    suspend fun cleanJunkPaths(paths: Collection<String>): Result<Pair<Int, Long>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                var deletedCount = 0
+                var freedBytes = 0L
+                for (path in paths) {
+                    currentCoroutineContext().ensureActive()
+                    val target = File(path)
+                    if (!target.exists()) continue
+                    val estimatedSize = if (target.isDirectory) {
+                        calculateFolderSize(target, maxDepth = 4).first
+                    } else {
+                        target.length()
+                    }
+                    if (target.deleteRecursively()) {
+                        deletedCount++
+                        freedBytes += estimatedSize
+                    }
+                }
+                deletedCount to freedBytes
+            }
+        }
+
+    private fun computeQuickSha256(file: File): String? {
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(16 * 1024)
+            file.inputStream().use { input ->
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
+    private fun validateFileName(rawName: String): String {
+        val trimmed = rawName.trim()
+        require(trimmed.isNotEmpty()) { "Tên không được để trống." }
+        require(trimmed != "." && trimmed != "..") { "Tên không hợp lệ." }
+        require(!trimmed.contains("/") && !trimmed.contains("\\") && !trimmed.contains("\u0000")) {
+            "Tên không được chứa ký tự đặc biệt (/ hoặc \\)."
+        }
+        return trimmed
+    }
+
+    private fun resolveUniqueTarget(destDir: File, originalName: String): File {
+        var candidate = File(destDir, originalName)
+        if (!candidate.exists()) return candidate
+
+        val dotIndex = originalName.lastIndexOf('.')
+        val hasExtension = dotIndex > 0 && dotIndex < originalName.lastIndex
+        val baseName = if (hasExtension) originalName.substring(0, dotIndex) else originalName
+        val extension = if (hasExtension) originalName.substring(dotIndex) else ""
+
+        var index = 1
+        while (candidate.exists()) {
+            candidate = File(destDir, "$baseName ($index)$extension")
+            index++
+        }
+        return candidate
+    }
+
+    private fun isRestrictedAndroidSubdir(file: File): Boolean {
+        val normalized = file.absolutePath.replace('\\', '/')
+        return normalized.endsWith("/Android/data") || normalized.endsWith("/Android/obb")
+    }
+
+    private fun sortItems(
+        items: List<FileItem>,
+        sortOption: SortOption,
+        sortDirection: SortDirection
+    ): List<FileItem> {
+        val baseComparator: Comparator<FileItem> = when (sortOption) {
+            SortOption.NAME -> compareBy { it.name.lowercase(Locale.ROOT) }
+            SortOption.TYPE -> compareBy<FileItem> { it.extension.lowercase(Locale.ROOT) }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+            SortOption.SIZE -> compareBy { it.sizeBytes }
+            SortOption.DATE -> compareBy { it.lastModified }
+        }
+        val directionalComparator = if (sortDirection == SortDirection.ASCENDING) {
+            baseComparator
+        } else {
+            baseComparator.reversed()
+        }
+        return items.sortedWith(compareBy<FileItem> { !it.isDirectory }.then(directionalComparator))
+    }
+
+    private fun File.toFileItem(): FileItem {
+        val isDir = isDirectory
+        val ext = if (isDir) "" else extension.lowercase(Locale.ROOT)
+        val mime = FileIntents.resolveMimeType(this)
+        val children = if (isDir && canRead()) list()?.size ?: 0 else 0
+        val permLabel = buildString {
+            append(if (isDir) 'd' else '-')
+            append(if (canRead()) 'r' else '-')
+            append(if (canWrite()) 'w' else '-')
+        }
+        return FileItem(
+            path = absolutePath,
+            name = name.ifBlank { absolutePath },
+            isDirectory = isDir,
+            sizeBytes = if (isDir) 0L else length(),
+            lastModified = lastModified(),
+            childCount = children,
+            extension = ext,
+            mimeType = mime,
+            category = FileCategory.fromFile(isDir, ext, mime),
+            isHidden = isHidden || name.startsWith("."),
+            canRead = canRead(),
+            canWrite = canWrite(),
+            permissionsLabel = permLabel
+        )
+    }
+}

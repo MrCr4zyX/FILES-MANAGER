@@ -1,0 +1,1012 @@
+package com.example.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.FileRepository
+import com.example.data.PreferencesRepository
+import com.example.model.CategoryCounts
+import com.example.model.CleanerCategory
+import com.example.model.CleanerState
+import com.example.model.ClipboardOperation
+import com.example.model.ClipboardState
+import com.example.model.FileItem
+import com.example.model.QuickFilter
+import com.example.model.SortDirection
+import com.example.model.SortOption
+import com.example.model.StorageFolderStat
+import com.example.model.StorageSummary
+import com.example.model.TabKind
+import com.example.model.ThemeMode
+import com.example.model.UserPreferences
+import com.example.model.ViewPreset
+import com.example.model.WorkspaceTab
+import com.example.util.Formatters
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+
+data class FileManagerUiState(
+    val hasAllFilesPermission: Boolean = false,
+    val primaryRootPath: String = "",
+    val primaryRootLabel: String = "Nội bộ",
+    val storageSummary: StorageSummary? = null,
+    val categoryCounts: CategoryCounts = CategoryCounts(),
+    val analyzerStats: List<StorageFolderStat> = emptyList(),
+    val isAnalyzerLoading: Boolean = false,
+    val cleanerState: CleanerState = CleanerState(),
+    val quickDirectories: List<FileItem> = emptyList(),
+    val favorites: List<FileItem> = emptyList(),
+    val tabs: List<WorkspaceTab> = listOf(
+        WorkspaceTab(
+            id = "tab_homepage",
+            kind = TabKind.HOMEPAGE,
+            title = "Homepage"
+        )
+    ),
+    val activeTabIndex: Int = 0,
+    val selectedPaths: Set<String> = emptySet(),
+    val clipboard: ClipboardState? = null,
+    val preferences: UserPreferences = UserPreferences(),
+    val previewFile: FileItem? = null,
+    val previewTextContent: String? = null,
+    val isPreviewLoading: Boolean = false,
+    val detailsFile: FileItem? = null
+) {
+    val activeTab: WorkspaceTab
+        get() = tabs.getOrElse(activeTabIndex) { tabs.first() }
+
+    val isSelectionMode: Boolean get() = selectedPaths.isNotEmpty()
+}
+
+sealed interface FileManagerEvent {
+    data class ShowMessage(val message: String) : FileManagerEvent
+    data class OpenExternal(val file: File) : FileManagerEvent
+    data class ShareFiles(val files: List<File>) : FileManagerEvent
+}
+
+class FileManagerViewModel(
+    private val fileRepository: FileRepository,
+    private val preferencesRepository: PreferencesRepository
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(FileManagerUiState())
+    val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
+
+    private val _events = MutableSharedFlow<FileManagerEvent>()
+    val events: SharedFlow<FileManagerEvent> = _events.asSharedFlow()
+
+    private val tabJobs = mutableMapOf<String, Job>()
+    private var searchJob: Job? = null
+    private var countsJob: Job? = null
+    private var cleanerJob: Job? = null
+
+    init {
+        observePreferences()
+        refreshStorageState()
+    }
+
+    private fun observePreferences() {
+        viewModelScope.launch {
+            preferencesRepository.preferencesFlow.collect { prefs ->
+                val previous = _uiState.value.preferences
+                _uiState.update { it.copy(preferences = prefs) }
+                refreshFavorites(prefs.favoritePaths)
+
+                val sortingOrHiddenChanged = previous.sortOption != prefs.sortOption ||
+                    previous.sortDirection != prefs.sortDirection ||
+                    previous.showHiddenFiles != prefs.showHiddenFiles
+
+                if (sortingOrHiddenChanged) {
+                    reloadAllContentTabs()
+                    if (previous.showHiddenFiles != prefs.showHiddenFiles) {
+                        refreshCategoryCounts()
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshStorageState() {
+        viewModelScope.launch {
+            val hasFullAccess = fileRepository.hasAllFilesAccess()
+            val primaryRoot = fileRepository.getPrimaryRoot()
+            val summary = fileRepository.getStorageSummary(primaryRoot, hasFullAccess)
+            val quickDirs = fileRepository.getQuickDirectories(primaryRoot)
+            val rootLabel = fileRepository.getRootLabel(hasFullAccess)
+
+            val prev = _uiState.value
+            val permissionChanged = prev.hasAllFilesPermission != hasFullAccess
+
+            _uiState.update { state ->
+                val updatedTabs = if (permissionChanged) {
+                    state.tabs.map { tab ->
+                        if (tab.kind == TabKind.DIRECTORY && !tab.currentPath.startsWith(fileRepository.getPersonalSpaceRoot().absolutePath)) {
+                            tab.copy(
+                                rootPath = primaryRoot.absolutePath,
+                                rootLabel = rootLabel,
+                                currentPath = primaryRoot.absolutePath,
+                                title = rootLabel
+                            )
+                        } else {
+                            tab
+                        }
+                    }
+                } else {
+                    state.tabs
+                }
+
+                state.copy(
+                    hasAllFilesPermission = hasFullAccess,
+                    primaryRootPath = primaryRoot.absolutePath,
+                    primaryRootLabel = rootLabel,
+                    storageSummary = summary,
+                    quickDirectories = quickDirs,
+                    tabs = updatedTabs
+                )
+            }
+
+            refreshCategoryCounts()
+            reloadTabById(_uiState.value.activeTab.id)
+            refreshFavorites(_uiState.value.preferences.favoritePaths)
+        }
+    }
+
+    private fun refreshCategoryCounts() {
+        countsJob?.cancel()
+        countsJob = viewModelScope.launch {
+            _uiState.update { it.copy(categoryCounts = it.categoryCounts.copy(isScanning = true)) }
+            val root = File(
+                _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
+            )
+            val counts = fileRepository.computeCategoryCounts(
+                root = root,
+                showHidden = _uiState.value.preferences.showHiddenFiles
+            )
+            _uiState.update { it.copy(categoryCounts = counts) }
+        }
+    }
+
+    fun selectTab(index: Int) {
+        val state = _uiState.value
+        if (index !in state.tabs.indices || index == state.activeTabIndex) return
+        _uiState.update {
+            it.copy(
+                activeTabIndex = index,
+                selectedPaths = emptySet()
+            )
+        }
+    }
+
+    fun closeTab(index: Int) {
+        val state = _uiState.value
+        if (index !in state.tabs.indices) return
+        val tab = state.tabs[index]
+        if (!tab.isClosable) return
+
+        tabJobs.remove(tab.id)?.cancel()
+        val newTabs = state.tabs.toMutableList().apply { removeAt(index) }
+        val newIndex = when {
+            state.activeTabIndex > index -> state.activeTabIndex - 1
+            state.activeTabIndex == index -> (index - 1).coerceAtLeast(0)
+            else -> state.activeTabIndex
+        }.coerceIn(0, newTabs.lastIndex)
+
+        _uiState.update {
+            it.copy(
+                tabs = newTabs,
+                activeTabIndex = newIndex,
+                selectedPaths = emptySet()
+            )
+        }
+    }
+
+    fun openStorageInNewTab(path: String? = null, label: String? = null) {
+        val primaryRoot = fileRepository.getPrimaryRoot()
+        val targetPath = path ?: primaryRoot.absolutePath
+        val targetFile = File(targetPath)
+        if (!targetFile.exists() || !targetFile.isDirectory) {
+            emitMessage("Thư mục không tồn tại.")
+            return
+        }
+
+        val isPersonal = targetFile.absolutePath.startsWith(fileRepository.getPersonalSpaceRoot().absolutePath)
+        val rootPath = if (isPersonal) fileRepository.getPersonalSpaceRoot().absolutePath else primaryRoot.absolutePath
+        val rootLabel = if (isPersonal) "Kho riêng" else fileRepository.getRootLabel(_uiState.value.hasAllFilesPermission)
+        val tabTitle = label ?: if (targetFile.absolutePath == rootPath) rootLabel else targetFile.name
+
+        val newTab = WorkspaceTab(
+            id = "dir_${UUID.randomUUID()}",
+            kind = TabKind.DIRECTORY,
+            title = tabTitle,
+            rootPath = rootPath,
+            rootLabel = rootLabel,
+            currentPath = targetFile.absolutePath,
+            isLoading = true
+        )
+        appendAndFocusTab(newTab)
+        loadTabContent(newTab.id)
+    }
+
+    fun openPersonalSpaceTab() {
+        val personal = fileRepository.getPersonalSpaceRoot()
+        openStorageInNewTab(path = personal.absolutePath, label = "Kho riêng")
+    }
+
+    fun openCategoryInNewTab(filter: QuickFilter) {
+        val root = _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
+        val newTab = WorkspaceTab(
+            id = "cat_${filter.name}_${UUID.randomUUID()}",
+            kind = TabKind.CATEGORY,
+            title = filter.labelVi,
+            rootPath = root,
+            rootLabel = _uiState.value.primaryRootLabel,
+            quickFilter = filter,
+            isLoading = true
+        )
+        appendAndFocusTab(newTab)
+        loadTabContent(newTab.id)
+    }
+
+    fun openRecycleBinTab() {
+        val existingIndex = _uiState.value.tabs.indexOfFirst { it.kind == TabKind.RECYCLE_BIN }
+        if (existingIndex >= 0) {
+            selectTab(existingIndex)
+            reloadTabById(_uiState.value.tabs[existingIndex].id)
+            return
+        }
+        val trashDir = fileRepository.getTrashDirectory()
+        val newTab = WorkspaceTab(
+            id = "trash_${UUID.randomUUID()}",
+            kind = TabKind.RECYCLE_BIN,
+            title = "Recycle Bin",
+            rootPath = trashDir.absolutePath,
+            rootLabel = "Thùng rác",
+            currentPath = trashDir.absolutePath,
+            isLoading = true
+        )
+        appendAndFocusTab(newTab)
+        loadTabContent(newTab.id)
+    }
+
+    fun openAnalyzerTab() {
+        val existingIndex = _uiState.value.tabs.indexOfFirst { it.kind == TabKind.ANALYZER }
+        if (existingIndex >= 0) {
+            selectTab(existingIndex)
+            loadAnalyzerData()
+            return
+        }
+        val newTab = WorkspaceTab(
+            id = "analyzer_${UUID.randomUUID()}",
+            kind = TabKind.ANALYZER,
+            title = "Phân tích bộ nhớ"
+        )
+        appendAndFocusTab(newTab)
+        loadAnalyzerData()
+    }
+
+    fun openCleanerTab() {
+        val existingIndex = _uiState.value.tabs.indexOfFirst { it.kind == TabKind.CLEANER }
+        if (existingIndex >= 0) {
+            selectTab(existingIndex)
+            if (!_uiState.value.cleanerState.isScanning) {
+                scanJunkFiles()
+            }
+            return
+        }
+        val newTab = WorkspaceTab(
+            id = "cleaner_${UUID.randomUUID()}",
+            kind = TabKind.CLEANER,
+            title = "Cleaner"
+        )
+        appendAndFocusTab(newTab)
+        scanJunkFiles()
+    }
+
+    fun scanJunkFiles() {
+        cleanerJob?.cancel()
+        cleanerJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    cleanerState = it.cleanerState.copy(
+                        isScanning = true,
+                        scannedFilesCount = 0,
+                        lastFreedBytes = 0L,
+                        lastDeletedCount = 0
+                    )
+                )
+            }
+            val root = File(
+                _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
+            )
+            val result = fileRepository.scanJunkFiles(
+                rootDirectory = root,
+                onProgress = { count ->
+                    _uiState.update {
+                        it.copy(cleanerState = it.cleanerState.copy(scannedFilesCount = count))
+                    }
+                }
+            )
+            val defaultSelected = result.groups
+                .filter { it.category.selectedByDefault }
+                .flatMap { it.items }
+                .map { it.path }
+                .toSet()
+
+            _uiState.update {
+                it.copy(
+                    cleanerState = CleanerState(
+                        isScanning = false,
+                        isCleaning = false,
+                        hasScanned = true,
+                        scannedFilesCount = result.scannedFilesCount,
+                        groups = result.groups,
+                        selectedPaths = defaultSelected
+                    )
+                )
+            }
+        }
+    }
+
+    fun toggleCleanerGroup(category: CleanerCategory) {
+        _uiState.update { state ->
+            val groupPaths = state.cleanerState.groups
+                .firstOrNull { it.category == category }
+                ?.items
+                ?.map { it.path }
+                ?.toSet()
+                ?: return@update state
+
+            val current = state.cleanerState.selectedPaths.toMutableSet()
+            val allSelected = groupPaths.isNotEmpty() && groupPaths.all { it in current }
+            if (allSelected) {
+                current.removeAll(groupPaths)
+            } else {
+                current.addAll(groupPaths)
+            }
+            state.copy(cleanerState = state.cleanerState.copy(selectedPaths = current))
+        }
+    }
+
+    fun toggleCleanerItem(path: String) {
+        _uiState.update { state ->
+            val current = state.cleanerState.selectedPaths.toMutableSet()
+            if (!current.add(path)) {
+                current.remove(path)
+            }
+            state.copy(cleanerState = state.cleanerState.copy(selectedPaths = current))
+        }
+    }
+
+    fun selectAllCleanerItems() {
+        _uiState.update { state ->
+            val allPaths = state.cleanerState.groups
+                .flatMap { it.items }
+                .map { it.path }
+                .toSet()
+            state.copy(cleanerState = state.cleanerState.copy(selectedPaths = allPaths))
+        }
+    }
+
+    fun clearCleanerSelection() {
+        _uiState.update { state ->
+            state.copy(cleanerState = state.cleanerState.copy(selectedPaths = emptySet()))
+        }
+    }
+
+    fun cleanSelectedJunk() {
+        val selected = _uiState.value.cleanerState.selectedPaths
+        if (selected.isEmpty()) {
+            emitMessage("Hãy chọn ít nhất một mục rác để dọn dẹp.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(cleanerState = it.cleanerState.copy(isCleaning = true))
+            }
+            fileRepository.cleanJunkPaths(selected).fold(
+                onSuccess = { (deletedCount, freedBytes) ->
+                    preferencesRepository.removeFavorites(selected)
+                    _uiState.update { state ->
+                        val remainingGroups = state.cleanerState.groups.mapNotNull { group ->
+                            val remainingItems = group.items.filterNot { it.path in selected }
+                            if (remainingItems.isEmpty()) null else group.copy(items = remainingItems)
+                        }
+                        state.copy(
+                            cleanerState = state.cleanerState.copy(
+                                isCleaning = false,
+                                groups = remainingGroups,
+                                selectedPaths = emptySet(),
+                                lastFreedBytes = freedBytes,
+                                lastDeletedCount = deletedCount
+                            )
+                        )
+                    }
+                    reloadAllContentTabs()
+                    refreshStorageAndCounts()
+                    emitMessage(
+                        "Đã dọn sạch $deletedCount mục, giải phóng ${Formatters.formatFileSize(freedBytes)}."
+                    )
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(cleanerState = it.cleanerState.copy(isCleaning = false))
+                    }
+                    emitMessage(error.message ?: "Dọn rác thất bại.")
+                }
+            )
+        }
+    }
+
+    private fun loadAnalyzerData() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAnalyzerLoading = true) }
+            val root = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+            val stats = fileRepository.analyzeTopFolders(root, _uiState.value.preferences.showHiddenFiles)
+            _uiState.update { it.copy(analyzerStats = stats, isAnalyzerLoading = false) }
+        }
+    }
+
+    private fun appendAndFocusTab(tab: WorkspaceTab) {
+        _uiState.update { state ->
+            val updated = state.tabs + tab
+            state.copy(
+                tabs = updated,
+                activeTabIndex = updated.lastIndex,
+                selectedPaths = emptySet()
+            )
+        }
+    }
+
+    fun navigateDirectoryInActiveTab(path: String) {
+        val active = _uiState.value.activeTab
+        if (active.kind != TabKind.DIRECTORY) {
+            openStorageInNewTab(path)
+            return
+        }
+        val dir = File(path)
+        if (!dir.exists() || !dir.isDirectory) {
+            emitMessage("Thư mục không còn tồn tại.")
+            return
+        }
+        val nextTitle = if (dir.absolutePath == active.rootPath) active.rootLabel else dir.name
+        updateTab(active.id) {
+            it.copy(
+                currentPath = dir.absolutePath,
+                title = nextTitle,
+                isSearchActive = false,
+                searchQuery = "",
+                errorMessage = null
+            )
+        }
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
+        loadTabContent(active.id)
+    }
+
+    fun navigateUp(): Boolean {
+        val state = _uiState.value
+        if (state.previewFile != null) {
+            closePreview()
+            return true
+        }
+        if (state.detailsFile != null) {
+            closeDetails()
+            return true
+        }
+        if (state.isSelectionMode) {
+            clearSelection()
+            return true
+        }
+        val active = state.activeTab
+        if (active.isSearchActive) {
+            closeSearchInActiveTab()
+            return true
+        }
+        if (active.canNavigateUp) {
+            val parent = File(active.currentPath).parentFile
+            if (parent != null && parent.absolutePath.startsWith(active.rootPath)) {
+                navigateDirectoryInActiveTab(parent.absolutePath)
+                return true
+            }
+            navigateDirectoryInActiveTab(active.rootPath)
+            return true
+        }
+        if (active.isClosable) {
+            closeTab(state.activeTabIndex)
+            return true
+        }
+        return false
+    }
+
+    fun openSearchInActiveTab() {
+        val state = _uiState.value
+        val active = state.activeTab
+        if (active.kind == TabKind.HOMEPAGE || active.kind == TabKind.ANALYZER || active.kind == TabKind.CLEANER) {
+            openStorageInNewTab()
+            val newlyCreatedId = _uiState.value.activeTab.id
+            updateTab(newlyCreatedId) { it.copy(isSearchActive = true) }
+            return
+        }
+        updateTab(active.id) { it.copy(isSearchActive = true) }
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
+    }
+
+    fun closeSearchInActiveTab() {
+        searchJob?.cancel()
+        val active = _uiState.value.activeTab
+        updateTab(active.id) { it.copy(isSearchActive = false, searchQuery = "") }
+        loadTabContent(active.id)
+    }
+
+    fun onSearchQueryChanged(query: String) {
+        val active = _uiState.value.activeTab
+        updateTab(active.id) { it.copy(searchQuery = query) }
+        searchJob?.cancel()
+        if (query.isBlank()) {
+            loadTabContent(active.id)
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(220L)
+            updateTab(active.id) { it.copy(isLoading = true, errorMessage = null) }
+            val prefs = _uiState.value.preferences
+            val searchRoot = File(
+                active.currentPath.ifBlank {
+                    active.rootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
+                }
+            )
+            fileRepository.searchFiles(
+                rootDirectory = searchRoot,
+                query = query,
+                showHidden = prefs.showHiddenFiles,
+                sortOption = prefs.sortOption,
+                sortDirection = prefs.sortDirection
+            ).fold(
+                onSuccess = { results ->
+                    updateTab(active.id) { it.copy(items = results, isLoading = false, errorMessage = null) }
+                },
+                onFailure = { error ->
+                    updateTab(active.id) {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = error.message ?: "Tìm kiếm thất bại."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun onItemClick(item: FileItem) {
+        if (_uiState.value.isSelectionMode) {
+            toggleSelection(item.path)
+            return
+        }
+        if (item.isDirectory) {
+            navigateDirectoryInActiveTab(item.path)
+        } else if (item.isTextPreviewable || item.isImagePreviewable) {
+            openPreview(item)
+        } else {
+            openExternally(item)
+        }
+    }
+
+    fun onItemLongClick(item: FileItem) {
+        toggleSelection(item.path)
+    }
+
+    fun toggleSelection(path: String) {
+        _uiState.update { state ->
+            val updated = state.selectedPaths.toMutableSet()
+            if (!updated.add(path)) {
+                updated.remove(path)
+            }
+            state.copy(selectedPaths = updated)
+        }
+    }
+
+    fun selectAllVisible() {
+        val visible = _uiState.value.activeTab.items.map { it.path }.toSet()
+        _uiState.update { it.copy(selectedPaths = visible) }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
+    }
+
+    fun openExternally(item: FileItem) {
+        if (item.isDirectory) {
+            navigateDirectoryInActiveTab(item.path)
+            return
+        }
+        viewModelScope.launch {
+            _events.emit(FileManagerEvent.OpenExternal(File(item.path)))
+        }
+    }
+
+    fun shareItems(paths: Collection<String>) {
+        val files = paths.map { File(it) }.filter { it.exists() && it.isFile }
+        if (files.isEmpty()) {
+            emitMessage("Vui lòng chọn ít nhất một tệp tin để chia sẻ.")
+            return
+        }
+        viewModelScope.launch {
+            _events.emit(FileManagerEvent.ShareFiles(files))
+        }
+    }
+
+    fun openPreview(item: FileItem) {
+        if (item.isImagePreviewable) {
+            _uiState.update {
+                it.copy(
+                    previewFile = item,
+                    previewTextContent = null,
+                    isPreviewLoading = false
+                )
+            }
+            return
+        }
+        if (item.isTextPreviewable) {
+            _uiState.update {
+                it.copy(
+                    previewFile = item,
+                    previewTextContent = null,
+                    isPreviewLoading = true
+                )
+            }
+            viewModelScope.launch {
+                fileRepository.readTextPreview(File(item.path)).fold(
+                    onSuccess = { text ->
+                        _uiState.update { it.copy(previewTextContent = text, isPreviewLoading = false) }
+                    },
+                    onFailure = { error ->
+                        _uiState.update { it.copy(previewFile = null, isPreviewLoading = false) }
+                        emitMessage(error.message ?: "Không thể đọc nội dung tệp.")
+                    }
+                )
+            }
+        }
+    }
+
+    fun savePreviewText(newContent: String) {
+        val target = _uiState.value.previewFile ?: return
+        viewModelScope.launch {
+            fileRepository.saveTextContent(File(target.path), newContent).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(previewTextContent = newContent) }
+                    reloadAllContentTabs()
+                    emitMessage("Đã lưu thay đổi vào ${target.name}.")
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Lưu tệp thất bại.")
+                }
+            )
+        }
+    }
+
+    fun closePreview() {
+        _uiState.update { it.copy(previewFile = null, previewTextContent = null, isPreviewLoading = false) }
+    }
+
+    fun showDetails(item: FileItem) {
+        _uiState.update { it.copy(detailsFile = item) }
+    }
+
+    fun closeDetails() {
+        _uiState.update { it.copy(detailsFile = null) }
+    }
+
+    fun createFolder(name: String) {
+        val active = _uiState.value.activeTab
+        val parentPath = if (active.kind == TabKind.DIRECTORY && active.currentPath.isNotBlank()) {
+            active.currentPath
+        } else {
+            _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
+        }
+        viewModelScope.launch {
+            fileRepository.createFolder(File(parentPath), name).fold(
+                onSuccess = { created ->
+                    reloadAllContentTabs()
+                    emitMessage("Đã tạo thư mục \"${created.name}\".")
+                },
+                onFailure = { error ->
+                    emitMessage(error.message ?: "Không thể tạo thư mục.")
+                }
+            )
+        }
+    }
+
+    fun createTextFile(name: String, content: String) {
+        val active = _uiState.value.activeTab
+        val parentPath = if (active.kind == TabKind.DIRECTORY && active.currentPath.isNotBlank()) {
+            active.currentPath
+        } else {
+            _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
+        }
+        viewModelScope.launch {
+            fileRepository.createTextFile(File(parentPath), name, content).fold(
+                onSuccess = { created ->
+                    reloadAllContentTabs()
+                    refreshCategoryCounts()
+                    emitMessage("Đã tạo tệp \"${created.name}\".")
+                },
+                onFailure = { error ->
+                    emitMessage(error.message ?: "Không thể tạo tệp.")
+                }
+            )
+        }
+    }
+
+    fun renameItem(item: FileItem, newName: String) {
+        viewModelScope.launch {
+            fileRepository.renameFile(File(item.path), newName).fold(
+                onSuccess = { renamed ->
+                    preferencesRepository.updateFavoritePath(item.path, renamed.absolutePath)
+                    clearSelection()
+                    reloadAllContentTabs()
+                    emitMessage("Đã đổi tên thành \"${renamed.name}\".")
+                },
+                onFailure = { error ->
+                    emitMessage(error.message ?: "Đổi tên thất bại.")
+                }
+            )
+        }
+    }
+
+    fun deletePaths(paths: Collection<String>, permanent: Boolean) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val result = if (permanent || _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN) {
+                fileRepository.deleteFilesPermanently(paths)
+            } else {
+                fileRepository.moveToTrash(paths)
+            }
+            result.fold(
+                onSuccess = { count ->
+                    preferencesRepository.removeFavorites(paths)
+                    clearSelection()
+                    reloadAllContentTabs()
+                    refreshStorageAndCounts()
+                    val msg = if (permanent || _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN) {
+                        "Đã xóa vĩnh viễn $count mục."
+                    } else {
+                        "Đã chuyển $count mục vào Thùng rác."
+                    }
+                    emitMessage(msg)
+                },
+                onFailure = { error ->
+                    emitMessage(error.message ?: "Xóa thất bại.")
+                }
+            )
+        }
+    }
+
+    fun emptyRecycleBin() {
+        viewModelScope.launch {
+            fileRepository.emptyTrash().fold(
+                onSuccess = { count ->
+                    reloadAllContentTabs()
+                    refreshStorageAndCounts()
+                    emitMessage("Đã dọn sạch $count mục trong Thùng rác.")
+                },
+                onFailure = { error ->
+                    emitMessage(error.message ?: "Không thể dọn Thùng rác.")
+                }
+            )
+        }
+    }
+
+    fun stageClipboard(paths: Set<String>, operation: ClipboardOperation) {
+        if (paths.isEmpty()) return
+        val sourceTitle = _uiState.value.activeTab.title
+        _uiState.update {
+            it.copy(
+                clipboard = ClipboardState(
+                    sourcePaths = paths,
+                    operation = operation,
+                    sourceTabTitle = sourceTitle
+                ),
+                selectedPaths = emptySet()
+            )
+        }
+        val label = if (operation == ClipboardOperation.COPY) "sao chép" else "di chuyển"
+        emitMessage("Đã lưu ${paths.size} mục để $label. Vuốt sang tab đích và nhấn Dán.")
+    }
+
+    fun clearClipboard() {
+        _uiState.update { it.copy(clipboard = null) }
+    }
+
+    fun pasteClipboardHere() {
+        val clipboard = _uiState.value.clipboard ?: return
+        val active = _uiState.value.activeTab
+        if (active.kind != TabKind.DIRECTORY || active.currentPath.isBlank()) {
+            emitMessage("Hãy vuốt tới một tab thư mục để dán.")
+            return
+        }
+        val destPath = active.currentPath
+        viewModelScope.launch {
+            updateTab(active.id) { it.copy(isLoading = true) }
+            fileRepository.pasteFiles(
+                sourcePaths = clipboard.sourcePaths,
+                destinationDir = File(destPath),
+                operation = clipboard.operation
+            ).fold(
+                onSuccess = { count ->
+                    if (clipboard.operation == ClipboardOperation.MOVE) {
+                        preferencesRepository.removeFavorites(clipboard.sourcePaths)
+                    }
+                    _uiState.update { it.copy(clipboard = null) }
+                    reloadAllContentTabs()
+                    refreshStorageAndCounts()
+                    val verb = if (clipboard.operation == ClipboardOperation.COPY) "sao chép" else "di chuyển"
+                    emitMessage("Đã $verb thành công $count mục vào ${active.title}.")
+                },
+                onFailure = { error ->
+                    updateTab(active.id) { it.copy(isLoading = false) }
+                    emitMessage(error.message ?: "Thao tác dán thất bại.")
+                }
+            )
+        }
+    }
+
+    fun toggleFavorite(path: String) {
+        viewModelScope.launch {
+            val added = preferencesRepository.toggleFavorite(path)
+            emitMessage(if (added) "Đã thêm vào Dấu trang." else "Đã gỡ khỏi Dấu trang.")
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    }
+
+    fun setViewPreset(preset: ViewPreset) {
+        viewModelScope.launch { preferencesRepository.setViewPreset(preset) }
+    }
+
+    fun setSort(option: SortOption, direction: SortDirection) {
+        viewModelScope.launch { preferencesRepository.setSort(option, direction) }
+    }
+
+    fun setShowHiddenFiles(show: Boolean) {
+        viewModelScope.launch { preferencesRepository.setShowHiddenFiles(show) }
+    }
+
+    fun setAtmosphericBackground(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAtmosphericBackground(enabled) }
+    }
+
+    fun refreshActiveTab() {
+        val active = _uiState.value.activeTab
+        when (active.kind) {
+            TabKind.HOMEPAGE -> refreshStorageState()
+            TabKind.ANALYZER -> loadAnalyzerData()
+            TabKind.CLEANER -> scanJunkFiles()
+            else -> reloadTabById(active.id)
+        }
+    }
+
+    private fun reloadAllContentTabs() {
+        _uiState.value.tabs.forEach { tab ->
+            if (tab.kind != TabKind.HOMEPAGE && tab.kind != TabKind.CLEANER) {
+                reloadTabById(tab.id)
+            }
+        }
+    }
+
+    private fun reloadTabById(tabId: String) {
+        val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        when (tab.kind) {
+            TabKind.HOMEPAGE, TabKind.CLEANER -> Unit
+            TabKind.ANALYZER -> loadAnalyzerData()
+            else -> {
+                if (tab.isSearchActive && tab.searchQuery.isNotBlank()) {
+                    onSearchQueryChanged(tab.searchQuery)
+                } else {
+                    loadTabContent(tab.id)
+                }
+            }
+        }
+    }
+
+    private fun loadTabContent(tabId: String) {
+        val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (tab.kind == TabKind.HOMEPAGE || tab.kind == TabKind.ANALYZER) return
+
+        tabJobs[tabId]?.cancel()
+        tabJobs[tabId] = viewModelScope.launch {
+            updateTab(tabId) { it.copy(isLoading = true, errorMessage = null) }
+            val prefs = _uiState.value.preferences
+            val result = when (tab.kind) {
+                TabKind.DIRECTORY, TabKind.RECYCLE_BIN -> {
+                    fileRepository.listDirectory(
+                        directory = File(tab.currentPath),
+                        showHidden = prefs.showHiddenFiles,
+                        sortOption = prefs.sortOption,
+                        sortDirection = prefs.sortDirection
+                    )
+                }
+
+                TabKind.CATEGORY -> {
+                    val filter = tab.quickFilter ?: QuickFilter.IMAGES
+                    fileRepository.scanByCategory(
+                        rootDirectory = File(tab.rootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }),
+                        filter = filter,
+                        showHidden = prefs.showHiddenFiles,
+                        sortOption = prefs.sortOption,
+                        sortDirection = prefs.sortDirection
+                    )
+                }
+
+                else -> Result.success(emptyList())
+            }
+
+            result.fold(
+                onSuccess = { list ->
+                    updateTab(tabId) { it.copy(items = list, isLoading = false, errorMessage = null) }
+                },
+                onFailure = { error ->
+                    updateTab(tabId) {
+                        it.copy(
+                            items = emptyList(),
+                            isLoading = false,
+                            errorMessage = error.message ?: "Không thể tải nội dung."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun refreshFavorites(paths: Set<String>) {
+        viewModelScope.launch {
+            val resolved = fileRepository.resolveFavorites(paths)
+            _uiState.update { it.copy(favorites = resolved) }
+        }
+    }
+
+    private fun refreshStorageAndCounts() {
+        viewModelScope.launch {
+            val hasFull = fileRepository.hasAllFilesAccess()
+            val root = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+            val summary = fileRepository.getStorageSummary(root, hasFull)
+            _uiState.update { it.copy(storageSummary = summary) }
+            refreshCategoryCounts()
+        }
+    }
+
+    private fun updateTab(tabId: String, transform: (WorkspaceTab) -> WorkspaceTab) {
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { if (it.id == tabId) transform(it) else it }
+            )
+        }
+    }
+
+    private fun emitMessage(message: String) {
+        viewModelScope.launch {
+            _events.emit(FileManagerEvent.ShowMessage(message))
+        }
+    }
+
+    class Factory(
+        private val fileRepository: FileRepository,
+        private val preferencesRepository: PreferencesRepository
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            require(modelClass.isAssignableFrom(FileManagerViewModel::class.java))
+            return FileManagerViewModel(fileRepository, preferencesRepository) as T
+        }
+    }
+}

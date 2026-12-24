@@ -1,0 +1,36 @@
+<resources>
+    <string name="app_name">Tệp Sạch</string>
+    <string name="app_subtitle">Quản lý tệp cá nhân • Không quảng cáo</string>
+    <string name="nav_homepage">Homepage</string>
+    <string name="nav_storage">Nội bộ</string>
+    <string name="action_new">Mới</string>
+    <string name="action_search">Tìm kiếm</string>
+    <string name="action_refresh">Làm mới</string>
+    <string name="action_view">Xem</string>
+    <string name="action_more">Thêm</string>
+    <string name="action_windows">Cửa sổ</string>
+    <string name="action_new_folder">Thư mục mới</string>
+    <string name="action_new_text_file">Tệp ghi chú mới</string>
+    <string name="action_grant_storage">Cấp quyền bộ nhớ</string>
+    <string name="action_paste">Dán</string>
+    <string name="action_cancel">Hủy</string>
+    <string name="action_confirm">Xác nhận</string>
+    <string name="action_delete">Xóa</string>
+    <string name="action_rename">Đổi tên</string>
+    <string name="action_copy">Sao chép</string>
+    <string name="action_move">Di chuyển</string>
+    <string name="action_share">Chia sẻ</string>
+    <string name="action_open_external">Mở bằng app ngoài</string>
+    <string name="action_open_new_tab">Mở trong tab mới</string>
+    <string name="action_details">Thuộc tính</string>
+    <string name="action_favorite">Thêm dấu trang</string>
+    <string name="action_unfavorite">Gỡ dấu trang</string>
+    <string name="action_select_all">Chọn tất cả</string>
+    <string name="action_clear_selection">Bỏ chọn</string>
+    <string name="action_back">Quay lại</string>
+    <string name="action_close">Đóng</string>
+    <string name="cd_file_icon">Biểu tượng tệp</string>
+    <string name="cd_folder_icon">Biểu tượng thư mục</string>
+    <string name="cd_more_options">Tùy chọn thêm</string>
+    <string name="cd_empty_illustration">Minh họa thư mục trống</string>
+</resources>
