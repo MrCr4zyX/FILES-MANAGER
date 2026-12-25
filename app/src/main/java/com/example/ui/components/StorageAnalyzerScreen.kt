@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
@@ -68,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -80,10 +82,12 @@ import com.example.model.FileItem
 import com.example.model.StorageFolderStat
 import com.example.ui.theme.CategoryApkColor
 import com.example.ui.theme.CategoryAudioColor
+import com.example.ui.theme.CategoryCodeColor
 import com.example.ui.theme.CategoryDocumentColor
 import com.example.ui.theme.CategoryImageColor
 import com.example.ui.theme.CategoryOtherColor
 import com.example.ui.theme.CategoryVideoColor
+import com.example.ui.theme.readableAccentText
 import com.example.util.Formatters
 
 private enum class InspectSheetKind {
@@ -102,7 +106,8 @@ fun StorageAnalyzerScreen(
     onSelectFilter: (AnalyzeFilter) -> Unit,
     onFolderClick: (StorageFolderStat) -> Unit,
     onFileClick: (FileItem) -> Unit,
-    onDeleteItems: (paths: Collection<String>, permanent: Boolean) -> Unit
+    onDeleteItems: (paths: Collection<String>, permanent: Boolean) -> Unit,
+    onOpenDuplicatePath: (String) -> Unit = {}
 ) {
     var showFilterMenu by remember { mutableStateOf(false) }
     var inspectKind by remember { mutableStateOf<InspectSheetKind?>(null) }
@@ -112,9 +117,9 @@ fun StorageAnalyzerScreen(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
-        // Top Multi-Function Analyze Filter Selector (giống menu Analyze trong ảnh 2)
+        // Top Multi-Function Analyze Filter Selector
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -212,6 +217,12 @@ fun StorageAnalyzerScreen(
                 title = "Chưa có dữ liệu phân tích",
                 subtitle = "Hãy cấp quyền bộ nhớ hoặc thêm tệp vào Kho riêng để phân tích."
             )
+        } else if (activeFilter == AnalyzeFilter.DUPLICATES && analysis != null) {
+            DuplicateAnalyzerPane(
+                clusters = analysis.duplicateClusters,
+                onDeleteItems = onDeleteItems,
+                onOpenPath = onOpenDuplicatePath
+            )
         } else if (analysis != null) {
             LazyColumn(
                 modifier = Modifier
@@ -227,6 +238,85 @@ fun StorageAnalyzerScreen(
                         overview = analysis.overview,
                         onSelectCategoryFilter = onSelectFilter
                     )
+                }
+
+                // 1b. Duplicate Cleaner Highlight Card (Internal mode)
+                if (analysis.filter == AnalyzeFilter.INTERNAL) {
+                    item(key = "duplicates_summary") {
+                        val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+                        val dupAccentText = readableAccentText(CategoryCodeColor, isLightSurface)
+                        AnalyzeSectionCard(
+                            icon = Icons.Filled.FileCopy,
+                            iconTint = CategoryCodeColor,
+                            title = "Tệp trùng lặp",
+                            summaryText = if (analysis.duplicateClusters.isEmpty()) {
+                                "0 nhóm"
+                            } else {
+                                Formatters.formatFileSize(analysis.totalDuplicateReclaimableBytes)
+                            },
+                            buttonLabel = if (analysis.duplicateClusters.isEmpty()) {
+                                "Mở trình phân tích trùng"
+                            } else {
+                                "Phân tích & dọn ${analysis.totalDuplicateRedundantCount} bản sao"
+                            },
+                            onActionClick = { onSelectFilter(AnalyzeFilter.DUPLICATES) },
+                            testTag = "analyzer_card_duplicates"
+                        ) {
+                            if (analysis.duplicateClusters.isEmpty()) {
+                                Text(
+                                    text = "Chưa phát hiện tệp trùng 100% nội dung (hỗ trợ cả tệp lớn > 50 MB).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            } else {
+                                analysis.duplicateClusters.take(3).forEachIndexed { idx, cluster ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onSelectFilter(AnalyzeFilter.DUPLICATES) }
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = CategoryCodeColor.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "#${idx + 1}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = dupAccentText,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${cluster.originalFileName} (${cluster.items.size} bản)",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = cluster.reasonSummary,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = Formatters.formatFileSize(cluster.reclaimableBytes),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // 2. All Partitions / Top Folders
@@ -340,11 +430,13 @@ fun StorageAnalyzerScreen(
                 // 5. Empty Folders (Internal mode)
                 if (analysis.filter == AnalyzeFilter.INTERNAL) {
                     item(key = "empty_folders") {
+                        val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+                        val amberTextColor = readableAccentText(Color(0xFFF59E0B), isLightSurface)
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                             contentColor = MaterialTheme.colorScheme.onSurface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
@@ -367,7 +459,7 @@ fun StorageAnalyzerScreen(
                                     Icon(
                                         imageVector = Icons.Filled.FolderOpen,
                                         contentDescription = null,
-                                        tint = Color(0xFF94A3B8),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(22.dp)
                                     )
                                     Text(
@@ -383,7 +475,7 @@ fun StorageAnalyzerScreen(
                                     Text(
                                         text = "${analysis.emptyFolders.size} thư mục",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color(0xFFF59E0B)
+                                        color = amberTextColor
                                     )
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -428,9 +520,9 @@ private fun AnalyzeOverviewCard(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("analyzer_overview_card")
@@ -666,11 +758,13 @@ private fun AnalyzeSectionCard(
     testTag: String,
     content: @Composable () -> Unit
 ) {
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val summaryAccentColor = readableAccentText(Color(0xFFF59E0B), isLightSurface)
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag)
@@ -714,7 +808,7 @@ private fun AnalyzeSectionCard(
                     Text(
                         text = summaryText,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color(0xFFF59E0B)
+                        color = summaryAccentColor
                     )
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1065,6 +1159,7 @@ private fun AnalyzerInspectSheet(
 
 private fun analyzeFilterIcon(filter: AnalyzeFilter): ImageVector = when (filter) {
     AnalyzeFilter.INTERNAL -> Icons.Filled.SdStorage
+    AnalyzeFilter.DUPLICATES -> Icons.Filled.FileCopy
     AnalyzeFilter.PICTURES -> Icons.Filled.Image
     AnalyzeFilter.MUSIC -> Icons.Filled.MusicNote
     AnalyzeFilter.VIDEOS -> Icons.Filled.Movie
@@ -1074,6 +1169,7 @@ private fun analyzeFilterIcon(filter: AnalyzeFilter): ImageVector = when (filter
 
 private fun analyzeFilterColor(filter: AnalyzeFilter): Color = when (filter) {
     AnalyzeFilter.INTERNAL -> Color(0xFFEC4899)
+    AnalyzeFilter.DUPLICATES -> CategoryCodeColor
     AnalyzeFilter.PICTURES -> CategoryImageColor
     AnalyzeFilter.MUSIC -> CategoryAudioColor
     AnalyzeFilter.VIDEOS -> CategoryVideoColor

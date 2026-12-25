@@ -89,6 +89,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -942,7 +943,7 @@ fun AppearanceSettingsDialog(
                                                     Icon(
                                                         imageVector = Icons.Filled.Check,
                                                         contentDescription = null,
-                                                        tint = Color.White,
+                                                        tint = if (swatchColor.luminance() > 0.45f) Color(0xFF0F172A) else Color.White,
                                                         modifier = Modifier.size(12.dp)
                                                     )
                                                 }

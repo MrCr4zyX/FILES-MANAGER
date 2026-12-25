@@ -26,7 +26,6 @@ class MainActivity : FragmentActivity() {
             }
         }
         super.onCreate(savedInstanceState)
-        window.setBackgroundDrawableResource(android.R.color.black)
         enableEdgeToEdge()
 
         setContent {

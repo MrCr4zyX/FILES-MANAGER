@@ -558,6 +558,12 @@ fun FileManagerApp(
                                     onFileClick = { fileItem -> viewModel.onItemClick(fileItem) },
                                     onDeleteItems = { paths, permanent ->
                                         viewModel.deletePaths(paths, permanent)
+                                    },
+                                    onOpenDuplicatePath = { path ->
+                                        val parent = File(path).parentFile
+                                        if (parent != null && parent.exists()) {
+                                            viewModel.openStorageInNewTab(parent.absolutePath, parent.name)
+                                        }
                                     }
                                 )
                             }
@@ -805,8 +811,8 @@ private fun AtmosphericBackdrop(
                 val alpha = (0.48f + (blurDp / 24f) * 0.24f).coerceIn(0.48f, 0.74f)
                 Color(0xFF070A10).copy(alpha = alpha)
             } else {
-                val alpha = (0.58f + (blurDp / 24f) * 0.22f).coerceIn(0.58f, 0.82f)
-                Color(0xFFF3F6FA).copy(alpha = alpha)
+                val alpha = (0.80f + (blurDp / 24f) * 0.12f).coerceIn(0.80f, 0.92f)
+                Color(0xFFF1F5F9).copy(alpha = alpha)
             }
             Box(
                 modifier = Modifier
@@ -899,7 +905,7 @@ private fun EsStyleTopWorkspaceHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
             .statusBarsPadding()
     ) {
         // Mini Tab Indicator Strip (giống thanh tab nhỏ trên cùng ở Hình 1 & Hình 2)
@@ -928,7 +934,7 @@ private fun EsStyleTopWorkspaceHeader(
                         tint = if (isActive) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                         },
                         modifier = Modifier.size(15.dp)
                     )

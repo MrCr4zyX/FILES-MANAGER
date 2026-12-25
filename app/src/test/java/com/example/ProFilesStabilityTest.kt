@@ -3,20 +3,37 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.FileRepository
+import com.example.model.AnalyzeFilter
+import com.example.model.AnalyzeOverviewBreakdown
 import com.example.model.ArchiveSubFilter
 import com.example.model.CleanerCategory
+import com.example.model.CleanerGroup
+import com.example.model.CleanerItem
+import com.example.model.ComprehensiveStorageAnalysis
+import com.example.model.DuplicateCluster
+import com.example.model.DuplicateKeepRule
+import com.example.model.DuplicateMediaFilter
+import com.example.model.DuplicateSortOption
 import com.example.model.FileCategory
 import com.example.model.FileItem
 import com.example.model.QuickFilter
+import com.example.model.StorageFolderStat
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import com.example.model.TabKind
 import com.example.model.ViewPreset
 import com.example.model.ViewStyle
 import com.example.model.WorkspaceTab
+import com.example.ui.theme.CategoryApkColor
+import com.example.ui.theme.CategoryCodeColor
+import com.example.ui.theme.CategoryDocumentColor
+import com.example.ui.theme.readableAccentText
 import com.example.util.BatchRenameConfig
 import com.example.util.BatchRenameEngine
 import com.example.util.BatchRenameMode
 import com.example.util.CaseStyle
 import com.example.util.DocumentParsers
+import com.example.util.DuplicateAnalyzerUtils
 import com.example.util.PresentationAndEpubParsers
 import com.example.util.VaultSecurityUtils
 import com.example.util.WordBlock
@@ -478,5 +495,309 @@ class ProFilesStabilityTest {
         assertEquals(setOf(largeCopy.absolutePath, smallCopy.absolutePath), deletablePaths)
         assertFalse(deletablePaths.contains(largeOrig.absolutePath))
         assertFalse(deletablePaths.contains(smallOrig.absolutePath))
+    }
+
+    @Test
+    fun `readableAccentText darkens bright accents on light surfaces only`() {
+        val brightColors = listOf(
+            CategoryDocumentColor,
+            CategoryApkColor,
+            CategoryCodeColor,
+            Color(0xFFF59E0B)
+        )
+        for (color in brightColors) {
+            val onDark = readableAccentText(color, isLightSurface = false)
+            assertEquals("Accent must stay unchanged on dark surfaces", color, onDark)
+
+            val onLight = readableAccentText(color, isLightSurface = true)
+            assertTrue(
+                "Accent $color should darken on light surfaces (orig=${color.luminance()}, new=${onLight.luminance()})",
+                onLight.luminance() < color.luminance()
+            )
+            assertEquals("Alpha must be preserved", color.alpha, onLight.alpha, 0.001f)
+        }
+
+        val alreadyDark = Color(0xFF0F172A)
+        assertEquals(alreadyDark, readableAccentText(alreadyDark, isLightSurface = true))
+    }
+
+    @Test
+    fun `duplicate analyzer utils apply keep rules protect locked paths and filter sort`() {
+        val camOld = CleanerItem(
+            path = "/storage/emulated/0/DCIM/Camera/photo.jpg",
+            name = "photo.jpg",
+            parentPath = "/storage/emulated/0/DCIM/Camera",
+            sizeBytes = 200_000L,
+            isDirectory = false,
+            category = CleanerCategory.DUPLICATE_FILES,
+            lastModified = 1_700_000_000_000L
+        )
+        val dlCopyNew = CleanerItem(
+            path = "/storage/emulated/0/Download/photo (1).jpg",
+            name = "photo (1).jpg",
+            parentPath = "/storage/emulated/0/Download",
+            sizeBytes = 200_000L,
+            isDirectory = false,
+            category = CleanerCategory.DUPLICATE_FILES,
+            lastModified = 1_700_500_000_000L
+        )
+        val otherMid = CleanerItem(
+            path = "/storage/emulated/0/Misc/p.jpg",
+            name = "p.jpg",
+            parentPath = "/storage/emulated/0/Misc",
+            sizeBytes = 200_000L,
+            isDirectory = false,
+            category = CleanerCategory.DUPLICATE_FILES,
+            lastModified = 1_700_250_000_000L
+        )
+        val items = listOf(dlCopyNew, otherMid, camOld)
+
+        assertEquals(camOld.path, DuplicateAnalyzerUtils.chooseKeeper(items, DuplicateKeepRule.OLDEST).path)
+        assertEquals(dlCopyNew.path, DuplicateAnalyzerUtils.chooseKeeper(items, DuplicateKeepRule.NEWEST).path)
+        assertEquals(otherMid.path, DuplicateAnalyzerUtils.chooseKeeper(items, DuplicateKeepRule.SHORTEST_NAME).path)
+        assertEquals(camOld.path, DuplicateAnalyzerUtils.chooseKeeper(items, DuplicateKeepRule.MAIN_FOLDER).path)
+
+        // NEWEST tie-break prefers shorter path
+        val newerShort = camOld.copy(path = "/a/b.jpg", lastModified = 1_700_900_000_000L)
+        val newerLong = camOld.copy(path = "/a/very/long/path/b.jpg", lastModified = 1_700_900_000_000L)
+        assertEquals(newerShort.path, DuplicateAnalyzerUtils.chooseKeeper(listOf(newerLong, newerShort), DuplicateKeepRule.NEWEST).path)
+
+        // Copy-name detection prefers non-copy even if slightly longer
+        val cleanLong = otherMid.copy(name = "holiday_2026.jpg", path = "/x/holiday_2026.jpg")
+        val copyShort = otherMid.copy(name = "a (1).jpg", path = "/x/a (1).jpg")
+        assertTrue(DuplicateAnalyzerUtils.looksLikeCopyName("a (1).jpg"))
+        assertTrue(DuplicateAnalyzerUtils.looksLikeCopyName("doc - copy.pdf"))
+        assertFalse(DuplicateAnalyzerUtils.looksLikeCopyName("holiday_2026.jpg"))
+        assertEquals(cleanLong.path, DuplicateAnalyzerUtils.chooseKeeper(listOf(copyShort, cleanLong), DuplicateKeepRule.SHORTEST_NAME).path)
+
+        val imgCluster = DuplicateCluster(
+            id = "c_img",
+            signatureShort = "AAA11111",
+            fileSizeBytes = 200_000L,
+            reasonSummary = "img",
+            originalFileName = camOld.name,
+            originalFilePath = camOld.path,
+            items = items
+        )
+        val docItem1 = camOld.copy(path = "/Documents/report.pdf", name = "report.pdf", parentPath = "/Documents", sizeBytes = 900_000L, lastModified = 1_700_100_000_000L)
+        val docItem2 = camOld.copy(path = "/Download/report_copy.pdf", name = "report_copy.pdf", parentPath = "/Download", sizeBytes = 900_000L, lastModified = 1_700_900_000_000L)
+        val docCluster = DuplicateCluster(
+            id = "c_doc",
+            signatureShort = "BBB22222",
+            fileSizeBytes = 900_000L,
+            reasonSummary = "doc",
+            originalFileName = docItem1.name,
+            originalFilePath = docItem1.path,
+            items = listOf(docItem1, docItem2)
+        )
+
+        // Protected paths must never be auto-selected
+        val autoSelected = DuplicateAnalyzerUtils.computeAutoSelectedPaths(
+            clusters = listOf(imgCluster),
+            rule = DuplicateKeepRule.MAIN_FOLDER,
+            protectedPaths = setOf(dlCopyNew.path)
+        )
+        assertEquals(setOf(otherMid.path), autoSelected)
+        assertFalse(autoSelected.contains(camOld.path))
+        assertFalse(autoSelected.contains(dlCopyNew.path))
+
+        // Filtering & Sorting
+        val allClusters = listOf(imgCluster, docCluster)
+        assertEquals(listOf("c_img"), DuplicateAnalyzerUtils.filterAndSortClusters(allClusters, DuplicateMediaFilter.IMAGES, "", DuplicateSortOption.RECLAIMABLE_DESC).map { it.id })
+        assertEquals(listOf("c_doc"), DuplicateAnalyzerUtils.filterAndSortClusters(allClusters, DuplicateMediaFilter.DOCUMENTS, "", DuplicateSortOption.RECLAIMABLE_DESC).map { it.id })
+        assertEquals(listOf("c_img"), DuplicateAnalyzerUtils.filterAndSortClusters(allClusters, DuplicateMediaFilter.ALL, "aaa111", DuplicateSortOption.RECLAIMABLE_DESC).map { it.id })
+        assertEquals(listOf("c_doc"), DuplicateAnalyzerUtils.filterAndSortClusters(allClusters, DuplicateMediaFilter.ALL, "documents", DuplicateSortOption.RECLAIMABLE_DESC).map { it.id })
+        assertEquals(listOf("c_doc", "c_img"), DuplicateAnalyzerUtils.filterAndSortClusters(allClusters, DuplicateMediaFilter.ALL, "", DuplicateSortOption.RECLAIMABLE_DESC).map { it.id })
+        assertEquals(listOf("c_img", "c_doc"), DuplicateAnalyzerUtils.filterAndSortClusters(allClusters, DuplicateMediaFilter.ALL, "", DuplicateSortOption.COUNT_DESC).map { it.id })
+        assertEquals(listOf("c_doc", "c_img"), DuplicateAnalyzerUtils.filterAndSortClusters(allClusters, DuplicateMediaFilter.ALL, "", DuplicateSortOption.NEWEST_FIRST).map { it.id })
+    }
+
+    @Test
+    fun `scanDuplicateClusters handles large files with two stage hashing without false positives`() = runTest {
+        val repo = newFileRepository()
+        val root = tempFolder.newFolder("large_dup_scan")
+        val size = 300 * 1024 // > 256 KB to trigger Stage 1 partial fingerprint
+
+        val payload = ByteArray(size) { ((it * 31) % 253).toByte() }
+        val dup1 = File(root, "big_original.mp4").apply {
+            writeBytes(payload)
+            setLastModified(1_700_000_000_000L)
+        }
+        val dup2 = File(root, "big_copy.mp4").apply {
+            writeBytes(payload)
+            setLastModified(1_700_300_000_000L)
+        }
+
+        // Same size & same head+tail, differs only in middle chunk -> must NOT be grouped
+        val diffMiddle = payload.copyOf()
+        diffMiddle[size / 2] = (diffMiddle[size / 2].toInt() xor 0xFF).toByte()
+        File(root, "big_diff_middle.mp4").apply {
+            writeBytes(diffMiddle)
+        }
+
+        // Same size & same head+mid+tail 64KB chunks, differs at 80KB (between head & mid) -> Stage 2 must reject
+        val diffBetween = payload.copyOf()
+        diffBetween[80 * 1024] = (diffBetween[80 * 1024].toInt() xor 0xFF).toByte()
+        File(root, "big_diff_between.mp4").apply {
+            writeBytes(diffBetween)
+        }
+
+        val clusters = repo.scanDuplicateClusters(root)
+        assertEquals(1, clusters.size)
+        val cluster = clusters.single()
+        assertEquals(size.toLong(), cluster.fileSizeBytes)
+        assertEquals(size.toLong(), cluster.reclaimableBytes)
+        assertEquals(setOf(dup1.absolutePath, dup2.absolutePath), cluster.items.map { it.path }.toSet())
+    }
+
+    @Test
+    fun `pruneDuplicateClusters promotes oldest surviving file and drops singletons`() {
+        val orig = CleanerItem(
+            path = "/storage/DCIM/a.jpg",
+            name = "a.jpg",
+            parentPath = "/storage/DCIM",
+            sizeBytes = 50_000L,
+            isDirectory = false,
+            category = CleanerCategory.DUPLICATE_FILES,
+            lastModified = 1_700_000_000_000L,
+            isOriginalCopy = true
+        )
+        val mid = orig.copy(
+            path = "/storage/Download/a_mid.jpg",
+            name = "a_mid.jpg",
+            parentPath = "/storage/Download",
+            lastModified = 1_700_200_000_000L,
+            isOriginalCopy = false
+        )
+        val newest = orig.copy(
+            path = "/storage/Download/a_new.jpg",
+            name = "a_new.jpg",
+            parentPath = "/storage/Download",
+            lastModified = 1_700_400_000_000L,
+            isOriginalCopy = false
+        )
+        val cluster = DuplicateCluster(
+            id = "dup_50000_ABCDEF12",
+            signatureShort = "ABCDEF12",
+            fileSizeBytes = 50_000L,
+            reasonSummary = "Trùng 100%",
+            originalFileName = orig.name,
+            originalFilePath = orig.path,
+            items = listOf(orig, mid, newest)
+        )
+
+        // Delete original -> mid must be promoted as new original
+        val afterDeleteOrig = DuplicateAnalyzerUtils.pruneDuplicateClusters(
+            clusters = listOf(cluster),
+            deletedPaths = setOf(orig.path)
+        )
+        assertEquals(1, afterDeleteOrig.size)
+        val updated = afterDeleteOrig.single()
+        assertEquals(mid.path, updated.originalFilePath)
+        assertEquals(mid.name, updated.originalFileName)
+        assertEquals(50_000L, updated.reclaimableBytes)
+        assertTrue(updated.items.first { it.path == mid.path }.isOriginalCopy)
+        assertFalse(updated.items.first { it.path == newest.path }.isOriginalCopy)
+
+        // Delete another copy leaving 1 item -> cluster must disappear
+        val afterSingleton = DuplicateAnalyzerUtils.pruneDuplicateClusters(
+            clusters = afterDeleteOrig,
+            deletedPaths = setOf(newest.path)
+        )
+        assertTrue(afterSingleton.isEmpty())
+    }
+
+    @Test
+    fun `pruneAnalysisAfterDeletion updates stats without double counting and respects trash mode`() {
+        val orig = CleanerItem(
+            path = "/root/DCIM/v.mp4",
+            name = "v.mp4",
+            parentPath = "/root/DCIM",
+            sizeBytes = 100_000L,
+            isDirectory = false,
+            category = CleanerCategory.DUPLICATE_FILES,
+            lastModified = 1_700_000_000_000L,
+            isOriginalCopy = true
+        )
+        val copy = orig.copy(
+            path = "/root/Download/v_copy.mp4",
+            name = "v_copy.mp4",
+            parentPath = "/root/Download",
+            lastModified = 1_700_100_000_000L,
+            isOriginalCopy = false
+        )
+        val cluster = DuplicateCluster(
+            id = "dup_100k",
+            signatureShort = "11223344",
+            fileSizeBytes = 100_000L,
+            reasonSummary = "dup",
+            originalFileName = orig.name,
+            originalFilePath = orig.path,
+            items = listOf(orig, copy)
+        )
+        val copyFileItem = FileItem(
+            path = copy.path,
+            name = copy.name,
+            isDirectory = false,
+            sizeBytes = 100_000L,
+            lastModified = copy.lastModified,
+            childCount = 0,
+            extension = "mp4",
+            mimeType = "video/mp4",
+            category = FileCategory.VIDEO,
+            isHidden = false,
+            canRead = true,
+            canWrite = true,
+            permissionsLabel = "-rw"
+        )
+        val analysis = ComprehensiveStorageAnalysis(
+            filter = AnalyzeFilter.DUPLICATES,
+            overview = AnalyzeOverviewBreakdown(
+                totalStorageBytes = 1_000_000L,
+                usedStorageBytes = 500_000L,
+                filteredBytes = 100_000L,
+                filteredFileCount = 1
+            ),
+            folderStats = listOf(
+                StorageFolderStat(name = "Download", path = "/root/Download", sizeBytes = 250_000L, itemCount = 3),
+                StorageFolderStat(name = "DCIM", path = "/root/DCIM", sizeBytes = 200_000L, itemCount = 2)
+            ),
+            largeFiles = listOf(copyFileItem),
+            recentFiles = listOf(copyFileItem),
+            duplicateClusters = listOf(cluster)
+        )
+
+        // Move to Trash (permanent = false): usedStorageBytes unchanged, duplicate filteredBytes drops to 0
+        val trashed = DuplicateAnalyzerUtils.pruneAnalysisAfterDeletion(
+            analysis = analysis,
+            deletedPaths = setOf(copy.path),
+            permanent = false
+        )
+        assertTrue(trashed.duplicateClusters.isEmpty())
+        assertTrue(trashed.largeFiles.isEmpty())
+        assertTrue(trashed.recentFiles.isEmpty())
+        assertEquals(500_000L, trashed.overview.usedStorageBytes)
+        assertEquals(0L, trashed.overview.filteredBytes)
+        assertEquals(0, trashed.overview.filteredFileCount)
+        // Download shrunk by exactly 100_000 (not double/triple counted across dup + large + recent)
+        assertEquals(150_000L, trashed.folderStats.first { it.name == "Download" }.sizeBytes)
+        assertEquals(2, trashed.folderStats.first { it.name == "Download" }.itemCount)
+        assertEquals(200_000L, trashed.folderStats.first { it.name == "DCIM" }.sizeBytes)
+
+        // Permanent delete: usedStorageBytes drops by exactly 100_000
+        val permanent = DuplicateAnalyzerUtils.pruneAnalysisAfterDeletion(
+            analysis = analysis,
+            deletedPaths = setOf(copy.path),
+            permanent = true
+        )
+        assertEquals(400_000L, permanent.overview.usedStorageBytes)
+
+        // Cleaner group helper drops empty group
+        val dupGroup = CleanerGroup(
+            category = CleanerCategory.DUPLICATE_FILES,
+            items = listOf(copy),
+            duplicateClusters = listOf(cluster)
+        )
+        assertTrue(DuplicateAnalyzerUtils.pruneCleanerGroups(listOf(dupGroup), setOf(copy.path)).isEmpty())
     }
 }

@@ -350,11 +350,34 @@ enum class ArchiveSubFilter(
 
 enum class AnalyzeFilter(val labelVi: String) {
     INTERNAL("Bộ nhớ trong (Tất cả)"),
+    DUPLICATES("Phân tích Tệp trùng lặp"),
     PICTURES("Phân tích Hình ảnh"),
     MUSIC("Phân tích Nhạc"),
     VIDEOS("Phân tích Video"),
     DOCUMENTS("Phân tích Tài liệu"),
     APPS("Phân tích Ứng dụng")
+}
+
+enum class DuplicateKeepRule(val labelVi: String) {
+    OLDEST("Giữ bản cũ nhất"),
+    NEWEST("Giữ bản mới nhất"),
+    SHORTEST_NAME("Giữ tên gọn nhất"),
+    MAIN_FOLDER("Ưu tiên thư mục chính")
+}
+
+enum class DuplicateSortOption(val labelVi: String) {
+    RECLAIMABLE_DESC("Dung lượng dư ↓"),
+    COUNT_DESC("Số bản sao ↓"),
+    NEWEST_FIRST("Mới nhất")
+}
+
+enum class DuplicateMediaFilter(val labelVi: String) {
+    ALL("Tất cả"),
+    IMAGES("Ảnh"),
+    VIDEOS("Video"),
+    AUDIO("Nhạc"),
+    DOCUMENTS("Tài liệu"),
+    APPS("APK")
 }
 
 data class AnalyzeOverviewBreakdown(
@@ -385,11 +408,14 @@ data class ComprehensiveStorageAnalysis(
     val folderStats: List<StorageFolderStat> = emptyList(),
     val largeFiles: List<FileItem> = emptyList(),
     val recentFiles: List<FileItem> = emptyList(),
-    val emptyFolders: List<FileItem> = emptyList()
+    val emptyFolders: List<FileItem> = emptyList(),
+    val duplicateClusters: List<DuplicateCluster> = emptyList()
 ) {
     val totalFoldersBytes: Long get() = folderStats.sumOf { it.sizeBytes }
     val totalLargeFilesBytes: Long get() = largeFiles.sumOf { it.sizeBytes }
     val totalRecentFilesBytes: Long get() = recentFiles.sumOf { it.sizeBytes }
+    val totalDuplicateReclaimableBytes: Long get() = duplicateClusters.sumOf { it.reclaimableBytes }
+    val totalDuplicateRedundantCount: Int get() = duplicateClusters.sumOf { it.redundantItems.size }
 }
 
 data class MediaFolderGroup(

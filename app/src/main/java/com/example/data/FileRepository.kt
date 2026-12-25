@@ -9,9 +9,7 @@ import android.provider.MediaStore
 import com.example.model.AnalyzeFilter
 import com.example.model.AnalyzeOverviewBreakdown
 import com.example.model.CategoryCounts
-import com.example.model.CleanerCategory
 import com.example.model.CleanerGroup
-import com.example.model.CleanerItem
 import com.example.model.ClipboardOperation
 import com.example.model.ComprehensiveStorageAnalysis
 import com.example.model.DuplicateCluster
@@ -24,24 +22,26 @@ import com.example.model.StorageFolderStat
 import com.example.model.StorageSummary
 import com.example.model.ZipEntryNode
 import com.example.util.FileIntents
-import com.example.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 
 class FileRepository(private val context: Context) {
+
+    private val duplicateAndJunkScanner by lazy {
+        DuplicateAndJunkScanner(
+            context = context,
+            trashDirectoryProvider = ::getTrashDirectory,
+            isRestrictedSubdir = ::isRestrictedAndroidSubdir,
+            folderSizeCalculator = { dir, maxDepth -> calculateFolderSize(dir, maxDepth) }
+        )
+    }
 
     fun hasAllFilesAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -226,6 +226,34 @@ class FileRepository(private val context: Context) {
             }.sortedByDescending { it.sizeBytes }
         }
 
+    /**
+     * Lightweight background refresh of total/used/free storage overview using StatFs and MediaStore
+     * without re-walking the filesystem or re-hashing duplicate files.
+     */
+    suspend fun refreshAnalyzerOverview(
+        root: File,
+        filter: AnalyzeFilter,
+        showHidden: Boolean,
+        current: ComprehensiveStorageAnalysis
+    ): AnalyzeOverviewBreakdown = withContext(Dispatchers.IO) {
+        val summary = getStorageSummary(root, hasAllFilesAccess())
+        val overview = computeAnalyzeOverview(root, filter, summary, showHidden)
+        when (filter) {
+            AnalyzeFilter.DUPLICATES -> overview.copy(
+                filteredBytes = current.totalDuplicateReclaimableBytes,
+                filteredFileCount = current.totalDuplicateRedundantCount
+            )
+            AnalyzeFilter.INTERNAL -> overview.copy(
+                filteredBytes = summary.usedBytes,
+                filteredFileCount = current.largeFiles.size + current.recentFiles.size
+            )
+            else -> overview.copy(
+                filteredBytes = current.overview.filteredBytes,
+                filteredFileCount = current.overview.filteredFileCount
+            )
+        }
+    }
+
     suspend fun analyzeStorageComprehensive(
         root: File,
         filter: AnalyzeFilter,
@@ -241,8 +269,12 @@ class FileRepository(private val context: Context) {
             val scanDeferred = async(Dispatchers.IO) {
                 scanLargeRecentAndEmpty(root, showHidden)
             }
+            val dupDeferred = async(Dispatchers.IO) {
+                scanDuplicateClusters(rootDirectory = root, showHidden = showHidden)
+            }
             val folders = foldersDeferred.await()
             val (largeFiles, recentFiles, emptyFolders) = scanDeferred.await()
+            val dupClusters = dupDeferred.await()
 
             ComprehensiveStorageAnalysis(
                 filter = filter,
@@ -253,7 +285,29 @@ class FileRepository(private val context: Context) {
                 folderStats = folders,
                 largeFiles = largeFiles,
                 recentFiles = recentFiles,
-                emptyFolders = emptyFolders
+                emptyFolders = emptyFolders,
+                duplicateClusters = dupClusters
+            )
+        } else if (filter == AnalyzeFilter.DUPLICATES) {
+            val dupClusters = scanDuplicateClusters(
+                rootDirectory = root,
+                showHidden = showHidden,
+                maxVisitedDirs = 3_000
+            )
+            val totalRedundantBytes = dupClusters.sumOf { it.reclaimableBytes }
+            val totalRedundantCount = dupClusters.sumOf { it.redundantItems.size }
+
+            ComprehensiveStorageAnalysis(
+                filter = filter,
+                overview = overview.copy(
+                    filteredBytes = totalRedundantBytes,
+                    filteredFileCount = totalRedundantCount
+                ),
+                folderStats = emptyList(),
+                largeFiles = emptyList(),
+                recentFiles = emptyList(),
+                emptyFolders = emptyList(),
+                duplicateClusters = dupClusters
             )
         } else {
             val quickFilter = when (filter) {
@@ -262,7 +316,7 @@ class FileRepository(private val context: Context) {
                 AnalyzeFilter.VIDEOS -> QuickFilter.VIDEOS
                 AnalyzeFilter.DOCUMENTS -> QuickFilter.DOCUMENTS
                 AnalyzeFilter.APPS -> QuickFilter.APPS
-                AnalyzeFilter.INTERNAL -> QuickFilter.IMAGES
+                AnalyzeFilter.INTERNAL, AnalyzeFilter.DUPLICATES -> QuickFilter.IMAGES
             }
             val allMatching = scanByCategory(
                 rootDirectory = root,
@@ -1025,315 +1079,23 @@ class FileRepository(private val context: Context) {
     suspend fun scanJunkFiles(
         rootDirectory: File,
         onProgress: (Int) -> Unit = {}
-    ): JunkScanResult = withContext(Dispatchers.IO) {
-        val cacheAndTrashItems = mutableListOf<CleanerItem>()
-        val tempAndLogItems = mutableListOf<CleanerItem>()
-        val emptyFolderItems = mutableListOf<CleanerItem>()
-        val apkItems = mutableListOf<CleanerItem>()
-        val sizeBuckets = mutableMapOf<Long, MutableList<File>>()
-        val seenPaths = HashSet<String>()
-        var scannedCount = 0
-        var lastProgressEmitMs = 0L
-
-        fun emitProgressIfDue() {
-            val now = System.currentTimeMillis()
-            if (now - lastProgressEmitMs >= 120L) {
-                lastProgressEmitMs = now
-                onProgress(scannedCount)
-            }
-        }
-
-        // 1. Scan app internal/external cache + app Recycle Bin
-        val cacheRoots = listOfNotNull(
-            context.cacheDir,
-            context.externalCacheDir,
-            getTrashDirectory()
-        )
-        for (cacheRoot in cacheRoots) {
-            if (!cacheRoot.exists() || !cacheRoot.canRead()) continue
-            val children = cacheRoot.listFiles() ?: continue
-            for (child in children) {
-                currentCoroutineContext().ensureActive()
-                val canonical = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
-                if (!seenPaths.add(canonical)) continue
-                val size = if (child.isDirectory) calculateFolderSize(child, maxDepth = 4).first else child.length()
-                cacheAndTrashItems.add(
-                    CleanerItem(
-                        path = child.absolutePath,
-                        name = child.name,
-                        parentPath = child.parent ?: cacheRoot.absolutePath,
-                        sizeBytes = size,
-                        isDirectory = child.isDirectory,
-                        category = CleanerCategory.APP_CACHE_AND_TRASH,
-                        lastModified = child.lastModified()
-                    )
-                )
-                scannedCount++
-            }
-        }
-
-        // 2. Traverse primary storage safely for temp/log, thumbnails, empty dirs, APKs, and duplicate candidates
-        val protectedTopFolders = setOf(
-            "android", "dcim", "download", "downloads", "documents",
-            "pictures", "music", "movies", "alarms", "notifications", "ringtones", "podcasts"
-        )
-        val tempExtensions = setOf(
-            "tmp", "temp", "log", "bak", "old", "cache", "chk", "dmp", "part", "crdownload", "thumb"
-        )
-        val tempFolderNames = setOf(".thumbnails", "thumbnails", "cache", "temp", "tmp", "logs")
-
-        if (rootDirectory.exists() && rootDirectory.canRead()) {
-            val rootCanonical = runCatching { rootDirectory.canonicalPath }.getOrDefault(rootDirectory.absolutePath)
-            val queue = ArrayDeque<Pair<File, Boolean>>()
-            queue.add(rootDirectory to false)
-            var visitedDirs = 0
-            val maxDirs = 2200
-
-            while (queue.isNotEmpty() && visitedDirs < maxDirs) {
-                currentCoroutineContext().ensureActive()
-                val (dir, insideTempFolder) = queue.removeFirst()
-                visitedDirs++
-
-                val children = dir.listFiles() ?: continue
-                if (children.isEmpty()) {
-                    val dirCanonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
-                    val isRoot = dirCanonical == rootCanonical
-                    val isProtected = dir.parentFile?.canonicalPath == rootCanonical &&
-                        dir.name.lowercase(Locale.ROOT) in protectedTopFolders
-                    if (!isRoot && !isProtected && dir.canWrite() && seenPaths.add(dirCanonical)) {
-                        emptyFolderItems.add(
-                            CleanerItem(
-                                path = dir.absolutePath,
-                                name = dir.name,
-                                parentPath = dir.parent ?: rootDirectory.absolutePath,
-                                sizeBytes = 0L,
-                                isDirectory = true,
-                                category = CleanerCategory.EMPTY_FOLDERS,
-                                lastModified = dir.lastModified()
-                            )
-                        )
-                    }
-                    continue
-                }
-
-                for (child in children) {
-                    currentCoroutineContext().ensureActive()
-                    if (isRestrictedAndroidSubdir(child)) continue
-                    scannedCount++
-                    if (scannedCount % 64 == 0) {
-                        emitProgressIfDue()
-                    }
-
-                    if (child.isDirectory) {
-                        if (child.canRead()) {
-                            val childIsTempDir = insideTempFolder ||
-                                child.name.lowercase(Locale.ROOT) in tempFolderNames
-                            queue.add(child to childIsTempDir)
-                        }
-                    } else {
-                        val canonical = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
-                        if (!seenPaths.add(canonical)) continue
-
-                        val ext = child.extension.lowercase(Locale.ROOT)
-                        val length = child.length()
-                        when {
-                            insideTempFolder || ext in tempExtensions -> {
-                                tempAndLogItems.add(
-                                    CleanerItem(
-                                        path = child.absolutePath,
-                                        name = child.name,
-                                        parentPath = child.parent ?: dir.absolutePath,
-                                        sizeBytes = length,
-                                        isDirectory = false,
-                                        category = CleanerCategory.TEMP_AND_LOGS,
-                                        lastModified = child.lastModified()
-                                    )
-                                )
-                            }
-
-                            ext == "apk" -> {
-                                apkItems.add(
-                                    CleanerItem(
-                                        path = child.absolutePath,
-                                        name = child.name,
-                                        parentPath = child.parent ?: dir.absolutePath,
-                                        sizeBytes = length,
-                                        isDirectory = false,
-                                        category = CleanerCategory.REDUNDANT_APKS,
-                                        lastModified = child.lastModified()
-                                    )
-                                )
-                            }
-
-                            length in 4_096L..50_000_000L && child.canWrite() -> {
-                                sizeBuckets.getOrPut(length) { mutableListOf() }.add(child)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Identify true content duplicates via SHA-256 (only for size collisions) and group them cleanly
-        val duplicateClusters = mutableListOf<DuplicateCluster>()
-        val redundantDuplicateItems = mutableListOf<CleanerItem>()
-        for ((fileSize, candidates) in sizeBuckets) {
-            if (candidates.size < 2) continue
-            currentCoroutineContext().ensureActive()
-            val byHash = mutableMapOf<String, MutableList<File>>()
-            for (file in candidates) {
-                currentCoroutineContext().ensureActive()
-                val hash = computeQuickSha256(file) ?: continue
-                byHash.getOrPut(hash) { mutableListOf() }.add(file)
-            }
-            for ((fullHash, identicalFiles) in byHash) {
-                if (identicalFiles.size < 2) continue
-                // Keep the oldest copy safe (tie-break by shorter path for determinism)
-                val sorted = identicalFiles.sortedWith(
-                    compareBy<File> { it.lastModified() }.thenBy { it.absolutePath.length }.thenBy { it.absolutePath }
-                )
-                val original = sorted.first()
-                val shortHash = fullHash.take(8).uppercase(Locale.ROOT)
-                val sizeLabel = Formatters.formatFileSize(fileSize)
-                val allSameName = sorted.all { it.name.equals(original.name, ignoreCase = true) }
-                val allSameFolder = sorted.all { it.parent == original.parent }
-                val clusterId = "dup_${fileSize}_$shortHash"
-
-                val reasonSummary = buildString {
-                    append("Trùng 100% nội dung (SHA-256: ")
-                    append(shortHash)
-                    append(") • Cùng kích thước ")
-                    append(sizeLabel)
-                    if (allSameName) {
-                        append(" • Cùng tên tệp")
-                    } else {
-                        append(" • Khác tên tệp")
-                    }
-                    if (allSameFolder) {
-                        append(" • Cùng thư mục")
-                    }
-                }
-
-                val clusterItems = sorted.mapIndexed { idx, file ->
-                    val isOrig = idx == 0
-                    val itemReason = if (isOrig) {
-                        "Bản gốc lâu đời nhất — được giữ lại an toàn (SHA-256: $shortHash)"
-                    } else if (file.name.equals(original.name, ignoreCase = true)) {
-                        "Cùng tên & trùng 100% nội dung SHA-256 ($shortHash) với \"${original.name}\""
-                    } else {
-                        "Khác tên nhưng trùng 100% nội dung SHA-256 ($shortHash) với \"${original.name}\""
-                    }
-                    CleanerItem(
-                        path = file.absolutePath,
-                        name = file.name,
-                        parentPath = file.parent ?: "",
-                        sizeBytes = fileSize,
-                        isDirectory = false,
-                        category = CleanerCategory.DUPLICATE_FILES,
-                        lastModified = file.lastModified(),
-                        duplicateGroupId = clusterId,
-                        isOriginalCopy = isOrig,
-                        duplicateReason = itemReason,
-                        duplicateSignature = shortHash
-                    )
-                }
-
-                duplicateClusters.add(
-                    DuplicateCluster(
-                        id = clusterId,
-                        signatureShort = shortHash,
-                        fileSizeBytes = fileSize,
-                        reasonSummary = reasonSummary,
-                        originalFileName = original.name,
-                        originalFilePath = original.absolutePath,
-                        items = clusterItems
-                    )
-                )
-            }
-        }
-
-        val sortedClusters = duplicateClusters.sortedWith(
-            compareByDescending<DuplicateCluster> { it.reclaimableBytes }
-                .thenByDescending { it.items.size }
-                .thenBy { it.originalFileName.lowercase(Locale.ROOT) }
-        )
-        sortedClusters.forEach { cluster ->
-            redundantDuplicateItems.addAll(cluster.redundantItems)
-        }
-
-        onProgress(scannedCount)
-
-        val groups = listOf(
-            CleanerGroup(
-                category = CleanerCategory.APP_CACHE_AND_TRASH,
-                items = cacheAndTrashItems.sortedByDescending { it.sizeBytes }
-            ),
-            CleanerGroup(
-                category = CleanerCategory.TEMP_AND_LOGS,
-                items = tempAndLogItems.sortedByDescending { it.sizeBytes }
-            ),
-            CleanerGroup(
-                category = CleanerCategory.EMPTY_FOLDERS,
-                items = emptyFolderItems.sortedBy { it.name.lowercase(Locale.ROOT) }
-            ),
-            CleanerGroup(
-                category = CleanerCategory.REDUNDANT_APKS,
-                items = apkItems.sortedByDescending { it.sizeBytes }
-            ),
-            CleanerGroup(
-                category = CleanerCategory.DUPLICATE_FILES,
-                items = redundantDuplicateItems,
-                duplicateClusters = sortedClusters
-            )
-        ).filter { it.items.isNotEmpty() }
-
-        JunkScanResult(groups = groups, scannedFilesCount = scannedCount)
-    }
+    ): JunkScanResult = duplicateAndJunkScanner.scanJunkFiles(
+        rootDirectory = rootDirectory,
+        onProgress = onProgress
+    )
 
     suspend fun cleanJunkPaths(paths: Collection<String>): Result<Pair<Int, Long>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                var deletedCount = 0
-                var freedBytes = 0L
-                for (path in paths) {
-                    currentCoroutineContext().ensureActive()
-                    val target = File(path)
-                    if (!target.exists()) continue
-                    val estimatedSize = if (target.isDirectory) {
-                        calculateFolderSize(target, maxDepth = 4).first
-                    } else {
-                        target.length()
-                    }
-                    if (target.deleteRecursively()) {
-                        deletedCount++
-                        freedBytes += estimatedSize
-                    }
-                }
-                deletedCount to freedBytes
-            }
-        }
+        duplicateAndJunkScanner.cleanJunkPaths(paths)
 
-    private fun computeQuickSha256(file: File): String? {
-        return runCatching {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(64 * 1024)
-            file.inputStream().use { input ->
-                var read: Int
-                while (input.read(buffer).also { read = it } != -1) {
-                    digest.update(buffer, 0, read)
-                }
-            }
-            val bytes = digest.digest()
-            val hexChars = "0123456789abcdef"
-            val out = CharArray(bytes.size * 2)
-            for (i in bytes.indices) {
-                val v = bytes[i].toInt() and 0xFF
-                out[i * 2] = hexChars[v ushr 4]
-                out[i * 2 + 1] = hexChars[v and 0x0F]
-            }
-            String(out)
-        }.getOrNull()
-    }
+    suspend fun scanDuplicateClusters(
+        rootDirectory: File,
+        showHidden: Boolean = false,
+        maxVisitedDirs: Int = 2_500
+    ): List<DuplicateCluster> = duplicateAndJunkScanner.scanDuplicateClusters(
+        rootDirectory = rootDirectory,
+        showHidden = showHidden,
+        maxVisitedDirs = maxVisitedDirs
+    )
 
     private fun validateFileName(rawName: String): String {
         val trimmed = rawName.trim()
@@ -1395,123 +1157,25 @@ class FileRepository(private val context: Context) {
         return items.sortedWith(compareBy<FileItem> { !it.isDirectory }.then(directionalComparator))
     }
 
-    suspend fun listZipEntries(zipFile: File): Result<List<ZipEntryNode>> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(zipFile.exists() && zipFile.isFile) { "Tệp ZIP không tồn tại." }
-            val result = mutableListOf<ZipEntryNode>()
-            ZipFile(zipFile).use { zip ->
-                val entries = zip.entries()
-                while (entries.hasMoreElements()) {
-                    currentCoroutineContext().ensureActive()
-                    val entry = entries.nextElement()
-                    if (entry.name.startsWith("__MACOSX/")) continue
-                    val normalizedName = entry.name.trimEnd('/')
-                    if (normalizedName.isEmpty()) continue
-                    val displayName = normalizedName.substringAfterLast('/')
-                    result.add(
-                        ZipEntryNode(
-                            entryName = entry.name,
-                            displayName = displayName,
-                            isDirectory = entry.isDirectory,
-                            sizeBytes = entry.size.coerceAtLeast(0L),
-                            compressedSizeBytes = entry.compressedSize.coerceAtLeast(0L)
-                        )
-                    )
-                }
-            }
-            result.sortedWith(
-                compareBy<ZipEntryNode> { !it.isDirectory }
-                    .thenBy { it.entryName.lowercase(Locale.ROOT) }
-            )
-        }
-    }
+    suspend fun listZipEntries(zipFile: File): Result<List<ZipEntryNode>> =
+        ZipArchiveHelper.listZipEntries(zipFile)
 
-    suspend fun extractZip(zipFile: File, destinationDir: File): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(zipFile.exists() && zipFile.isFile) { "Tệp ZIP không tồn tại." }
-            if (!destinationDir.exists()) {
-                require(destinationDir.mkdirs()) { "Không thể tạo thư mục đích để giải nén." }
-            }
-            var extractedCount = 0
-            ZipFile(zipFile).use { zip ->
-                val entries = zip.entries()
-                val buffer = ByteArray(16 * 1024)
-                while (entries.hasMoreElements()) {
-                    currentCoroutineContext().ensureActive()
-                    val entry = entries.nextElement()
-                    if (entry.name.startsWith("__MACOSX/")) continue
-                    val relName = entry.name.trimStart('/').trimEnd('/')
-                    if (relName.isEmpty()) continue
-                    val outFile = File(destinationDir, relName)
-                    verifyInsideDirectory(destinationDir, outFile)
-
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        val uniqueTarget = resolveUniqueTarget(outFile.parentFile ?: destinationDir, outFile.name)
-                        zip.getInputStream(entry).use { input ->
-                            BufferedOutputStream(uniqueTarget.outputStream()).use { output ->
-                                var len: Int
-                                while (input.read(buffer).also { len = it } != -1) {
-                                    output.write(buffer, 0, len)
-                                }
-                            }
-                        }
-                        extractedCount++
-                    }
-                }
-            }
-            extractedCount
-        }
-    }
+    suspend fun extractZip(zipFile: File, destinationDir: File): Result<Int> =
+        ZipArchiveHelper.extractZip(
+            zipFile = zipFile,
+            destinationDir = destinationDir,
+            verifyInsideDirectory = ::verifyInsideDirectory,
+            resolveUniqueTarget = ::resolveUniqueTarget
+        )
 
     suspend fun compressToZip(sourcePaths: Collection<String>, rawZipName: String, destinationDir: File): Result<File> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                require(sourcePaths.isNotEmpty()) { "Hãy chọn ít nhất 1 mục để nén." }
-                val cleanName = validateFileName(rawZipName).let {
-                    if (it.lowercase(Locale.ROOT).endsWith(".zip")) it else "$it.zip"
-                }
-                if (!destinationDir.exists()) destinationDir.mkdirs()
-                val outZip = resolveUniqueTarget(destinationDir, cleanName)
-                val outZipCanonical = outZip.canonicalPath
-                val buffer = ByteArray(16 * 1024)
-                val coroutineCtx = currentCoroutineContext()
-
-                ZipOutputStream(BufferedOutputStream(outZip.outputStream())).use { zos ->
-                    fun addRecursively(file: File, basePrefix: String) {
-                        coroutineCtx.ensureActive()
-                        if (!file.exists()) return
-                        if (file.canonicalPath == outZipCanonical) return
-                        val entryPath = if (basePrefix.isEmpty()) file.name else "$basePrefix/${file.name}"
-                        if (file.isDirectory) {
-                            val children = file.listFiles()
-                            if (children.isNullOrEmpty()) {
-                                zos.putNextEntry(ZipEntry("$entryPath/"))
-                                zos.closeEntry()
-                            } else {
-                                children.forEach { child -> addRecursively(child, entryPath) }
-                            }
-                        } else {
-                            zos.putNextEntry(ZipEntry(entryPath))
-                            BufferedInputStream(file.inputStream()).use { input ->
-                                var len: Int
-                                while (input.read(buffer).also { len = it } != -1) {
-                                    zos.write(buffer, 0, len)
-                                }
-                            }
-                            zos.closeEntry()
-                        }
-                    }
-
-                    for (path in sourcePaths) {
-                        addRecursively(File(path), "")
-                    }
-                }
-                outZip
-            }
-        }
+        ZipArchiveHelper.compressToZip(
+            sourcePaths = sourcePaths,
+            rawZipName = rawZipName,
+            destinationDir = destinationDir,
+            validateFileName = ::validateFileName,
+            resolveUniqueTarget = ::resolveUniqueTarget
+        )
 
     suspend fun batchRenameFiles(renamePairs: List<Pair<String, String>>): Result<Int> =
         withContext(Dispatchers.IO) {

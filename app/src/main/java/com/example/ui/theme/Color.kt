@@ -2,32 +2,32 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Light Palette - Clean Utility
-val LightPrimary = Color(0xFF0284C7)
+// Light Palette - Clean High-Contrast Utility
+val LightPrimary = Color(0xFF0369A1)
 val LightOnPrimary = Color(0xFFFFFFFF)
 val LightPrimaryContainer = Color(0xFFE0F2FE)
 val LightOnPrimaryContainer = Color(0xFF0C4A6E)
 
-val LightSecondary = Color(0xFF475569)
+val LightSecondary = Color(0xFF334155)
 val LightOnSecondary = Color(0xFFFFFFFF)
 val LightSecondaryContainer = Color(0xFFE2E8F0)
 val LightOnSecondaryContainer = Color(0xFF0F172A)
 
-val LightTertiary = Color(0xFF689F38)
+val LightTertiary = Color(0xFF4D7C0F)
 val LightOnTertiary = Color(0xFFFFFFFF)
 val LightTertiaryContainer = Color(0xFFECFCCB)
 val LightOnTertiaryContainer = Color(0xFF365314)
 
-val LightBackground = Color(0xFFF3F6FA)
+val LightBackground = Color(0xFFF1F5F9)
 val LightOnBackground = Color(0xFF0F172A)
 val LightSurface = Color(0xFFFFFFFF)
 val LightOnSurface = Color(0xFF0F172A)
-val LightSurfaceVariant = Color(0xFFE6ECF3)
-val LightOnSurfaceVariant = Color(0xFF475569)
-val LightOutline = Color(0xFFCBD5E1)
-val LightOutlineVariant = Color(0xFFDCE3EC)
+val LightSurfaceVariant = Color(0xFFE2E8F0)
+val LightOnSurfaceVariant = Color(0xFF334155)
+val LightOutline = Color(0xFF94A3B8)
+val LightOutlineVariant = Color(0xFFCBD5E1)
 
-val LightError = Color(0xFFDC2626)
+val LightError = Color(0xFFB91C1C)
 val LightOnError = Color(0xFFFFFFFF)
 val LightErrorContainer = Color(0xFFFEE2E2)
 val LightOnErrorContainer = Color(0xFF7F1D1D)
@@ -73,3 +73,26 @@ val CategoryApkColor = Color(0xFF7CB342)
 val CategoryArchiveColor = Color(0xFF26A69A)
 val CategoryCodeColor = Color(0xFF818CF8)
 val CategoryOtherColor = Color(0xFF78909C)
+
+/**
+ * Darkens bright semantic accents when displayed as text/small labels on light surfaces
+ * so contrast stays crisp and legible in both Light and Dark themes.
+ */
+fun readableAccentText(color: Color, isLightSurface: Boolean): Color {
+    if (!isLightSurface) return color
+    val r = color.red
+    val g = color.green
+    val b = color.blue
+    val perceivedLuminance = 0.299f * r + 0.587f * g + 0.114f * b
+    return if (perceivedLuminance > 0.42f) {
+        val factor = (0.36f / perceivedLuminance).coerceIn(0.40f, 0.72f)
+        Color(
+            red = (r * factor).coerceIn(0f, 1f),
+            green = (g * factor).coerceIn(0f, 1f),
+            blue = (b * factor).coerceIn(0f, 1f),
+            alpha = color.alpha
+        )
+    } else {
+        color
+    }
+}

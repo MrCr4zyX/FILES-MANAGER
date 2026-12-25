@@ -28,6 +28,7 @@ import com.example.model.ThemeMode
 import com.example.model.UserPreferences
 import com.example.model.ViewPreset
 import com.example.model.WorkspaceTab
+import com.example.util.DuplicateAnalyzerUtils
 import com.example.util.Formatters
 import com.example.util.VaultSecurityUtils
 import kotlinx.coroutines.Job
@@ -104,6 +105,7 @@ class FileManagerViewModel(
     private var countsJob: Job? = null
     private var cleanerJob: Job? = null
     private var analyzerJob: Job? = null
+    private var analyzerOverviewJob: Job? = null
 
     init {
         observePreferences()
@@ -483,23 +485,16 @@ class FileManagerViewModel(
                 onSuccess = { (deletedCount, freedBytes) ->
                     preferencesRepository.removeFavorites(selected)
                     _uiState.update { state ->
-                        val remainingGroups = state.cleanerState.groups.mapNotNull { group ->
-                            val remainingItems = group.items.filterNot { it.path in selected }
-                            if (remainingItems.isEmpty()) {
-                                null
-                            } else if (group.category == CleanerCategory.DUPLICATE_FILES) {
-                                val remainingClusters = group.duplicateClusters.mapNotNull { cluster ->
-                                    val updatedItems = cluster.items.filterNot { it.path in selected }
-                                    val hasRedundant = updatedItems.any { !it.isOriginalCopy }
-                                    if (hasRedundant) cluster.copy(items = updatedItems) else null
-                                }
-                                group.copy(
-                                    items = remainingItems,
-                                    duplicateClusters = remainingClusters
-                                )
-                            } else {
-                                group.copy(items = remainingItems)
-                            }
+                        val remainingGroups = DuplicateAnalyzerUtils.pruneCleanerGroups(
+                            groups = state.cleanerState.groups,
+                            deletedPaths = selected
+                        )
+                        val prunedAnalysis = state.comprehensiveAnalysis?.let { current ->
+                            DuplicateAnalyzerUtils.pruneAnalysisAfterDeletion(
+                                analysis = current,
+                                deletedPaths = selected,
+                                permanent = true
+                            )
                         }
                         state.copy(
                             cleanerState = state.cleanerState.copy(
@@ -508,9 +503,12 @@ class FileManagerViewModel(
                                 selectedPaths = emptySet(),
                                 lastFreedBytes = freedBytes,
                                 lastDeletedCount = deletedCount
-                            )
+                            ),
+                            comprehensiveAnalysis = prunedAnalysis,
+                            analyzerStats = prunedAnalysis?.folderStats ?: state.analyzerStats
                         )
                     }
+                    refreshAnalyzerOverviewInBackground()
                     reloadAllContentTabs()
                     refreshStorageAndCounts()
                     emitMessage(
@@ -572,6 +570,28 @@ class FileManagerViewModel(
                     analyzerStats = analysis.folderStats,
                     comprehensiveAnalysis = analysis,
                     isAnalyzerLoading = false
+                )
+            }
+        }
+    }
+
+    private fun refreshAnalyzerOverviewInBackground() {
+        val current = _uiState.value.comprehensiveAnalysis ?: return
+        val filter = current.filter
+        analyzerOverviewJob?.cancel()
+        analyzerOverviewJob = viewModelScope.launch {
+            val root = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+            val updatedOverview = fileRepository.refreshAnalyzerOverview(
+                root = root,
+                filter = filter,
+                showHidden = _uiState.value.preferences.showHiddenFiles,
+                current = _uiState.value.comprehensiveAnalysis ?: current
+            )
+            _uiState.update { state ->
+                val latest = state.comprehensiveAnalysis ?: return@update state
+                if (latest.filter != filter) return@update state
+                state.copy(
+                    comprehensiveAnalysis = latest.copy(overview = updatedOverview)
                 )
             }
         }
@@ -1059,11 +1079,35 @@ class FileManagerViewModel(
             }
             result.fold(
                 onSuccess = { count ->
+                    val deletedSet = paths.toSet()
+                    val isPermanentDelete = permanent || _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN
                     preferencesRepository.removeFavorites(paths)
+                    _uiState.update { state ->
+                        val prunedAnalysis = state.comprehensiveAnalysis?.let { current ->
+                            DuplicateAnalyzerUtils.pruneAnalysisAfterDeletion(
+                                analysis = current,
+                                deletedPaths = deletedSet,
+                                permanent = isPermanentDelete
+                            )
+                        }
+                        val prunedCleanerGroups = DuplicateAnalyzerUtils.pruneCleanerGroups(
+                            groups = state.cleanerState.groups,
+                            deletedPaths = deletedSet
+                        )
+                        state.copy(
+                            comprehensiveAnalysis = prunedAnalysis,
+                            analyzerStats = prunedAnalysis?.folderStats ?: state.analyzerStats,
+                            cleanerState = state.cleanerState.copy(
+                                groups = prunedCleanerGroups,
+                                selectedPaths = state.cleanerState.selectedPaths - deletedSet
+                            )
+                        )
+                    }
                     clearSelection()
                     reloadAllContentTabs()
                     refreshStorageAndCounts()
-                    val msg = if (permanent || _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN) {
+                    refreshAnalyzerOverviewInBackground()
+                    val msg = if (isPermanentDelete) {
                         "Đã xóa vĩnh viễn $count mục."
                     } else {
                         "Đã chuyển $count mục vào Thùng rác."

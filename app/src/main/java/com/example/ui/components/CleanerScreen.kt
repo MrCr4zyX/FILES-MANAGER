@@ -64,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +81,7 @@ import com.example.ui.theme.CategoryAudioColor
 import com.example.ui.theme.CategoryCodeColor
 import com.example.ui.theme.CategoryDocumentColor
 import com.example.ui.theme.CategoryImageColor
+import com.example.ui.theme.readableAccentText
 import com.example.util.Formatters
 
 private sealed interface CleanerListEntry {
@@ -639,17 +641,15 @@ private fun CleanerGroupHeaderCard(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (!isExpanded) {
-            Spacer(modifier = Modifier.height(4.dp))
-        } else {
-            Spacer(modifier = Modifier.height(4.dp))
-        }
+        val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+        val readableTint = readableAccentText(tint, isLightSurface)
+        Spacer(modifier = Modifier.height(4.dp))
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = shape,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
         ) {
             Row(
                 modifier = Modifier
@@ -693,8 +693,8 @@ private fun CleanerGroupHeaderCard(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "${Formatters.formatFileSize(group.totalBytes)} • $selectedInGroup/${group.items.size} mục",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = tint
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = readableTint
                     )
                 }
 
@@ -731,14 +731,17 @@ private fun DuplicateClusterHeaderRow(
     val sizeText = remember(cluster.fileSizeBytes) { Formatters.formatFileSize(cluster.fileSizeBytes) }
     val reclaimText = remember(cluster.reclaimableBytes) { Formatters.formatFileSize(cluster.reclaimableBytes) }
 
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val clusterBadgeTextColor = readableAccentText(CategoryCodeColor, isLightSurface)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
             .padding(horizontal = 10.dp)
             .padding(top = 8.dp)
             .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
-            .background(CategoryCodeColor.copy(alpha = 0.12f))
+            .background(CategoryCodeColor.copy(alpha = 0.14f))
             .clickable(onClick = onToggleCluster)
             .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
             .testTag("duplicate_cluster_header_${clusterIndex}")
@@ -762,7 +765,7 @@ private fun DuplicateClusterHeaderRow(
                         Text(
                             text = "Nhóm #${clusterIndex + 1}",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = CategoryCodeColor,
+                            color = clusterBadgeTextColor,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -828,12 +831,16 @@ private fun CleanerVirtualizedItemRow(
         else -> Color.Transparent
     }
 
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val originalAccentText = readableAccentText(CategoryApkColor, isLightSurface)
+    val dupReasonAccentText = readableAccentText(CategoryCodeColor, isLightSurface)
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(outerBottomShape)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
                 .padding(horizontal = if (isClusteredDuplicate) 10.dp else 0.dp)
                 .padding(bottom = if (isClusteredDuplicate && isLastInCluster) 6.dp else 0.dp)
         ) {
@@ -892,7 +899,7 @@ private fun CleanerVirtualizedItemRow(
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
                                         ),
-                                        color = CategoryApkColor,
+                                        color = originalAccentText,
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
                                 }
@@ -926,7 +933,7 @@ private fun CleanerVirtualizedItemRow(
                             Text(
                                 text = item.duplicateReason,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                color = if (item.isOriginalCopy) CategoryApkColor else CategoryCodeColor,
+                                color = if (item.isOriginalCopy) originalAccentText else dupReasonAccentText,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -949,7 +956,7 @@ private fun CleanerVirtualizedItemRow(
                             Icon(
                                 imageVector = Icons.Filled.Shield,
                                 contentDescription = "Bản gốc được giữ lại an toàn",
-                                tint = CategoryApkColor,
+                                tint = originalAccentText,
                                 modifier = Modifier.size(20.dp)
                             )
                         }

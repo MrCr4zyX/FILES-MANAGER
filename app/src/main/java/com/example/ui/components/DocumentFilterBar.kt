@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.ArchiveSubFilter
 import com.example.model.DocumentSubFilter
 import com.example.model.FileItem
+import com.example.ui.theme.readableAccentText
 import java.util.Locale
 
 @Composable
@@ -61,7 +63,7 @@ fun DocumentFilterHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.84f))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -167,11 +169,13 @@ private fun DocumentTypeTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
     val accent = Color(filter.colorHex)
+    val accentText = readableAccentText(accent, isLightSurface)
     val bgColor = if (selected) {
-        accent.copy(alpha = 0.22f)
+        accent.copy(alpha = if (isLightSurface) 0.16f else 0.22f)
     } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isLightSurface) 0.72f else 0.45f)
     }
     val borderColor = if (selected) {
         accent
@@ -216,7 +220,7 @@ private fun DocumentTypeTile(
                 Text(
                     text = "$count tệp",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (selected) accentText else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -299,8 +303,9 @@ private fun MiniPieBadge(
     accentColor: Color
 ) {
     val sweep = (percent.coerceIn(0, 100) / 100f) * 360f
+    val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
     Canvas(modifier = Modifier.size(16.dp)) {
-        drawCircle(color = Color.White.copy(alpha = 0.20f))
+        drawCircle(color = trackColor)
         drawArc(
             color = accentColor,
             startAngle = -90f,
@@ -327,7 +332,7 @@ fun ArchiveFilterBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
             .testTag("archive_filter_bar")
     ) {
         Text(
@@ -370,7 +375,7 @@ fun ArchiveFilterBar(
                         color = if (isSelected) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         maxLines = 1
                     )
