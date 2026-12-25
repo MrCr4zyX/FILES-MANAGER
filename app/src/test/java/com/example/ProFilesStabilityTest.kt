@@ -35,12 +35,14 @@ import com.example.util.CaseStyle
 import com.example.util.DocumentParsers
 import com.example.util.DuplicateAnalyzerUtils
 import com.example.util.PresentationAndEpubParsers
+import com.example.util.SelectionRangeUtils
 import com.example.util.VaultSecurityUtils
 import com.example.util.WordBlock
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -799,5 +801,58 @@ class ProFilesStabilityTest {
             duplicateClusters = listOf(cluster)
         )
         assertTrue(DuplicateAnalyzerUtils.pruneCleanerGroups(listOf(dupGroup), setOf(copy.path)).isEmpty())
+    }
+
+    @Test
+    fun `selection range utils toggle select all and select contiguous ranges accurately`() {
+        val visible = listOf("/f/1", "/f/2", "/f/3", "/f/4", "/f/5")
+
+        // Toggle select all from empty -> selects all
+        val allSelected = SelectionRangeUtils.toggleSelectAll(visible, emptySet())
+        assertEquals(visible.toSet(), allSelected)
+        assertTrue(SelectionRangeUtils.isAllVisibleSelected(visible, allSelected))
+
+        // Toggle select all when all selected -> deselects all
+        val deselected = SelectionRangeUtils.toggleSelectAll(visible, allSelected)
+        assertTrue(deselected.isEmpty())
+        assertFalse(SelectionRangeUtils.isAllVisibleSelected(visible, deselected))
+
+        // Toggle select all from partial -> selects all
+        val fromPartial = SelectionRangeUtils.toggleSelectAll(visible, setOf("/f/2"))
+        assertEquals(visible.toSet(), fromPartial)
+
+        // Empty list edge case
+        assertFalse(SelectionRangeUtils.isAllVisibleSelected(emptyList(), emptySet()))
+        assertTrue(SelectionRangeUtils.toggleSelectAll(emptyList(), setOf("/f/1")).isEmpty())
+
+        // fillRangeBetweenSelectedOrNull with < 2 selected -> null
+        assertNull(SelectionRangeUtils.fillRangeBetweenSelectedOrNull(visible, setOf("/f/2")))
+
+        // fillRangeBetweenSelectedOrNull with already contiguous selection -> null
+        assertNull(SelectionRangeUtils.fillRangeBetweenSelectedOrNull(visible, setOf("/f/2", "/f/3")))
+
+        // fillRangeBetweenSelectedOrNull with gap -> fills [1..4]
+        val filled = SelectionRangeUtils.fillRangeBetweenSelectedOrNull(visible, setOf("/f/2", "/f/5"))
+        assertEquals(setOf("/f/2", "/f/3", "/f/4", "/f/5"), filled?.first)
+        assertEquals(4, filled?.second)
+
+        // selectContiguousRange forward and backward, preserving prior selection
+        val forward = SelectionRangeUtils.selectContiguousRange(
+            visiblePaths = visible,
+            currentSelected = setOf("/f/1"),
+            anchorPath = "/f/2",
+            targetPath = "/f/4"
+        )
+        assertEquals(setOf("/f/1", "/f/2", "/f/3", "/f/4"), forward.first)
+        assertEquals(3, forward.second)
+
+        val backward = SelectionRangeUtils.selectContiguousRange(
+            visiblePaths = visible,
+            currentSelected = emptySet(),
+            anchorPath = "/f/5",
+            targetPath = "/f/3"
+        )
+        assertEquals(setOf("/f/3", "/f/4", "/f/5"), backward.first)
+        assertEquals(3, backward.second)
     }
 }

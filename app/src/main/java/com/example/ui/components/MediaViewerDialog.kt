@@ -94,6 +94,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -584,18 +585,24 @@ private fun BuiltInVideoPlayer(
     }
 
     val speedOptions = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
-    var videoViewRef by remember(item.path) { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember(item.path) { mutableStateOf<MediaPlayer?>(null) }
-    var isPlaying by remember(item.path) { mutableStateOf(true) }
-    var isMuted by remember(item.path) { mutableStateOf(false) }
-    var isLocked by remember(item.path) { mutableStateOf(false) }
-    var showUnlockPill by remember(item.path) { mutableStateOf(false) }
-    var playbackSpeed by remember(item.path) { mutableFloatStateOf(1.0f) }
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember(item.path) { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
+    var isLocked by remember { mutableStateOf(false) }
+    var showUnlockPill by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var durationMs by remember(item.path) { mutableIntStateOf(0) }
     var positionMs by remember(item.path) { mutableIntStateOf(0) }
     var isSeeking by remember(item.path) { mutableStateOf(false) }
     var playbackError by remember(item.path) { mutableStateOf<String?>(null) }
     var showControls by remember { mutableStateOf(true) }
+
+    val latestIsMuted by rememberUpdatedState(isMuted)
+    val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    val latestCurrentIndex by rememberUpdatedState(currentIndex)
+    val latestPlaylist by rememberUpdatedState(playlist)
+    val latestOnSelectItem by rememberUpdatedState(onSelectItem)
 
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -653,7 +660,7 @@ private fun BuiltInVideoPlayer(
     LaunchedEffect(item.path, isPlaying, isSeeking) {
         while (true) {
             val view = videoViewRef
-            if (view != null && !isSeeking) {
+            if (view != null && view.tag == item.path && !isSeeking) {
                 runCatching {
                     if (view.duration > 0) durationMs = view.duration
                     positionMs = view.currentPosition
@@ -664,62 +671,69 @@ private fun BuiltInVideoPlayer(
         }
     }
 
-    DisposableEffect(item.path) {
-        onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
-            mediaPlayerRef = null
-        }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .align(Alignment.Center),
-            factory = { ctx ->
-                VideoView(ctx).apply {
-                    videoViewRef = this
-                    setOnPreparedListener { mp ->
-                        mediaPlayerRef = mp
-                        durationMs = mp.duration.coerceAtLeast(0)
-                        mp.setVolume(if (isMuted) 0f else 1f, if (isMuted) 0f else 1f)
-                        runCatching {
-                            if (playbackSpeed != 1.0f) {
-                                mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed)
+        androidx.compose.runtime.key(item.path) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .align(Alignment.Center),
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        tag = item.path
+                        videoViewRef = this
+                        setOnPreparedListener { mp ->
+                            if (videoViewRef !== this) return@setOnPreparedListener
+                            mediaPlayerRef = mp
+                            durationMs = mp.duration.coerceAtLeast(0)
+                            val vol = if (latestIsMuted) 0f else 1f
+                            mp.setVolume(vol, vol)
+                            runCatching {
+                                if (latestPlaybackSpeed != 1.0f) {
+                                    mp.playbackParams = mp.playbackParams.setSpeed(latestPlaybackSpeed)
+                                }
+                            }
+                            playbackError = null
+                            start()
+                            isPlaying = true
+                        }
+                        setOnCompletionListener {
+                            if (videoViewRef !== this) return@setOnCompletionListener
+                            isPlaying = false
+                            val nextIdx = latestCurrentIndex + 1
+                            if (nextIdx in latestPlaylist.indices) {
+                                latestOnSelectItem(latestPlaylist[nextIdx])
                             }
                         }
-                        playbackError = null
-                        start()
-                        isPlaying = true
-                    }
-                    setOnCompletionListener {
-                        isPlaying = false
-                        if (currentIndex < playlist.lastIndex) {
-                            onSelectItem(playlist[currentIndex + 1])
+                        setOnErrorListener { _, _, _ ->
+                            if (videoViewRef !== this) return@setOnErrorListener true
+                            playbackError = "Định dạng video này chưa hỗ trợ phát trực tiếp. Bạn có thể mở bằng app ngoài."
+                            isPlaying = false
+                            true
                         }
+                        setVideoURI(Uri.fromFile(File(item.path)))
                     }
-                    setOnErrorListener { _, _, _ ->
-                        playbackError = "Định dạng video này chưa hỗ trợ phát trực tiếp. Bạn có thể mở bằng app ngoài."
-                        isPlaying = false
-                        true
+                },
+                update = { view ->
+                    videoViewRef = view
+                    if (view.tag != item.path) {
+                        view.tag = item.path
+                        playbackError = null
+                        view.setVideoURI(Uri.fromFile(File(item.path)))
                     }
-                    setVideoURI(Uri.fromFile(File(item.path)))
+                },
+                onRelease = { view ->
+                    runCatching { view.stopPlayback() }
+                    if (videoViewRef === view) {
+                        videoViewRef = null
+                        mediaPlayerRef = null
+                    }
                 }
-            },
-            update = { view ->
-                videoViewRef = view
-                val targetUri = Uri.fromFile(File(item.path))
-                if (view.tag != item.path) {
-                    view.tag = item.path
-                    playbackError = null
-                    view.setVideoURI(targetUri)
-                }
-            }
-        )
+            )
+        }
 
         // Left-edge swipe: brightness; Right-edge swipe: volume; Double-tap: seek ±10s or play/pause; Tap: toggle controls
         var pendingSingleTapJob by remember(item.path) { mutableStateOf<Job?>(null) }
@@ -1140,69 +1154,35 @@ private fun BuiltInVideoPlayer(
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color.White.copy(alpha = 0.16f),
-                            contentColor = Color.White,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable {
-                                    val nextSpeed = speedOptions[(speedOptions.indexOf(playbackSpeed) + 1) % speedOptions.size]
-                                    playbackSpeed = nextSpeed
-                                    runCatching {
-                                        mediaPlayerRef?.let { mp ->
-                                            mp.playbackParams = mp.playbackParams.setSpeed(nextSpeed)
-                                        }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.White.copy(alpha = 0.16f),
+                        contentColor = Color.White,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                val nextSpeed = speedOptions[(speedOptions.indexOf(playbackSpeed) + 1) % speedOptions.size]
+                                playbackSpeed = nextSpeed
+                                runCatching {
+                                    mediaPlayerRef?.let { mp ->
+                                        mp.playbackParams = mp.playbackParams.setSpeed(nextSpeed)
                                     }
                                 }
-                                .testTag("video_speed_pill_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Filled.Speed, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = "${playbackSpeed}x",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color.White
-                                )
                             }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color.White.copy(alpha = 0.16f),
-                            contentColor = Color.White,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable(onClick = toggleOrientation)
-                                .testTag("video_rotate_pill_button")
+                            .testTag("video_speed_pill_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.ScreenRotation,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (isLandscape) "Xoay dọc" else "Xoay ngang",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White
-                                )
-                            }
+                            Icon(Icons.Filled.Speed, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "${playbackSpeed}x",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
                         }
                     }
                     Text(

@@ -30,6 +30,7 @@ import com.example.model.ViewPreset
 import com.example.model.WorkspaceTab
 import com.example.util.DuplicateAnalyzerUtils
 import com.example.util.Formatters
+import com.example.util.SelectionRangeUtils
 import com.example.util.VaultSecurityUtils
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,6 +69,8 @@ data class FileManagerUiState(
     val activeTabIndex: Int = 0,
     val selectedPaths: Set<String> = emptySet(),
     val isExplicitSelectionMode: Boolean = false,
+    val isRangeSelectMode: Boolean = false,
+    val rangeAnchorPath: String? = null,
     val clipboard: ClipboardState? = null,
     val preferences: UserPreferences = UserPreferences(),
     val isVaultUnlocked: Boolean = false,
@@ -81,6 +84,13 @@ data class FileManagerUiState(
         get() = tabs.getOrElse(activeTabIndex) { tabs.first() }
 
     val isSelectionMode: Boolean get() = isExplicitSelectionMode || selectedPaths.isNotEmpty()
+
+    fun withClearedSelection(): FileManagerUiState = copy(
+        selectedPaths = emptySet(),
+        isExplicitSelectionMode = false,
+        isRangeSelectMode = false,
+        rangeAnchorPath = null
+    )
 }
 
 sealed interface FileManagerEvent {
@@ -198,11 +208,7 @@ class FileManagerViewModel(
         val state = _uiState.value
         if (index !in state.tabs.indices || index == state.activeTabIndex) return
         _uiState.update {
-            it.copy(
-                activeTabIndex = index,
-                selectedPaths = emptySet(),
-                isExplicitSelectionMode = false
-            )
+            it.withClearedSelection().copy(activeTabIndex = index)
         }
     }
 
@@ -221,11 +227,9 @@ class FileManagerViewModel(
         }.coerceIn(0, newTabs.lastIndex)
 
         _uiState.update {
-            it.copy(
+            it.withClearedSelection().copy(
                 tabs = newTabs,
-                activeTabIndex = newIndex,
-                selectedPaths = emptySet(),
-                isExplicitSelectionMode = false
+                activeTabIndex = newIndex
             )
         }
     }
@@ -282,7 +286,7 @@ class FileManagerViewModel(
             if (tab.selectedFolderGroupPath == folderPath) tab
             else tab.copy(selectedFolderGroupPath = folderPath)
         }
-        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
+        _uiState.update { it.withClearedSelection() }
         if (!folderPath.isNullOrBlank() && folderPath != WorkspaceTab.ALL_MEDIA_GROUP_KEY) {
             viewModelScope.launch {
                 preferencesRepository.recordRecentMediaFolder(folderPath)
@@ -295,14 +299,14 @@ class FileManagerViewModel(
             val next = if (tab.selectedDocumentSubFilter == subFilter) null else subFilter
             tab.copy(selectedDocumentSubFilter = next)
         }
-        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
+        _uiState.update { it.withClearedSelection() }
     }
 
     fun selectArchiveSubFilter(tabId: String, subFilter: ArchiveSubFilter?) {
         updateTab(tabId) { tab ->
             tab.copy(selectedArchiveSubFilter = subFilter)
         }
-        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
+        _uiState.update { it.withClearedSelection() }
     }
 
     fun openRecycleBinTab() {
@@ -600,11 +604,9 @@ class FileManagerViewModel(
     private fun appendAndFocusTab(tab: WorkspaceTab) {
         _uiState.update { state ->
             val updated = state.tabs + tab
-            state.copy(
+            state.withClearedSelection().copy(
                 tabs = updated,
-                activeTabIndex = updated.lastIndex,
-                selectedPaths = emptySet(),
-                isExplicitSelectionMode = false
+                activeTabIndex = updated.lastIndex
             )
         }
     }
@@ -630,7 +632,7 @@ class FileManagerViewModel(
                 errorMessage = null
             )
         }
-        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
+        _uiState.update { it.withClearedSelection() }
         loadTabContent(active.id)
     }
 
@@ -691,7 +693,7 @@ class FileManagerViewModel(
             return
         }
         updateTab(active.id) { it.copy(isSearchActive = true) }
-        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
+        _uiState.update { it.withClearedSelection() }
     }
 
     fun closeSearchInActiveTab() {
@@ -755,17 +757,69 @@ class FileManagerViewModel(
     }
 
     fun onItemLongClick(item: FileItem) {
-        toggleSelection(item.path)
+        val state = _uiState.value
+        if (!state.isSelectionMode) {
+            _uiState.update {
+                it.copy(
+                    selectedPaths = setOf(item.path),
+                    isExplicitSelectionMode = true,
+                    isRangeSelectMode = false,
+                    rangeAnchorPath = item.path
+                )
+            }
+        } else {
+            toggleSelection(item.path)
+        }
     }
 
     fun toggleSelection(path: String) {
+        var feedbackMessage: String? = null
         _uiState.update { state ->
-            val updated = state.selectedPaths.toMutableSet()
-            if (!updated.add(path)) {
-                updated.remove(path)
+            val visiblePaths = state.activeTab.displayedItems.map { it.path }
+            if (state.isRangeSelectMode) {
+                val anchor = state.rangeAnchorPath?.takeIf { it in visiblePaths }
+                if (anchor == null) {
+                    feedbackMessage = "Đã chọn điểm đầu. Chạm tệp cuối để chọn cả đoạn."
+                    state.copy(
+                        selectedPaths = state.selectedPaths + path,
+                        isExplicitSelectionMode = true,
+                        isRangeSelectMode = true,
+                        rangeAnchorPath = path
+                    )
+                } else {
+                    val (updated, count) = SelectionRangeUtils.selectContiguousRange(
+                        visiblePaths = visiblePaths,
+                        currentSelected = state.selectedPaths,
+                        anchorPath = anchor,
+                        targetPath = path
+                    )
+                    feedbackMessage = "Đã chọn đoạn $count mục."
+                    state.copy(
+                        selectedPaths = updated,
+                        isExplicitSelectionMode = true,
+                        isRangeSelectMode = false,
+                        rangeAnchorPath = path
+                    )
+                }
+            } else {
+                val updated = LinkedHashSet(state.selectedPaths)
+                val added = updated.add(path)
+                if (!added) {
+                    updated.remove(path)
+                }
+                val nextAnchor = if (added) {
+                    path
+                } else {
+                    state.rangeAnchorPath?.takeIf { it != path && it in updated } ?: updated.lastOrNull()
+                }
+                state.copy(
+                    selectedPaths = updated,
+                    isExplicitSelectionMode = true,
+                    rangeAnchorPath = nextAnchor
+                )
             }
-            state.copy(selectedPaths = updated)
         }
+        feedbackMessage?.let { emitMessage(it) }
     }
 
     fun enterSelectionMode() {
@@ -778,18 +832,90 @@ class FileManagerViewModel(
             emitMessage("Không có tệp hoặc thư mục nào để chọn.")
             return
         }
-        _uiState.update { it.copy(isExplicitSelectionMode = true) }
+        _uiState.update {
+            it.copy(
+                isExplicitSelectionMode = true,
+                isRangeSelectMode = false
+            )
+        }
     }
 
     fun selectAllVisible() {
         val active = _uiState.value.activeTab
         if (active.isShowingMediaGroupGrid) return
-        val visible = active.displayedItems.map { it.path }.toSet()
-        _uiState.update { it.copy(selectedPaths = visible, isExplicitSelectionMode = true) }
+        val visible = active.displayedItems.map { it.path }.toCollection(LinkedHashSet())
+        _uiState.update {
+            it.copy(
+                selectedPaths = visible,
+                isExplicitSelectionMode = true,
+                isRangeSelectMode = false,
+                rangeAnchorPath = visible.lastOrNull()
+            )
+        }
+    }
+
+    fun toggleSelectAllVisible() {
+        val active = _uiState.value.activeTab
+        if (active.isShowingMediaGroupGrid) return
+        val visiblePaths = active.displayedItems.map { it.path }
+        _uiState.update { state ->
+            val nextSelected = SelectionRangeUtils.toggleSelectAll(
+                visiblePaths = visiblePaths,
+                currentSelected = state.selectedPaths
+            )
+            state.copy(
+                selectedPaths = nextSelected,
+                isExplicitSelectionMode = true,
+                isRangeSelectMode = false,
+                rangeAnchorPath = nextSelected.lastOrNull()
+            )
+        }
+    }
+
+    fun triggerRangeSelect() {
+        val active = _uiState.value.activeTab
+        if (active.isShowingMediaGroupGrid) return
+        val visiblePaths = active.displayedItems.map { it.path }
+        if (visiblePaths.isEmpty()) return
+
+        var feedbackMessage: String? = null
+        _uiState.update { state ->
+            val gapFill = SelectionRangeUtils.fillRangeBetweenSelectedOrNull(
+                visiblePaths = visiblePaths,
+                currentSelected = state.selectedPaths
+            )
+            if (gapFill != null) {
+                val (updated, count) = gapFill
+                feedbackMessage = "Đã chọn đoạn $count mục."
+                state.copy(
+                    selectedPaths = updated,
+                    isExplicitSelectionMode = true,
+                    isRangeSelectMode = false,
+                    rangeAnchorPath = updated.lastOrNull()
+                )
+            } else if (state.isRangeSelectMode) {
+                feedbackMessage = "Đã tắt chế độ chọn theo đoạn."
+                state.copy(isRangeSelectMode = false)
+            } else {
+                val anchor = state.rangeAnchorPath?.takeIf { it in state.selectedPaths && it in visiblePaths }
+                    ?: visiblePaths.lastOrNull { it in state.selectedPaths }
+                feedbackMessage = if (anchor != null) {
+                    "Chọn theo đoạn: chạm tệp đích để chọn cả đoạn."
+                } else {
+                    "Chọn theo đoạn: chạm tệp đầu rồi tệp cuối."
+                }
+                state.copy(
+                    isExplicitSelectionMode = true,
+                    isRangeSelectMode = true,
+                    rangeAnchorPath = anchor
+                )
+            }
+        }
+        feedbackMessage?.let { emitMessage(it) }
     }
 
     fun clearSelection() {
-        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
+        _uiState.update { it.withClearedSelection() }
     }
 
     fun openExternally(item: FileItem) {
@@ -1140,14 +1266,12 @@ class FileManagerViewModel(
         if (paths.isEmpty()) return
         val sourceTitle = _uiState.value.activeTab.title
         _uiState.update {
-            it.copy(
+            it.withClearedSelection().copy(
                 clipboard = ClipboardState(
                     sourcePaths = paths,
                     operation = operation,
                     sourceTabTitle = sourceTitle
-                ),
-                selectedPaths = emptySet(),
-                isExplicitSelectionMode = false
+                )
             )
         }
         val label = if (operation == ClipboardOperation.COPY) "sao chép" else "di chuyển"

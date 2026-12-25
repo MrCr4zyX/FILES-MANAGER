@@ -49,18 +49,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Android
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
@@ -122,16 +120,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -164,7 +171,6 @@ import com.example.ui.components.CreateZipDialog
 import com.example.ui.components.DeleteConfirmDialog
 import com.example.ui.components.DocumentFilterHeader
 import com.example.ui.components.EmptyDirectoryState
-import com.example.ui.components.FileActionsBottomSheet
 import com.example.ui.components.FileDetailsDialog
 import com.example.ui.components.FileGalleryGridTile
 import com.example.ui.components.FileGridTileByPreset
@@ -185,6 +191,7 @@ import com.example.ui.components.ViewAndSortDialog
 import com.example.ui.components.buildMediaFolderGroups
 import com.example.util.FileIntents
 import com.example.util.Formatters
+import com.example.util.SelectionRangeUtils
 import com.example.viewmodel.FileManagerEvent
 import com.example.viewmodel.FileManagerUiState
 import com.example.viewmodel.FileManagerViewModel
@@ -203,7 +210,6 @@ fun FileManagerApp(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
-    var actionSheetItem by remember { mutableStateOf<FileItem?>(null) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var batchRenameTargets by remember { mutableStateOf<List<FileItem>?>(null) }
     var zipTargets by remember { mutableStateOf<List<String>?>(null) }
@@ -379,8 +385,8 @@ fun FileManagerApp(
                         onCloseSearch = { viewModel.closeSearchInActiveTab() },
                         onSearchQueryChange = { viewModel.onSearchQueryChanged(it) },
                         onClearSelection = { viewModel.clearSelection() },
-                        onSelectAll = { viewModel.selectAllVisible() },
-                        onSelectViewPreset = { viewModel.setViewPreset(it) }
+                        onToggleSelectAll = { viewModel.toggleSelectAllVisible() },
+                        onTriggerRangeSelect = { viewModel.triggerRangeSelect() }
                     )
                 },
                 bottomBar = {
@@ -413,8 +419,20 @@ fun FileManagerApp(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
                             if (state.isSelectionMode) {
+                                val singleSelectedFile = if (state.selectedPaths.size == 1) {
+                                    val path = state.selectedPaths.first()
+                                    activeTab.items.firstOrNull { it.path == path && !it.isDirectory }
+                                } else {
+                                    null
+                                }
+                                val allVisibleSelected = SelectionRangeUtils.isAllVisibleSelected(
+                                    visiblePaths = activeTab.displayedItems.map { it.path },
+                                    currentSelected = state.selectedPaths
+                                )
                                 SelectionBottomBar(
                                     selectedCount = state.selectedPaths.size,
+                                    selectedSingleFile = singleSelectedFile,
+                                    allVisibleSelected = allVisibleSelected,
                                     showMoreMenu = showMoreMenu,
                                     onToggleMoreMenu = { showMoreMenu = it },
                                     onCopy = {
@@ -436,13 +454,16 @@ fun FileManagerApp(
                                             batchRenameTargets = targets
                                         }
                                     },
+                                    onOpenExternal = { fileItem ->
+                                        viewModel.openExternally(fileItem)
+                                    },
                                     onCompressZip = {
                                         if (state.selectedPaths.isNotEmpty()) {
                                             zipTargets = state.selectedPaths.toList()
                                         }
                                     },
                                     onShare = { viewModel.shareItems(state.selectedPaths) },
-                                    onSelectAll = { viewModel.selectAllVisible() },
+                                    onToggleSelectAll = { viewModel.toggleSelectAllVisible() },
                                     onDetails = {
                                         if (state.selectedPaths.size == 1) {
                                             val path = state.selectedPaths.first()
@@ -602,11 +623,7 @@ fun FileManagerApp(
                                         isWideScreen = isWide,
                                         onItemClick = { viewModel.onItemClick(it) },
                                         onItemLongClick = { item ->
-                                            if (state.isSelectionMode) {
-                                                viewModel.toggleSelection(item.path)
-                                            } else {
-                                                actionSheetItem = item
-                                            }
+                                            viewModel.onItemLongClick(item)
                                         },
                                         onCreateFolderClick = { showCreateFolderDialog = true },
                                         onSelectFolderGroup = { folderPath ->
@@ -630,25 +647,6 @@ fun FileManagerApp(
             }
             }
         }
-    }
-
-    actionSheetItem?.let { item ->
-        FileActionsBottomSheet(
-            item = item,
-            isFavorite = state.preferences.favoritePaths.contains(item.path),
-            onDismiss = { actionSheetItem = null },
-            onOpenInNewTab = { viewModel.openStorageInNewTab(item.path, item.name) },
-            onOpenExternal = { viewModel.openExternally(item) },
-            onPreview = { viewModel.openPreview(item) },
-            onShare = { viewModel.shareItems(listOf(item.path)) },
-            onToggleFavorite = { viewModel.toggleFavorite(item.path) },
-            onRename = { renameTarget = item },
-            onCopy = { viewModel.stageClipboard(setOf(item.path), ClipboardOperation.COPY) },
-            onMove = { viewModel.stageClipboard(setOf(item.path), ClipboardOperation.MOVE) },
-            onCompressZip = { zipTargets = listOf(item.path) },
-            onDetails = { viewModel.showDetails(item) },
-            onDelete = { deleteTargets = listOf(item.path) }
-        )
     }
 
     if (showViewAndSortDialog) {
@@ -896,56 +894,63 @@ private fun EsStyleTopWorkspaceHeader(
     onCloseSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onClearSelection: () -> Unit,
-    onSelectAll: () -> Unit,
-    onSelectViewPreset: (ViewPreset) -> Unit
+    onToggleSelectAll: () -> Unit,
+    onTriggerRangeSelect: () -> Unit
 ) {
     val activeTab = state.activeTab
-    var showQuickViewMenu by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+            .background(
+                if (state.isSelectionMode) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+                }
+            )
             .statusBarsPadding()
     ) {
-        // Mini Tab Indicator Strip (giống thanh tab nhỏ trên cùng ở Hình 1 & Hình 2)
-        LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp, bottom = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            itemsIndexed(state.tabs, key = { _, tab -> tab.id }) { index, tab ->
-                val isActive = index == state.activeTabIndex
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelectTab(index) }
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                        .testTag("top_tab_pill_$index"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = tabSmallIcon(tab),
-                        contentDescription = tab.title,
-                        tint = if (isActive) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                        },
-                        modifier = Modifier.size(15.dp)
-                    )
-                    if (isActive) {
-                        Text(
-                            text = tab.title,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+        if (!state.isSelectionMode) {
+            // Mini Tab Indicator Strip (giống thanh tab nhỏ trên cùng ở Hình 1 & Hình 2)
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                itemsIndexed(state.tabs, key = { _, tab -> tab.id }) { index, tab ->
+                    val isActive = index == state.activeTabIndex
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectTab(index) }
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                            .testTag("top_tab_pill_$index"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = tabSmallIcon(tab),
+                            contentDescription = tab.title,
+                            tint = if (isActive) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                            },
+                            modifier = Modifier.size(15.dp)
                         )
+                        if (isActive) {
+                            Text(
+                                text = tab.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -954,38 +959,100 @@ private fun EsStyleTopWorkspaceHeader(
         // Main Header Bar (≡ | Title / Breadcrumb | ✕)
         when {
             state.isSelectionMode -> {
+                val visiblePaths = activeTab.displayedItems.map { it.path }
+                val totalVisible = visiblePaths.size
+                val allSelected = SelectionRangeUtils.isAllVisibleSelected(
+                    visiblePaths = visiblePaths,
+                    currentSelected = state.selectedPaths
+                )
+                val barContentColor = MaterialTheme.colorScheme.onPrimary
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(54.dp)
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onClearSelection) {
+                    IconButton(
+                        onClick = onClearSelection,
+                        modifier = Modifier.testTag("selection_close_button")
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = stringResource(R.string.action_clear_selection),
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = barContentColor
                         )
                     }
-                    Text(
-                        text = if (state.selectedPaths.isEmpty()) {
-                            "Chạm để chọn từng mục"
-                        } else {
-                            "${state.selectedPaths.size} đã chọn"
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onSelectAll) {
-                        Icon(
-                            imageVector = Icons.Filled.SelectAll,
-                            contentDescription = stringResource(R.string.action_select_all),
-                            tint = MaterialTheme.colorScheme.onSurface
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = "${state.selectedPaths.size}/$totalVisible",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = barContentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("selection_count_text")
                         )
+                        if (state.isRangeSelectMode) {
+                            Text(
+                                text = if (state.rangeAnchorPath != null) {
+                                    "Chạm tệp đích để chọn đoạn"
+                                } else {
+                                    "Chạm tệp đầu & cuối để chọn đoạn"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = barContentColor.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Left button: Toggle Select All / Deselect All
+                    val toggleAllDescription = if (allSelected) {
+                        "Bỏ chọn tất cả"
+                    } else {
+                        stringResource(R.string.action_select_all)
+                    }
+                    IconButton(
+                        onClick = onToggleSelectAll,
+                        modifier = Modifier
+                            .semantics { contentDescription = toggleAllDescription }
+                            .testTag("selection_toggle_all_button")
+                    ) {
+                        SelectionToggleAllIcon(
+                            allSelected = allSelected,
+                            tint = barContentColor,
+                            checkCutoutColor = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    // Right button: Contiguous Range Select
+                    IconButton(
+                        onClick = onTriggerRangeSelect,
+                        modifier = Modifier
+                            .semantics { contentDescription = "Chọn theo đoạn" }
+                            .testTag("selection_range_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (state.isRangeSelectMode) {
+                                        barContentColor.copy(alpha = 0.24f)
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            RangeSelectIcon(tint = barContentColor)
+                        }
                     }
                 }
             }
@@ -1111,87 +1178,6 @@ private fun EsStyleTopWorkspaceHeader(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-                    }
-
-                    val showQuickViewButton = (activeTab.kind == TabKind.DIRECTORY ||
-                        activeTab.kind == TabKind.CATEGORY ||
-                        activeTab.kind == TabKind.RECYCLE_BIN) &&
-                        !activeTab.isShowingMediaGroupGrid
-
-                    if (showQuickViewButton) {
-                        val activeStyleIcon = when (state.preferences.viewPreset.style) {
-                            ViewStyle.GALLERY_GRID, ViewStyle.ICON_GRID -> Icons.Filled.GridView
-                            ViewStyle.WATERFALL -> Icons.Filled.Dashboard
-                            else -> Icons.AutoMirrored.Filled.ViewList
-                        }
-                        Box {
-                            IconButton(
-                                onClick = { showQuickViewMenu = true },
-                                modifier = Modifier.testTag("quick_view_mode_button")
-                            ) {
-                                Icon(
-                                    imageVector = activeStyleIcon,
-                                    contentDescription = "Chế độ xem",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showQuickViewMenu,
-                                onDismissRequest = { showQuickViewMenu = false },
-                                containerColor = MaterialTheme.colorScheme.surface
-                            ) {
-                                val quickModes = listOf(
-                                    Triple(ViewPreset.GALLERY_GRID, "Grid view (Lưới ảnh)", Icons.Filled.GridView),
-                                    Triple(ViewPreset.WATERFALL, "Waterfall (Thác nước)", Icons.Filled.Dashboard),
-                                    Triple(ViewPreset.MODERN_LIST, "List view (Danh sách)", Icons.AutoMirrored.Filled.ViewList)
-                                )
-                                quickModes.forEach { (preset, label, icon) ->
-                                    val isCurrent = state.preferences.viewPreset == preset
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = label,
-                                                color = if (isCurrent) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                tint = if (isCurrent) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        },
-                                        trailingIcon = if (isCurrent) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Check,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onClick = {
-                                            showQuickViewMenu = false
-                                            onSelectViewPreset(preset)
-                                        },
-                                        modifier = Modifier.testTag("quick_view_option_${preset.name.lowercase()}")
-                                    )
-                                }
-                            }
                         }
                     }
 
@@ -1796,8 +1782,97 @@ private fun NormalBottomBar(
 }
 
 @Composable
+private fun SelectionToggleAllIcon(
+    allSelected: Boolean,
+    tint: Color,
+    checkCutoutColor: Color
+) {
+    Canvas(modifier = Modifier.size(22.dp)) {
+        val strokePx = 2.dp.toPx()
+        val inset = strokePx / 2f
+        val rectSize = Size(size.width - strokePx, size.height - strokePx)
+        val corner = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+        if (allSelected) {
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(inset, inset),
+                size = rectSize,
+                cornerRadius = corner
+            )
+        } else {
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(inset, inset),
+                size = rectSize,
+                cornerRadius = corner,
+                style = Stroke(width = strokePx)
+            )
+        }
+        val checkPath = Path().apply {
+            moveTo(size.width * 0.27f, size.height * 0.52f)
+            lineTo(size.width * 0.44f, size.height * 0.69f)
+            lineTo(size.width * 0.74f, size.height * 0.34f)
+        }
+        drawPath(
+            path = checkPath,
+            color = if (allSelected) checkCutoutColor else tint,
+            style = Stroke(
+                width = 2.1.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+    }
+}
+
+@Composable
+private fun RangeSelectIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(22.dp)) {
+        val strokePx = 1.9.dp.toPx()
+        val inset = strokePx / 2f
+        val dash = 3.2.dp.toPx()
+        val gap = 2.6.dp.toPx()
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - strokePx, size.height - strokePx),
+            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+            style = Stroke(
+                width = strokePx,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, gap), 0f)
+            )
+        )
+        val cy = size.height * 0.5f
+        val leftX = size.width * 0.24f
+        val rightX = size.width * 0.76f
+        val head = size.width * 0.14f
+        val arrowPath = Path().apply {
+            moveTo(leftX, cy)
+            lineTo(rightX, cy)
+            moveTo(leftX + head, cy - head)
+            lineTo(leftX, cy)
+            lineTo(leftX + head, cy + head)
+            moveTo(rightX - head, cy - head)
+            lineTo(rightX, cy)
+            lineTo(rightX - head, cy + head)
+        }
+        drawPath(
+            path = arrowPath,
+            color = tint,
+            style = Stroke(
+                width = 1.9.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+    }
+}
+
+@Composable
 private fun SelectionBottomBar(
     selectedCount: Int,
+    selectedSingleFile: FileItem?,
+    allVisibleSelected: Boolean,
     showMoreMenu: Boolean,
     onToggleMoreMenu: (Boolean) -> Unit,
     onCopy: () -> Unit,
@@ -1805,9 +1880,10 @@ private fun SelectionBottomBar(
     onDelete: () -> Unit,
     onRename: () -> Unit,
     onBatchRename: () -> Unit,
+    onOpenExternal: (FileItem) -> Unit,
     onCompressZip: () -> Unit,
     onShare: () -> Unit,
-    onSelectAll: () -> Unit,
+    onToggleSelectAll: () -> Unit,
     onDetails: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
@@ -1870,7 +1946,9 @@ private fun SelectionBottomBar(
                 icon = Icons.Filled.MoreVert,
                 label = stringResource(R.string.action_more),
                 onClick = { onToggleMoreMenu(true) },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("selection_more_button")
             )
             DropdownMenu(
                 expanded = showMoreMenu,
@@ -1878,6 +1956,14 @@ private fun SelectionBottomBar(
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 if (hasSelection) {
+                    if (selectedSingleFile != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_open_external), color = MaterialTheme.colorScheme.onSurface) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                            onClick = { onToggleMoreMenu(false); onOpenExternal(selectedSingleFile) },
+                            modifier = Modifier.testTag("selection_open_external_menu")
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Nén thành .zip", color = MaterialTheme.colorScheme.onSurface) },
                         leadingIcon = { Icon(Icons.Filled.FolderZip, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
@@ -1901,8 +1987,13 @@ private fun SelectionBottomBar(
                     }
                 }
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_select_all), color = MaterialTheme.colorScheme.onSurface) },
-                    onClick = { onToggleMoreMenu(false); onSelectAll() }
+                    text = {
+                        Text(
+                            text = if (allVisibleSelected) "Bỏ chọn tất cả" else stringResource(R.string.action_select_all),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    onClick = { onToggleMoreMenu(false); onToggleSelectAll() }
                 )
             }
         }
