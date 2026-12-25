@@ -14,6 +14,7 @@ import com.example.model.CleanerGroup
 import com.example.model.CleanerItem
 import com.example.model.ClipboardOperation
 import com.example.model.ComprehensiveStorageAnalysis
+import com.example.model.DuplicateCluster
 import com.example.model.FileCategory
 import com.example.model.FileItem
 import com.example.model.QuickFilter
@@ -23,6 +24,7 @@ import com.example.model.StorageFolderStat
 import com.example.model.StorageSummary
 import com.example.model.ZipEntryNode
 import com.example.util.FileIntents
+import com.example.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -800,8 +802,8 @@ class FileRepository(private val context: Context) {
         private val APK_SQL_ARGS = arrayOf("%.apk", "%.aab")
 
         private val ARCHIVE_SQL_SELECTION =
-            "${MediaStore.MediaColumns.SIZE} > 0 AND ($DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
-        private val ARCHIVE_SQL_ARGS = arrayOf("%.zip", "%.rar", "%.7z", "%.tar")
+            "${MediaStore.MediaColumns.SIZE} > 0 AND ($DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
+        private val ARCHIVE_SQL_ARGS = arrayOf("%.zip", "%.rar", "%.7z", "%.tar", "%.jar", "%.gz")
 
         private val CODE_SQL_SELECTION =
             "${MediaStore.MediaColumns.SIZE} > 0 AND ($DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
@@ -1031,6 +1033,15 @@ class FileRepository(private val context: Context) {
         val sizeBuckets = mutableMapOf<Long, MutableList<File>>()
         val seenPaths = HashSet<String>()
         var scannedCount = 0
+        var lastProgressEmitMs = 0L
+
+        fun emitProgressIfDue() {
+            val now = System.currentTimeMillis()
+            if (now - lastProgressEmitMs >= 120L) {
+                lastProgressEmitMs = now
+                onProgress(scannedCount)
+            }
+        }
 
         // 1. Scan app internal/external cache + app Recycle Bin
         val cacheRoots = listOfNotNull(
@@ -1053,7 +1064,8 @@ class FileRepository(private val context: Context) {
                         parentPath = child.parent ?: cacheRoot.absolutePath,
                         sizeBytes = size,
                         isDirectory = child.isDirectory,
-                        category = CleanerCategory.APP_CACHE_AND_TRASH
+                        category = CleanerCategory.APP_CACHE_AND_TRASH,
+                        lastModified = child.lastModified()
                     )
                 )
                 scannedCount++
@@ -1096,7 +1108,8 @@ class FileRepository(private val context: Context) {
                                 parentPath = dir.parent ?: rootDirectory.absolutePath,
                                 sizeBytes = 0L,
                                 isDirectory = true,
-                                category = CleanerCategory.EMPTY_FOLDERS
+                                category = CleanerCategory.EMPTY_FOLDERS,
+                                lastModified = dir.lastModified()
                             )
                         )
                     }
@@ -1107,8 +1120,8 @@ class FileRepository(private val context: Context) {
                     currentCoroutineContext().ensureActive()
                     if (isRestrictedAndroidSubdir(child)) continue
                     scannedCount++
-                    if (scannedCount % 120 == 0) {
-                        onProgress(scannedCount)
+                    if (scannedCount % 64 == 0) {
+                        emitProgressIfDue()
                     }
 
                     if (child.isDirectory) {
@@ -1132,7 +1145,8 @@ class FileRepository(private val context: Context) {
                                         parentPath = child.parent ?: dir.absolutePath,
                                         sizeBytes = length,
                                         isDirectory = false,
-                                        category = CleanerCategory.TEMP_AND_LOGS
+                                        category = CleanerCategory.TEMP_AND_LOGS,
+                                        lastModified = child.lastModified()
                                     )
                                 )
                             }
@@ -1145,7 +1159,8 @@ class FileRepository(private val context: Context) {
                                         parentPath = child.parent ?: dir.absolutePath,
                                         sizeBytes = length,
                                         isDirectory = false,
-                                        category = CleanerCategory.REDUNDANT_APKS
+                                        category = CleanerCategory.REDUNDANT_APKS,
+                                        lastModified = child.lastModified()
                                     )
                                 )
                             }
@@ -1159,33 +1174,91 @@ class FileRepository(private val context: Context) {
             }
         }
 
-        // 3. Identify true content duplicates via SHA-256 (only for size collisions)
-        val duplicateItems = mutableListOf<CleanerItem>()
-        for ((_, candidates) in sizeBuckets) {
+        // 3. Identify true content duplicates via SHA-256 (only for size collisions) and group them cleanly
+        val duplicateClusters = mutableListOf<DuplicateCluster>()
+        val redundantDuplicateItems = mutableListOf<CleanerItem>()
+        for ((fileSize, candidates) in sizeBuckets) {
             if (candidates.size < 2) continue
             currentCoroutineContext().ensureActive()
             val byHash = mutableMapOf<String, MutableList<File>>()
             for (file in candidates) {
+                currentCoroutineContext().ensureActive()
                 val hash = computeQuickSha256(file) ?: continue
                 byHash.getOrPut(hash) { mutableListOf() }.add(file)
             }
-            for ((_, identicalFiles) in byHash) {
+            for ((fullHash, identicalFiles) in byHash) {
                 if (identicalFiles.size < 2) continue
-                // Keep the oldest copy safe; mark newer copies as redundant duplicates
-                val sorted = identicalFiles.sortedBy { it.lastModified() }
-                sorted.drop(1).forEach { dup ->
-                    duplicateItems.add(
-                        CleanerItem(
-                            path = dup.absolutePath,
-                            name = dup.name,
-                            parentPath = dup.parent ?: "",
-                            sizeBytes = dup.length(),
-                            isDirectory = false,
-                            category = CleanerCategory.DUPLICATE_FILES
-                        )
+                // Keep the oldest copy safe (tie-break by shorter path for determinism)
+                val sorted = identicalFiles.sortedWith(
+                    compareBy<File> { it.lastModified() }.thenBy { it.absolutePath.length }.thenBy { it.absolutePath }
+                )
+                val original = sorted.first()
+                val shortHash = fullHash.take(8).uppercase(Locale.ROOT)
+                val sizeLabel = Formatters.formatFileSize(fileSize)
+                val allSameName = sorted.all { it.name.equals(original.name, ignoreCase = true) }
+                val allSameFolder = sorted.all { it.parent == original.parent }
+                val clusterId = "dup_${fileSize}_$shortHash"
+
+                val reasonSummary = buildString {
+                    append("Trùng 100% nội dung (SHA-256: ")
+                    append(shortHash)
+                    append(") • Cùng kích thước ")
+                    append(sizeLabel)
+                    if (allSameName) {
+                        append(" • Cùng tên tệp")
+                    } else {
+                        append(" • Khác tên tệp")
+                    }
+                    if (allSameFolder) {
+                        append(" • Cùng thư mục")
+                    }
+                }
+
+                val clusterItems = sorted.mapIndexed { idx, file ->
+                    val isOrig = idx == 0
+                    val itemReason = if (isOrig) {
+                        "Bản gốc lâu đời nhất — được giữ lại an toàn (SHA-256: $shortHash)"
+                    } else if (file.name.equals(original.name, ignoreCase = true)) {
+                        "Cùng tên & trùng 100% nội dung SHA-256 ($shortHash) với \"${original.name}\""
+                    } else {
+                        "Khác tên nhưng trùng 100% nội dung SHA-256 ($shortHash) với \"${original.name}\""
+                    }
+                    CleanerItem(
+                        path = file.absolutePath,
+                        name = file.name,
+                        parentPath = file.parent ?: "",
+                        sizeBytes = fileSize,
+                        isDirectory = false,
+                        category = CleanerCategory.DUPLICATE_FILES,
+                        lastModified = file.lastModified(),
+                        duplicateGroupId = clusterId,
+                        isOriginalCopy = isOrig,
+                        duplicateReason = itemReason,
+                        duplicateSignature = shortHash
                     )
                 }
+
+                duplicateClusters.add(
+                    DuplicateCluster(
+                        id = clusterId,
+                        signatureShort = shortHash,
+                        fileSizeBytes = fileSize,
+                        reasonSummary = reasonSummary,
+                        originalFileName = original.name,
+                        originalFilePath = original.absolutePath,
+                        items = clusterItems
+                    )
+                )
             }
+        }
+
+        val sortedClusters = duplicateClusters.sortedWith(
+            compareByDescending<DuplicateCluster> { it.reclaimableBytes }
+                .thenByDescending { it.items.size }
+                .thenBy { it.originalFileName.lowercase(Locale.ROOT) }
+        )
+        sortedClusters.forEach { cluster ->
+            redundantDuplicateItems.addAll(cluster.redundantItems)
         }
 
         onProgress(scannedCount)
@@ -1209,7 +1282,8 @@ class FileRepository(private val context: Context) {
             ),
             CleanerGroup(
                 category = CleanerCategory.DUPLICATE_FILES,
-                items = duplicateItems.sortedByDescending { it.sizeBytes }
+                items = redundantDuplicateItems,
+                duplicateClusters = sortedClusters
             )
         ).filter { it.items.isNotEmpty() }
 
@@ -1242,14 +1316,22 @@ class FileRepository(private val context: Context) {
     private fun computeQuickSha256(file: File): String? {
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(16 * 1024)
+            val buffer = ByteArray(64 * 1024)
             file.inputStream().use { input ->
                 var read: Int
                 while (input.read(buffer).also { read = it } != -1) {
                     digest.update(buffer, 0, read)
                 }
             }
-            digest.digest().joinToString("") { "%02x".format(it) }
+            val bytes = digest.digest()
+            val hexChars = "0123456789abcdef"
+            val out = CharArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                out[i * 2] = hexChars[v ushr 4]
+                out[i * 2 + 1] = hexChars[v and 0x0F]
+            }
+            String(out)
         }.getOrNull()
     }
 

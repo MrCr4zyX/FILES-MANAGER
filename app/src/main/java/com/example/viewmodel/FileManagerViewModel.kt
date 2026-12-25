@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.FileRepository
 import com.example.data.PreferencesRepository
 import com.example.model.AnalyzeFilter
+import com.example.model.ArchiveSubFilter
 import com.example.model.CategoryCounts
 import com.example.model.CleanerCategory
 import com.example.model.CleanerItem
@@ -295,6 +296,13 @@ class FileManagerViewModel(
         _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
     }
 
+    fun selectArchiveSubFilter(tabId: String, subFilter: ArchiveSubFilter?) {
+        updateTab(tabId) { tab ->
+            tab.copy(selectedArchiveSubFilter = subFilter)
+        }
+        _uiState.update { it.copy(selectedPaths = emptySet(), isExplicitSelectionMode = false) }
+    }
+
     fun openRecycleBinTab() {
         val existingIndex = _uiState.value.tabs.indexOfFirst { it.kind == TabKind.RECYCLE_BIN }
         if (existingIndex >= 0) {
@@ -425,6 +433,26 @@ class FileManagerViewModel(
         }
     }
 
+    fun toggleDuplicateCluster(clusterId: String) {
+        _uiState.update { state ->
+            val cluster = state.cleanerState.groups
+                .firstOrNull { it.category == CleanerCategory.DUPLICATE_FILES }
+                ?.duplicateClusters
+                ?.firstOrNull { it.id == clusterId }
+                ?: return@update state
+            val redundantPaths = cluster.redundantItems.map { it.path }.toSet()
+            if (redundantPaths.isEmpty()) return@update state
+            val current = state.cleanerState.selectedPaths.toMutableSet()
+            val allSelected = redundantPaths.all { it in current }
+            if (allSelected) {
+                current.removeAll(redundantPaths)
+            } else {
+                current.addAll(redundantPaths)
+            }
+            state.copy(cleanerState = state.cleanerState.copy(selectedPaths = current))
+        }
+    }
+
     fun selectAllCleanerItems() {
         _uiState.update { state ->
             val allPaths = state.cleanerState.groups
@@ -457,7 +485,21 @@ class FileManagerViewModel(
                     _uiState.update { state ->
                         val remainingGroups = state.cleanerState.groups.mapNotNull { group ->
                             val remainingItems = group.items.filterNot { it.path in selected }
-                            if (remainingItems.isEmpty()) null else group.copy(items = remainingItems)
+                            if (remainingItems.isEmpty()) {
+                                null
+                            } else if (group.category == CleanerCategory.DUPLICATE_FILES) {
+                                val remainingClusters = group.duplicateClusters.mapNotNull { cluster ->
+                                    val updatedItems = cluster.items.filterNot { it.path in selected }
+                                    val hasRedundant = updatedItems.any { !it.isOriginalCopy }
+                                    if (hasRedundant) cluster.copy(items = updatedItems) else null
+                                }
+                                group.copy(
+                                    items = remainingItems,
+                                    duplicateClusters = remainingClusters
+                                )
+                            } else {
+                                group.copy(items = remainingItems)
+                            }
                         }
                         state.copy(
                             cleanerState = state.cleanerState.copy(
@@ -597,6 +639,10 @@ class FileManagerViewModel(
         }
         if (active.supportsDocumentSubFilters && active.selectedDocumentSubFilter != null) {
             selectDocumentSubFilter(active.id, null)
+            return true
+        }
+        if (active.supportsArchiveSubFilters && active.selectedArchiveSubFilter != null) {
+            selectArchiveSubFilter(active.id, null)
             return true
         }
         if (active.canNavigateUp) {

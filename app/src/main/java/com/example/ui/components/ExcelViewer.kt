@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
@@ -55,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +87,7 @@ fun BuiltInExcelViewer(
     var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
     var activeSheetIndex by remember(item.path) { mutableIntStateOf(0) }
     var selectedCell by remember(item.path) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var highlightCrosshair by remember { mutableStateOf(true) }
     var isSearchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var matchCursor by remember { mutableIntStateOf(0) }
@@ -201,6 +204,16 @@ fun BuiltInExcelViewer(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = { highlightCrosshair = !highlightCrosshair },
+                    modifier = Modifier.testTag("excel_crosshair_toggle")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.GridOn,
+                        contentDescription = if (highlightCrosshair) "Tắt làm sáng hàng & cột" else "Bật làm sáng hàng & cột",
+                        tint = if (highlightCrosshair) Color(0xFFFBC02D) else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(
@@ -354,10 +367,29 @@ fun BuiltInExcelViewer(
                     }
 
                     else -> {
+                        val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
                         val gridBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                         val headerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
                         val firstRowBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                         val zebraBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.03f)
+                        val pastelYellowBand = if (isDarkSurface) {
+                            Color(0xFFFFF59D).copy(alpha = 0.24f)
+                        } else {
+                            Color(0xFFFFF59D).copy(alpha = 0.72f)
+                        }
+                        val pastelYellowHeader = if (isDarkSurface) {
+                            Color(0xFFFFF176).copy(alpha = 0.34f)
+                        } else {
+                            Color(0xFFFFF176).copy(alpha = 0.88f)
+                        }
+                        val pastelYellowActiveCell = if (isDarkSurface) {
+                            Color(0xFFFFEE58).copy(alpha = 0.42f)
+                        } else {
+                            Color(0xFFFFEE58).copy(alpha = 0.92f)
+                        }
+                        val activeCellBorder = Color(0xFFFBC02D)
+                        val selectedRowIdx = selectedCell?.first
+                        val selectedColIdx = selectedCell?.second
                         val queryTrimmed = searchQuery.trim()
                         val rowNumColWidth = 48.dp
 
@@ -404,17 +436,25 @@ fun BuiltInExcelViewer(
                                         .horizontalScroll(horizontalScroll)
                                 ) {
                                     columnWidths.forEachIndexed { colIdx, colWidth ->
+                                        val isColHighlighted = highlightCrosshair && selectedColIdx == colIdx
                                         Box(
                                             modifier = Modifier
                                                 .width(colWidth)
                                                 .heightIn(min = 36.dp)
-                                                .border(0.5.dp, gridBorder),
+                                                .background(if (isColHighlighted) pastelYellowHeader else Color.Transparent)
+                                                .border(
+                                                    width = if (isColHighlighted) 1.dp else 0.5.dp,
+                                                    color = if (isColHighlighted) activeCellBorder else gridBorder
+                                                )
+                                                .clickable {
+                                                    selectedCell = (selectedRowIdx ?: 0) to colIdx
+                                                },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
                                                 text = DocumentParsers.columnIndexToName(colIdx),
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                color = if (isColHighlighted && !isDarkSurface) Color(0xFF1F2937) else MaterialTheme.colorScheme.onSurface
                                             )
                                         }
                                     }
@@ -427,7 +467,9 @@ fun BuiltInExcelViewer(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 itemsIndexed(activeSheet.rows) { rowIdx, row ->
+                                    val isRowHighlighted = highlightCrosshair && selectedRowIdx == rowIdx
                                     val rowBg = when {
+                                        isRowHighlighted -> pastelYellowBand
                                         rowIdx == 0 -> firstRowBg
                                         rowIdx % 2 == 1 -> zebraBg
                                         else -> Color.Transparent
@@ -442,14 +484,28 @@ fun BuiltInExcelViewer(
                                             modifier = Modifier
                                                 .width(rowNumColWidth)
                                                 .heightIn(min = 48.dp)
-                                                .background(headerBg.copy(alpha = 0.5f))
-                                                .border(0.5.dp, gridBorder),
+                                                .background(if (isRowHighlighted) pastelYellowHeader else headerBg.copy(alpha = 0.5f))
+                                                .border(
+                                                    width = if (isRowHighlighted) 1.dp else 0.5.dp,
+                                                    color = if (isRowHighlighted) activeCellBorder else gridBorder
+                                                )
+                                                .clickable {
+                                                    selectedCell = rowIdx to (selectedColIdx ?: 0)
+                                                },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
                                                 text = (rowIdx + 1).toString(),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = if (isRowHighlighted) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = if (isRowHighlighted && !isDarkSurface) {
+                                                    Color(0xFF1F2937)
+                                                } else if (isRowHighlighted) {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
                                             )
                                         }
 
@@ -464,18 +520,26 @@ fun BuiltInExcelViewer(
                                                 val colWidth: Dp = columnWidths.getOrElse(colIdx) { 110.dp }
                                                 val value = row.getOrNull(colIdx).orEmpty()
                                                 val isSelected = selectedCell == (rowIdx to colIdx)
+                                                val isColHighlighted = highlightCrosshair && selectedColIdx == colIdx
                                                 val isMatch = queryTrimmed.isNotEmpty() &&
                                                     value.contains(queryTrimmed, ignoreCase = true)
 
                                                 val cellBg = when {
-                                                    isMatch -> Color(0xFFF5B700).copy(alpha = 0.28f)
-                                                    isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                    isMatch -> Color(0xFFFFA726).copy(alpha = 0.36f)
+                                                    isSelected && highlightCrosshair -> pastelYellowActiveCell
+                                                    isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                    isColHighlighted && !isRowHighlighted -> pastelYellowBand
                                                     else -> Color.Transparent
                                                 }
-                                                val cellBorderColor = if (isSelected) {
-                                                    MaterialTheme.colorScheme.primary
+                                                val cellBorderColor = when {
+                                                    isSelected && highlightCrosshair -> activeCellBorder
+                                                    isSelected -> MaterialTheme.colorScheme.primary
+                                                    else -> gridBorder
+                                                }
+                                                val cellTextColor = if ((isSelected || isRowHighlighted || isColHighlighted) && !isDarkSurface) {
+                                                    Color(0xFF111827)
                                                 } else {
-                                                    gridBorder
+                                                    MaterialTheme.colorScheme.onSurface
                                                 }
 
                                                 Box(
@@ -483,7 +547,7 @@ fun BuiltInExcelViewer(
                                                         .width(colWidth)
                                                         .heightIn(min = 48.dp)
                                                         .background(cellBg)
-                                                        .border(if (isSelected) 1.5.dp else 0.5.dp, cellBorderColor)
+                                                        .border(if (isSelected) 2.dp else 0.5.dp, cellBorderColor)
                                                         .clickable { selectedCell = rowIdx to colIdx }
                                                         .padding(horizontal = 8.dp, vertical = 7.dp),
                                                     contentAlignment = Alignment.CenterStart
@@ -491,9 +555,9 @@ fun BuiltInExcelViewer(
                                                     Text(
                                                         text = value.ifEmpty { " " },
                                                         style = MaterialTheme.typography.bodySmall.copy(
-                                                            fontWeight = if (rowIdx == 0) FontWeight.SemiBold else FontWeight.Normal
+                                                            fontWeight = if (rowIdx == 0 || isSelected) FontWeight.SemiBold else FontWeight.Normal
                                                         ),
-                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        color = cellTextColor,
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis
                                                     )

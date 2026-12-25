@@ -242,11 +242,24 @@ private object ApkIconCache {
             }
         }
 
-        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(targetPx) ?: targetPx
-        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(targetPx) ?: targetPx
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val iw = drawable.intrinsicWidth
+        val ih = drawable.intrinsicHeight
+        val isAdaptive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            drawable is android.graphics.drawable.AdaptiveIconDrawable
+
+        val (drawW, drawH) = when {
+            isAdaptive || iw <= 0 || ih <= 0 -> targetPx to targetPx
+            else -> {
+                val scale = minOf(targetPx.toFloat() / iw.toFloat(), targetPx.toFloat() / ih.toFloat(), 1f)
+                ((iw * scale).toInt().coerceAtLeast(1)) to ((ih * scale).toInt().coerceAtLeast(1))
+            }
+        }
+
+        val bitmap = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        val left = (targetPx - drawW) / 2
+        val top = (targetPx - drawH) / 2
+        drawable.setBounds(left, top, left + drawW, top + drawH)
         drawable.draw(canvas)
         return bitmap
     }
@@ -552,7 +565,7 @@ fun FileGridTileByPreset(
                 when {
                     item.isImagePreviewable -> {
                         AsyncImage(
-                            model = File(item.path),
+                            model = rememberThumbnailRequest(item.path, item.lastModified, 200),
                             contentDescription = item.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -623,7 +636,7 @@ fun FolderOrFileIcon(
     ) {
         if (item.isImagePreviewable) {
             AsyncImage(
-                model = File(item.path),
+                model = rememberThumbnailRequest(item.path, item.lastModified, 160),
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

@@ -37,6 +37,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -46,15 +49,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
@@ -115,9 +121,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -133,6 +142,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.model.ArchiveSubFilter
 import com.example.model.ClipboardOperation
 import com.example.model.ClipboardState
 import com.example.model.DocumentSubFilter
@@ -145,6 +155,7 @@ import com.example.model.ViewPreset
 import com.example.model.ViewStyle
 import com.example.model.WorkspaceTab
 import com.example.ui.components.AppearanceSettingsDialog
+import com.example.ui.components.ArchiveFilterBar
 import com.example.ui.components.BatchRenameDialog
 import com.example.ui.components.CleanerScreen
 import com.example.ui.components.CreateFolderDialog
@@ -155,8 +166,11 @@ import com.example.ui.components.DocumentFilterHeader
 import com.example.ui.components.EmptyDirectoryState
 import com.example.ui.components.FileActionsBottomSheet
 import com.example.ui.components.FileDetailsDialog
+import com.example.ui.components.FileGalleryGridTile
 import com.example.ui.components.FileGridTileByPreset
+import com.example.ui.components.FileModernListRow
 import com.example.ui.components.FileRowByPreset
+import com.example.ui.components.FileWaterfallCard
 import com.example.ui.components.InAppMediaViewerDialog
 import com.example.ui.components.MediaActiveGroupHeader
 import com.example.ui.components.MediaFolderChipBar
@@ -268,6 +282,7 @@ fun FileManagerApp(
         activeTab.isSearchActive ||
         (activeTab.supportsFolderGrouping && activeTab.selectedFolderGroupPath != null) ||
         (activeTab.supportsDocumentSubFilters && activeTab.selectedDocumentSubFilter != null) ||
+        (activeTab.supportsArchiveSubFilters && activeTab.selectedArchiveSubFilter != null) ||
         activeTab.canNavigateUp ||
         activeTab.isClosable
 
@@ -364,7 +379,8 @@ fun FileManagerApp(
                         onCloseSearch = { viewModel.closeSearchInActiveTab() },
                         onSearchQueryChange = { viewModel.onSearchQueryChanged(it) },
                         onClearSelection = { viewModel.clearSelection() },
-                        onSelectAll = { viewModel.selectAllVisible() }
+                        onSelectAll = { viewModel.selectAllVisible() },
+                        onSelectViewPreset = { viewModel.setViewPreset(it) }
                     )
                 },
                 bottomBar = {
@@ -475,6 +491,7 @@ fun FileManagerApp(
 
                     HorizontalPager(
                         state = pagerState,
+                        key = { page -> state.tabs.getOrNull(page)?.id ?: page },
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("tabs_horizontal_pager")
@@ -508,6 +525,7 @@ fun FileManagerApp(
                                     cleanerState = state.cleanerState,
                                     onRescan = { viewModel.scanJunkFiles() },
                                     onToggleGroup = { viewModel.toggleCleanerGroup(it) },
+                                    onToggleDuplicateCluster = { viewModel.toggleDuplicateCluster(it) },
                                     onToggleItem = { viewModel.toggleCleanerItem(it) },
                                     onSelectAll = { viewModel.selectAllCleanerItems() },
                                     onClearSelection = { viewModel.clearCleanerSelection() },
@@ -590,6 +608,9 @@ fun FileManagerApp(
                                         },
                                         onSelectDocumentSubFilter = { docFilter ->
                                             viewModel.selectDocumentSubFilter(tab.id, docFilter)
+                                        },
+                                        onSelectArchiveSubFilter = { archiveFilter ->
+                                            viewModel.selectArchiveSubFilter(tab.id, archiveFilter)
                                         },
                                         onOpenSourceFolder = { path, label ->
                                             viewModel.openStorageInNewTab(path = path, label = label)
@@ -777,6 +798,7 @@ private fun AtmosphericBackdrop(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .then(if (blurDp > 0.5f) Modifier.blur(blurDp.dp) else Modifier)
             )
             val scrimColor = if (isDark) {
@@ -811,37 +833,50 @@ private fun AtmosphericBackdrop(
         }
     }
 
-    Canvas(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (blurDp > 0.5f) Modifier.blur((blurDp * 0.4f).dp) else Modifier)
-    ) {
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFF0A0F1A),
-                    Color(0xFF10192A),
-                    Color(0xFF0B0E15)
+            .drawWithCache {
+                val bgBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF0A0F1A),
+                        Color(0xFF10192A),
+                        Color(0xFF0B0E15)
+                    )
                 )
-            )
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0x2229B6F6), Color.Transparent),
-                center = Offset(size.width * 0.72f, size.height * 0.24f),
-                radius = size.maxDimension * 0.55f
-            )
-        )
-        if (enableStars) {
-            stars.forEach { (xf, yf, radius) ->
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.22f),
-                    radius = radius,
-                    center = Offset(size.width * xf, size.height * yf)
+                val glowCenter = Offset(size.width * 0.72f, size.height * 0.24f)
+                val glowRadius = size.maxDimension * 0.55f
+                val glowBrush = Brush.radialGradient(
+                    colors = listOf(Color(0x2229B6F6), Color.Transparent),
+                    center = glowCenter,
+                    radius = glowRadius
                 )
+                val softStarFactor = (blurDp / 24f).coerceIn(0f, 1f)
+                val starHaloScale = 1.6f + softStarFactor * 1.4f
+                val starCoreAlpha = 0.24f - softStarFactor * 0.06f
+                onDrawBehind {
+                    drawRect(brush = bgBrush)
+                    drawCircle(brush = glowBrush, center = glowCenter, radius = glowRadius)
+                    if (enableStars) {
+                        stars.forEach { (xf, yf, radius) ->
+                            val center = Offset(size.width * xf, size.height * yf)
+                            if (softStarFactor > 0.05f) {
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.07f),
+                                    radius = radius * starHaloScale,
+                                    center = center
+                                )
+                            }
+                            drawCircle(
+                                color = Color.White.copy(alpha = starCoreAlpha),
+                                radius = radius,
+                                center = center
+                            )
+                        }
+                    }
+                }
             }
-        }
-    }
+    )
 }
 
 @Composable
@@ -855,9 +890,11 @@ private fun EsStyleTopWorkspaceHeader(
     onCloseSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onClearSelection: () -> Unit,
-    onSelectAll: () -> Unit
+    onSelectAll: () -> Unit,
+    onSelectViewPreset: (ViewPreset) -> Unit
 ) {
     val activeTab = state.activeTab
+    var showQuickViewMenu by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1071,6 +1108,87 @@ private fun EsStyleTopWorkspaceHeader(
                         }
                     }
 
+                    val showQuickViewButton = (activeTab.kind == TabKind.DIRECTORY ||
+                        activeTab.kind == TabKind.CATEGORY ||
+                        activeTab.kind == TabKind.RECYCLE_BIN) &&
+                        !activeTab.isShowingMediaGroupGrid
+
+                    if (showQuickViewButton) {
+                        val activeStyleIcon = when (state.preferences.viewPreset.style) {
+                            ViewStyle.GALLERY_GRID, ViewStyle.ICON_GRID -> Icons.Filled.GridView
+                            ViewStyle.WATERFALL -> Icons.Filled.Dashboard
+                            else -> Icons.AutoMirrored.Filled.ViewList
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showQuickViewMenu = true },
+                                modifier = Modifier.testTag("quick_view_mode_button")
+                            ) {
+                                Icon(
+                                    imageVector = activeStyleIcon,
+                                    contentDescription = "Chế độ xem",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showQuickViewMenu,
+                                onDismissRequest = { showQuickViewMenu = false },
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
+                                val quickModes = listOf(
+                                    Triple(ViewPreset.GALLERY_GRID, "Grid view (Lưới ảnh)", Icons.Filled.GridView),
+                                    Triple(ViewPreset.WATERFALL, "Waterfall (Thác nước)", Icons.Filled.Dashboard),
+                                    Triple(ViewPreset.MODERN_LIST, "List view (Danh sách)", Icons.AutoMirrored.Filled.ViewList)
+                                )
+                                quickModes.forEach { (preset, label, icon) ->
+                                    val isCurrent = state.preferences.viewPreset == preset
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = label,
+                                                color = if (isCurrent) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                tint = if (isCurrent) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        },
+                                        trailingIcon = if (isCurrent) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            showQuickViewMenu = false
+                                            onSelectViewPreset(preset)
+                                        },
+                                        modifier = Modifier.testTag("quick_view_option_${preset.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (activeTab.isClosable) {
                         IconButton(
                             onClick = onCloseCurrentTab,
@@ -1114,6 +1232,7 @@ private fun tabSmallIcon(tab: WorkspaceTab): ImageVector = when (tab.kind) {
         QuickFilter.VIDEOS -> Icons.Filled.Movie
         QuickFilter.DOCUMENTS -> Icons.Filled.Description
         QuickFilter.APPS -> Icons.Filled.Android
+        QuickFilter.ARCHIVES -> Icons.Filled.FolderZip
         else -> Icons.Filled.Folder
     }
 }
@@ -1134,6 +1253,7 @@ private fun TabFileBrowserContent(
     onCreateFolderClick: () -> Unit,
     onSelectFolderGroup: (String?) -> Unit,
     onSelectDocumentSubFilter: (DocumentSubFilter?) -> Unit,
+    onSelectArchiveSubFilter: (ArchiveSubFilter?) -> Unit,
     onOpenSourceFolder: (folderPath: String, label: String) -> Unit
 ) {
     val folderGroups = remember(
@@ -1157,7 +1277,9 @@ private fun TabFileBrowserContent(
         tab.selectedFolderGroupPath,
         tab.supportsFolderGrouping,
         tab.selectedDocumentSubFilter,
-        tab.supportsDocumentSubFilters
+        tab.supportsDocumentSubFilters,
+        tab.selectedArchiveSubFilter,
+        tab.supportsArchiveSubFilters
     ) {
         tab.displayedItems
     }
@@ -1216,6 +1338,16 @@ private fun TabFileBrowserContent(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         }
 
+        if (tab.supportsArchiveSubFilters && !tab.isSearchActive) {
+            ArchiveFilterBar(
+                totalCount = tab.items.size,
+                filteredCount = visibleItems.size,
+                selectedSubFilter = tab.selectedArchiveSubFilter,
+                onSelectSubFilter = onSelectArchiveSubFilter
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        }
+
         when {
             tab.errorMessage != null -> {
                 EmptyDirectoryState(
@@ -1260,30 +1392,117 @@ private fun TabFileBrowserContent(
 
             !tab.isLoading && visibleItems.isEmpty() -> {
                 val activeDocFilter = tab.selectedDocumentSubFilter
+                val activeArchiveFilter = tab.selectedArchiveSubFilter
                 EmptyDirectoryState(
                     title = when {
                         tab.isSearchActive -> "Không tìm thấy kết quả"
                         activeDocFilter != null -> "Chưa có tệp ${activeDocFilter.badgeLabel}"
+                        activeArchiveFilter != null -> "Chưa có tệp ${activeArchiveFilter.label}"
                         else -> "Nhóm đang trống"
                     },
                     subtitle = when {
                         tab.isSearchActive -> "Thử từ khóa khác hoặc bật hiển thị tệp ẩn."
                         activeDocFilter != null -> "Chọn loại tài liệu khác ở các thẻ phía trên hoặc bấm Tất cả."
+                        activeArchiveFilter != null -> "Chọn định dạng nén khác hoặc bấm All để xem toàn bộ tệp nén."
                         else -> "Không còn tệp nào trong thư mục này."
                     },
                     actionLabel = when {
                         activeDocFilter != null -> "Xem tất cả tài liệu"
+                        activeArchiveFilter != null -> "Xem tất cả tệp nén"
                         tab.supportsFolderGrouping && activeGroupPath != null -> "Quay lại nhóm"
                         else -> null
                     },
                     onActionClick = {
-                        if (activeDocFilter != null) {
-                            onSelectDocumentSubFilter(null)
-                        } else {
-                            onSelectFolderGroup(null)
+                        when {
+                            activeDocFilter != null -> onSelectDocumentSubFilter(null)
+                            activeArchiveFilter != null -> onSelectArchiveSubFilter(null)
+                            else -> onSelectFolderGroup(null)
                         }
                     }
                 )
+            }
+
+            viewPreset.style == ViewStyle.GALLERY_GRID -> {
+                val columns = if (isWideScreen) 6 else 4
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("gallery_grid_view"),
+                    contentPadding = PaddingValues(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(
+                        items = visibleItems,
+                        key = { it.path },
+                        contentType = { if (it.isDirectory) "dir" else it.category.name }
+                    ) { item ->
+                        FileGalleryGridTile(
+                            item = item,
+                            isSelected = selectedPaths.contains(item.path),
+                            isSelectionMode = isSelectionMode,
+                            isFavorite = favoritePaths.contains(item.path),
+                            folderTint = folderTint,
+                            onClick = { onItemClick(item) },
+                            onLongClick = { onItemLongClick(item) }
+                        )
+                    }
+                }
+            }
+
+            viewPreset.style == ViewStyle.WATERFALL -> {
+                val columns = if (isWideScreen) 3 else 2
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(columns),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("waterfall_view"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalItemSpacing = 8.dp
+                ) {
+                    staggeredItems(
+                        items = visibleItems,
+                        key = { it.path },
+                        contentType = { if (it.isDirectory) "dir" else it.category.name }
+                    ) { item ->
+                        FileWaterfallCard(
+                            item = item,
+                            isSelected = selectedPaths.contains(item.path),
+                            isSelectionMode = isSelectionMode,
+                            isFavorite = favoritePaths.contains(item.path),
+                            folderTint = folderTint,
+                            onClick = { onItemClick(item) },
+                            onLongClick = { onItemLongClick(item) }
+                        )
+                    }
+                }
+            }
+
+            viewPreset.style == ViewStyle.MODERN_LIST -> {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("modern_list_view"),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    items(
+                        items = visibleItems,
+                        key = { it.path },
+                        contentType = { if (it.isDirectory) "dir" else it.category.name }
+                    ) { item ->
+                        FileModernListRow(
+                            item = item,
+                            isSelected = selectedPaths.contains(item.path),
+                            isSelectionMode = isSelectionMode,
+                            isFavorite = favoritePaths.contains(item.path),
+                            folderTint = folderTint,
+                            onClick = { onItemClick(item) },
+                            onLongClick = { onItemLongClick(item) }
+                        )
+                    }
+                }
             }
 
             viewPreset.style == ViewStyle.ICON_GRID -> {
@@ -1300,7 +1519,11 @@ private fun TabFileBrowserContent(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(visibleItems, key = { it.path }) { item ->
+                    items(
+                        items = visibleItems,
+                        key = { it.path },
+                        contentType = { if (it.isDirectory) "dir" else it.category.name }
+                    ) { item ->
                         FileGridTileByPreset(
                             item = item,
                             preset = viewPreset,
@@ -1321,7 +1544,11 @@ private fun TabFileBrowserContent(
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    items(visibleItems, key = { it.path }) { item ->
+                    items(
+                        items = visibleItems,
+                        key = { it.path },
+                        contentType = { if (it.isDirectory) "dir" else it.category.name }
+                    ) { item ->
                         FileRowByPreset(
                             item = item,
                             preset = viewPreset,
@@ -1793,6 +2020,7 @@ private fun AppNavigationDrawerContent(
                 QuickFilter.AUDIO to Icons.Filled.MusicNote,
                 QuickFilter.VIDEOS to Icons.Filled.Movie,
                 QuickFilter.DOCUMENTS to Icons.Filled.Description,
+                QuickFilter.ARCHIVES to Icons.Filled.FolderZip,
                 QuickFilter.APPS to Icons.Filled.Android
             ).forEach { (filter, icon) ->
                 NavigationDrawerItem(

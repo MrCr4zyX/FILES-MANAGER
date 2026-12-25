@@ -3,8 +3,15 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.FileRepository
+import com.example.model.ArchiveSubFilter
+import com.example.model.CleanerCategory
 import com.example.model.FileCategory
 import com.example.model.FileItem
+import com.example.model.QuickFilter
+import com.example.model.TabKind
+import com.example.model.ViewPreset
+import com.example.model.ViewStyle
+import com.example.model.WorkspaceTab
 import com.example.util.BatchRenameConfig
 import com.example.util.BatchRenameEngine
 import com.example.util.BatchRenameMode
@@ -372,5 +379,104 @@ class ProFilesStabilityTest {
         assertEquals(1, book.chapters.size)
         assertEquals("Chương Mở Đầu", book.chapters[0].title)
         assertTrue(book.chapters[0].paragraphs.any { it.contains("đoạn văn thử nghiệm") })
+    }
+
+    @Test
+    fun `archive sub-filter and jar detection filter workspace items accurately`() {
+        assertEquals(FileCategory.ARCHIVE, FileCategory.fromFile(false, "jar", null))
+        assertEquals(FileCategory.ARCHIVE, FileCategory.fromFile(false, "zip", null))
+        assertEquals(FileCategory.ARCHIVE, FileCategory.fromFile(false, "rar", null))
+        assertEquals(FileCategory.ARCHIVE, FileCategory.fromFile(false, "7z", null))
+
+        val dir = tempFolder.newFolder("archives_tab")
+        val zipItem = dummyItem(File(dir, "docs.zip").apply { writeText("z") })
+        val rarItem = dummyItem(File(dir, "pack.rar").apply { writeText("r") })
+        val sevenZItem = dummyItem(File(dir, "data.7z").apply { writeText("7") })
+        val jarItem = dummyItem(File(dir, "plugin.jar").apply { writeText("j") })
+
+        val baseTab = WorkspaceTab(
+            id = "cat_archives",
+            kind = TabKind.CATEGORY,
+            title = "Tệp nén",
+            quickFilter = QuickFilter.ARCHIVES,
+            items = listOf(zipItem, rarItem, sevenZItem, jarItem)
+        )
+
+        assertTrue(baseTab.supportsArchiveSubFilters)
+        assertEquals(4, baseTab.displayedItems.size)
+        assertEquals(listOf(zipItem), baseTab.copy(selectedArchiveSubFilter = ArchiveSubFilter.ZIP).displayedItems)
+        assertEquals(listOf(rarItem), baseTab.copy(selectedArchiveSubFilter = ArchiveSubFilter.RAR).displayedItems)
+        assertEquals(listOf(sevenZItem), baseTab.copy(selectedArchiveSubFilter = ArchiveSubFilter.SEVEN_Z).displayedItems)
+        assertEquals(listOf(jarItem), baseTab.copy(selectedArchiveSubFilter = ArchiveSubFilter.JAR).displayedItems)
+    }
+
+    @Test
+    fun `new gallery waterfall and modern list presets map to expected styles`() {
+        assertEquals(ViewStyle.GALLERY_GRID, ViewPreset.GALLERY_GRID.style)
+        assertEquals(ViewStyle.WATERFALL, ViewPreset.WATERFALL.style)
+        assertEquals(ViewStyle.MODERN_LIST, ViewPreset.MODERN_LIST.style)
+    }
+
+    @Test
+    fun `scanJunkFiles groups duplicates protects oldest original and annotates reasons`() = runTest {
+        val repo = newFileRepository()
+        val root = tempFolder.newFolder("cleaner_dup_test")
+        val dirA = File(root, "dirA").apply { mkdirs() }
+        val dirB = File(root, "dirB").apply { mkdirs() }
+
+        // Larger cluster: same filename in two folders (8192 bytes)
+        val payloadLarge = ByteArray(8192) { (it % 251).toByte() }
+        val largeOrig = File(dirA, "video_clip.bin").apply {
+            writeBytes(payloadLarge)
+            setLastModified(1_700_000_000_000L)
+        }
+        val largeCopy = File(dirB, "video_clip.bin").apply {
+            writeBytes(payloadLarge)
+            setLastModified(1_700_100_000_000L)
+        }
+
+        // Smaller cluster: different filenames in same folder (5120 bytes)
+        val payloadSmall = ByteArray(5120) { ((it * 7) % 241).toByte() }
+        val smallOrig = File(dirA, "report_v1.dat").apply {
+            writeBytes(payloadSmall)
+            setLastModified(1_700_000_000_000L)
+        }
+        val smallCopy = File(dirA, "report_copy.dat").apply {
+            writeBytes(payloadSmall)
+            setLastModified(1_700_200_000_000L)
+        }
+
+        // Unique file should not appear in duplicates
+        File(dirA, "unique.dat").apply {
+            writeBytes(ByteArray(5120) { 0x5A })
+        }
+
+        val result = repo.scanJunkFiles(root)
+        val dupGroup = result.groups.first { it.category == CleanerCategory.DUPLICATE_FILES }
+        assertEquals(2, dupGroup.duplicateClusters.size)
+
+        // Largest reclaimable cluster comes first
+        val firstCluster = dupGroup.duplicateClusters[0]
+        assertEquals(largeOrig.absolutePath, firstCluster.originalFilePath)
+        assertEquals(8192L, firstCluster.reclaimableBytes)
+        assertTrue(firstCluster.reasonSummary.contains("SHA-256"))
+        assertTrue(firstCluster.reasonSummary.contains("Cùng tên tệp"))
+        assertEquals(1, firstCluster.items.count { it.isOriginalCopy })
+        assertTrue(firstCluster.redundantItems.single().duplicateReason!!.contains("Cùng tên"))
+
+        // Second cluster has different filenames in same folder
+        val secondCluster = dupGroup.duplicateClusters[1]
+        assertEquals(smallOrig.absolutePath, secondCluster.originalFilePath)
+        assertEquals(5120L, secondCluster.reclaimableBytes)
+        assertTrue(secondCluster.reasonSummary.contains("SHA-256"))
+        assertTrue(secondCluster.reasonSummary.contains("Khác tên tệp"))
+        assertTrue(secondCluster.reasonSummary.contains("Cùng thư mục"))
+        assertTrue(secondCluster.redundantItems.single().duplicateReason!!.contains("Khác tên"))
+
+        // Originals must never appear in deletable group.items
+        val deletablePaths = dupGroup.items.map { it.path }.toSet()
+        assertEquals(setOf(largeCopy.absolutePath, smallCopy.absolutePath), deletablePaths)
+        assertFalse(deletablePaths.contains(largeOrig.absolutePath))
+        assertFalse(deletablePaths.contains(smallOrig.absolutePath))
     }
 }

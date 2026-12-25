@@ -10,25 +10,34 @@ import kotlin.math.pow
 
 object Formatters {
     private val sizeUnits = arrayOf("B", "KB", "MB", "GB", "TB")
-    private val sizeFormat = DecimalFormat("#,##0.#")
+    private val sizeFormat = object : ThreadLocal<DecimalFormat>() {
+        override fun initialValue(): DecimalFormat = DecimalFormat("#,##0.#")
+    }
+    private val dateTimeFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd/MM/yyyy • HH:mm", Locale.getDefault())
+    }
+    private val shortDateFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd/MM/yy", Locale.getDefault())
+    }
 
     fun formatFileSize(bytes: Long): String {
         if (bytes <= 0L) return "0 B"
         val digitGroups = (log10(bytes.toDouble()) / log10(1024.0)).toInt()
             .coerceIn(0, sizeUnits.lastIndex)
         val value = bytes / 1024.0.pow(digitGroups.toDouble())
-        return "${sizeFormat.format(value)} ${sizeUnits[digitGroups]}"
+        val formatter = sizeFormat.get() ?: DecimalFormat("#,##0.#")
+        return "${formatter.format(value)} ${sizeUnits[digitGroups]}"
     }
 
     fun formatDateTime(timestampMillis: Long): String {
         if (timestampMillis <= 0L) return "--"
-        val formatter = SimpleDateFormat("dd/MM/yyyy • HH:mm", Locale.getDefault())
+        val formatter = dateTimeFormat.get() ?: SimpleDateFormat("dd/MM/yyyy • HH:mm", Locale.getDefault())
         return formatter.format(Date(timestampMillis))
     }
 
     fun formatShortDate(timestampMillis: Long): String {
         if (timestampMillis <= 0L) return "--"
-        val formatter = SimpleDateFormat("dd/MM/yy", Locale.getDefault())
+        val formatter = shortDateFormat.get() ?: SimpleDateFormat("dd/MM/yy", Locale.getDefault())
         return formatter.format(Date(timestampMillis))
     }
 

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
@@ -149,6 +150,7 @@ fun ViewAndSortDialog(
                 )
 
                 val presetRows = listOf(
+                    listOf(ViewPreset.GALLERY_GRID, ViewPreset.WATERFALL, ViewPreset.MODERN_LIST),
                     listOf(ViewPreset.ICON_LARGE, ViewPreset.ICON_MEDIUM, ViewPreset.ICON_SMALL),
                     listOf(ViewPreset.LIST_LARGE, ViewPreset.LIST_MEDIUM, ViewPreset.LIST_SMALL),
                     listOf(ViewPreset.DETAIL_LARGE, ViewPreset.DETAIL_MEDIUM, ViewPreset.DETAIL_SMALL)
@@ -321,6 +323,9 @@ fun ViewAndSortDialog(
 }
 
 private fun presetIcon(preset: ViewPreset): ImageVector = when (preset) {
+    ViewPreset.GALLERY_GRID -> Icons.Filled.GridView
+    ViewPreset.WATERFALL -> Icons.Filled.Dashboard
+    ViewPreset.MODERN_LIST -> Icons.AutoMirrored.Filled.ViewList
     ViewPreset.ICON_LARGE -> Icons.Filled.CheckBoxOutlineBlank
     ViewPreset.ICON_MEDIUM -> Icons.Filled.GridView
     ViewPreset.ICON_SMALL -> Icons.Filled.ViewComfy

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.ArchiveSubFilter
 import com.example.model.DocumentSubFilter
 import com.example.model.FileItem
 import java.util.Locale
@@ -306,5 +307,84 @@ private fun MiniPieBadge(
             sweepAngle = sweep,
             useCenter = true
         )
+    }
+}
+
+/**
+ * Sample 5: Bộ lọc nhanh đơn giản cho mục Archives (All | ZIP | RAR | 7Z | JAR) với gạch chân nổi bật.
+ */
+@Composable
+fun ArchiveFilterBar(
+    totalCount: Int,
+    filteredCount: Int,
+    selectedSubFilter: ArchiveSubFilter?,
+    onSelectSubFilter: (ArchiveSubFilter?) -> Unit
+) {
+    val tabs: List<Pair<String, ArchiveSubFilter?>> = remember {
+        listOf("All" to null) + ArchiveSubFilter.entries.map { it.label to it }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+            .testTag("archive_filter_bar")
+    ) {
+        Text(
+            text = if (selectedSubFilter == null) {
+                "$totalCount mục tất cả"
+            } else {
+                "$filteredCount / $totalCount mục • ${selectedSubFilter.label}"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEach { (label, filter) ->
+                val isSelected = selectedSubFilter == filter
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                        .clickable { onSelectSubFilter(filter) }
+                        .padding(top = 10.dp, bottom = 0.dp)
+                        .testTag("archive_filter_tab_${label.lowercase(Locale.ROOT)}"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                        },
+                        maxLines = 1
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(34.dp)
+                            .height(2.5.dp)
+                            .background(
+                                color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                shape = RoundedCornerShape(999.dp)
+                            )
+                    )
+                }
+            }
+        }
     }
 }

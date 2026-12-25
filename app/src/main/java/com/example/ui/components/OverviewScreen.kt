@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -251,6 +253,14 @@ fun OverviewScreen(
                                 label = "Hình",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 onClick = { onOpenCategoryTab(QuickFilter.IMAGES) }
+                            )
+                        )
+                        add(
+                            ToolActionItem(
+                                icon = Icons.Filled.FolderZip,
+                                label = "Archives",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                onClick = { onOpenCategoryTab(QuickFilter.ARCHIVES) }
                             )
                         )
                         favorites.forEach { fav ->
@@ -583,7 +593,14 @@ private fun ToolGrid(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            modifier = Modifier
+                                .weight(1f)
+                                .basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 1200,
+                                    repeatDelayMillis = 1800,
+                                    velocity = 28.dp
+                                )
                         )
                     }
                 }

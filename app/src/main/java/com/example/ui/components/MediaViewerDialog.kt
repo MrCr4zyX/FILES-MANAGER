@@ -1320,6 +1320,31 @@ private fun BuiltInAudioPlayer(
     var isSeeking by remember(item.path) { mutableStateOf(false) }
     var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
 
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    val maxVolume = remember(audioManager) {
+        audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+    }
+    var volumeFraction by remember {
+        val current = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxVolume / 2)
+        mutableFloatStateOf((current.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f))
+    }
+    var lastNonZeroVolume by remember {
+        mutableFloatStateOf(if (volumeFraction > 0.01f) volumeFraction else 0.5f)
+    }
+    var showVolumePanel by remember { mutableStateOf(false) }
+
+    fun applyStreamVolume(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        volumeFraction = clamped
+        if (clamped > 0.01f) lastNonZeroVolume = clamped
+        val targetIndex = (clamped * maxVolume).toInt().coerceIn(0, maxVolume)
+        runCatching {
+            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetIndex, 0)
+        }
+    }
+
     LaunchedEffect(item.path) {
         val loaded = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
@@ -1604,14 +1629,88 @@ private fun BuiltInAudioPlayer(
                         modifier = Modifier.size(32.dp)
                     )
                 }
+                val speakerIcon = when {
+                    volumeFraction <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
+                    volumeFraction < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+                    else -> Icons.AutoMirrored.Filled.VolumeUp
+                }
                 IconButton(
                     onClick = {
-                        val target = (positionMs + 10_000).coerceAtMost(durationMs)
-                        runCatching { mediaPlayer?.seekTo(target) }
-                        positionMs = target
-                    }
+                        if (!showVolumePanel) {
+                            val current = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            if (current != null) {
+                                volumeFraction = (current.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                            }
+                        }
+                        showVolumePanel = !showVolumePanel
+                    },
+                    modifier = Modifier.testTag("audio_volume_button")
                 ) {
-                    Icon(Icons.Filled.Forward10, contentDescription = "Tua tới 10 giây", tint = Color.White.copy(alpha = 0.85f))
+                    Icon(
+                        imageVector = speakerIcon,
+                        contentDescription = "Chỉnh âm lượng",
+                        tint = if (showVolumePanel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.88f)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = showVolumePanel) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White.copy(alpha = 0.10f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 14.dp)
+                        .testTag("audio_volume_panel")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (volumeFraction <= 0.01f) {
+                                    applyStreamVolume(lastNonZeroVolume.coerceAtLeast(0.35f))
+                                } else {
+                                    applyStreamVolume(0f)
+                                }
+                            },
+                            modifier = Modifier.testTag("audio_mute_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    volumeFraction <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
+                                    volumeFraction < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+                                    else -> Icons.AutoMirrored.Filled.VolumeUp
+                                },
+                                contentDescription = if (volumeFraction <= 0.01f) "Bật âm thanh" else "Tắt âm thanh",
+                                tint = Color.White
+                            )
+                        }
+                        Slider(
+                            value = volumeFraction,
+                            onValueChange = { applyStreamVolume(it) },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("audio_volume_slider")
+                        )
+                        Text(
+                            text = "${(volumeFraction * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.width(42.dp),
+                            textAlign = TextAlign.End
+                        )
+                    }
                 }
             }
 

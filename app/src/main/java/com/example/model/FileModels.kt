@@ -28,7 +28,7 @@ enum class FileCategory {
             "epub", "odt", "ods", "odp", "mobi", "azw", "azw3", "fb2", "djvu"
         )
         private val archiveExtensions = setOf(
-            "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso"
+            "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "jar"
         )
         private val codeExtensions = setOf(
             "kt", "java", "xml", "json", "yaml", "yml", "html", "css", "js", "ts",
@@ -158,6 +158,9 @@ enum class ViewPreset(
     val style: ViewStyle,
     val density: ViewDensity
 ) {
+    GALLERY_GRID("Lưới ảnh", ViewStyle.GALLERY_GRID, ViewDensity.MEDIUM),
+    WATERFALL("Thác nước", ViewStyle.WATERFALL, ViewDensity.MEDIUM),
+    MODERN_LIST("Danh sách", ViewStyle.MODERN_LIST, ViewDensity.MEDIUM),
     ICON_LARGE("Biểu tượng lớn", ViewStyle.ICON_GRID, ViewDensity.LARGE),
     ICON_MEDIUM("Biểu tượng trung bình", ViewStyle.ICON_GRID, ViewDensity.MEDIUM),
     ICON_SMALL("Biểu tượng nhỏ", ViewStyle.ICON_GRID, ViewDensity.SMALL),
@@ -170,6 +173,9 @@ enum class ViewPreset(
 }
 
 enum class ViewStyle {
+    GALLERY_GRID,
+    WATERFALL,
+    MODERN_LIST,
     ICON_GRID,
     COMPACT_LIST,
     DETAIL_LIST
@@ -267,12 +273,33 @@ data class CleanerItem(
     val parentPath: String,
     val sizeBytes: Long,
     val isDirectory: Boolean,
-    val category: CleanerCategory
+    val category: CleanerCategory,
+    val lastModified: Long = 0L,
+    val duplicateGroupId: String? = null,
+    val isOriginalCopy: Boolean = false,
+    val duplicateReason: String? = null,
+    val duplicateSignature: String? = null
 )
+
+data class DuplicateCluster(
+    val id: String,
+    val signatureShort: String,
+    val fileSizeBytes: Long,
+    val reasonSummary: String,
+    val originalFileName: String,
+    val originalFilePath: String,
+    val items: List<CleanerItem>
+) {
+    val redundantItems: List<CleanerItem>
+        get() = items.filterNot { it.isOriginalCopy }
+    val reclaimableBytes: Long
+        get() = redundantItems.sumOf { it.sizeBytes }
+}
 
 data class CleanerGroup(
     val category: CleanerCategory,
-    val items: List<CleanerItem>
+    val items: List<CleanerItem>,
+    val duplicateClusters: List<DuplicateCluster> = emptyList()
 ) {
     val totalBytes: Long get() = items.sumOf { it.sizeBytes }
 }
@@ -309,6 +336,16 @@ enum class DocumentSubFilter(
     PDF("PDF", "PDF", 0xFFEF5350, setOf("pdf")),
     TXT("TXT", "Văn bản", 0xFFF5B700, setOf("txt", "md", "log", "xml", "json", "ini", "conf")),
     EBOOK("EBOOK", "Sách", 0xFF6366F1, setOf("epub", "mobi", "azw", "azw3", "fb2", "djvu"))
+}
+
+enum class ArchiveSubFilter(
+    val label: String,
+    val extensions: Set<String>
+) {
+    ZIP("ZIP", setOf("zip")),
+    RAR("RAR", setOf("rar")),
+    SEVEN_Z("7Z", setOf("7z")),
+    JAR("JAR", setOf("jar"))
 }
 
 enum class AnalyzeFilter(val labelVi: String) {
@@ -372,6 +409,7 @@ data class WorkspaceTab(
     val quickFilter: QuickFilter? = null,
     val selectedFolderGroupPath: String? = null,
     val selectedDocumentSubFilter: DocumentSubFilter? = null,
+    val selectedArchiveSubFilter: ArchiveSubFilter? = null,
     val items: List<FileItem> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
@@ -384,6 +422,8 @@ data class WorkspaceTab(
             (quickFilter == QuickFilter.IMAGES || quickFilter == QuickFilter.VIDEOS)
     val supportsDocumentSubFilters: Boolean
         get() = kind == TabKind.CATEGORY && quickFilter == QuickFilter.DOCUMENTS
+    val supportsArchiveSubFilters: Boolean
+        get() = kind == TabKind.CATEGORY && quickFilter == QuickFilter.ARCHIVES
     val isShowingMediaGroupGrid: Boolean
         get() = supportsFolderGrouping && !isSearchActive && selectedFolderGroupPath == null
     val displayedItems: List<FileItem>
@@ -402,6 +442,14 @@ data class WorkspaceTab(
                     items
                 } else {
                     items.filter { it.extension.lowercase(Locale.ROOT) in docFilter.extensions }
+                }
+            }
+            supportsArchiveSubFilters -> {
+                val archiveFilter = selectedArchiveSubFilter
+                if (archiveFilter == null) {
+                    items
+                } else {
+                    items.filter { it.extension.lowercase(Locale.ROOT) in archiveFilter.extensions }
                 }
             }
             else -> items
