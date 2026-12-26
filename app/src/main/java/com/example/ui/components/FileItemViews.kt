@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CameraAlt
@@ -42,7 +43,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -332,7 +332,7 @@ fun categoryIcon(category: FileCategory): ImageVector = when (category) {
     FileCategory.ARCHIVE -> Icons.Filled.FolderZip
     FileCategory.CODE -> Icons.Filled.Code
     FileCategory.APK -> Icons.Filled.Android
-    FileCategory.OTHER -> Icons.Filled.InsertDriveFile
+    FileCategory.OTHER -> Icons.AutoMirrored.Filled.InsertDriveFile
 }
 
 fun categoryColor(

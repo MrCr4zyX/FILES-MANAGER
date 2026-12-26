@@ -49,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
@@ -74,7 +75,6 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
@@ -425,14 +425,9 @@ fun FileManagerApp(
                                 } else {
                                     null
                                 }
-                                val allVisibleSelected = SelectionRangeUtils.isAllVisibleSelected(
-                                    visiblePaths = activeTab.displayedItems.map { it.path },
-                                    currentSelected = state.selectedPaths
-                                )
                                 SelectionBottomBar(
                                     selectedCount = state.selectedPaths.size,
                                     selectedSingleFile = singleSelectedFile,
-                                    allVisibleSelected = allVisibleSelected,
                                     showMoreMenu = showMoreMenu,
                                     onToggleMoreMenu = { showMoreMenu = it },
                                     onCopy = {
@@ -464,6 +459,7 @@ fun FileManagerApp(
                                     },
                                     onShare = { viewModel.shareItems(state.selectedPaths) },
                                     onToggleSelectAll = { viewModel.toggleSelectAllVisible() },
+                                    onClearSelection = { viewModel.clearSelection() },
                                     onDetails = {
                                         if (state.selectedPaths.size == 1) {
                                             val path = state.selectedPaths.first()
@@ -1674,7 +1670,7 @@ private fun NormalBottomBar(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_new_text_file), color = MaterialTheme.colorScheme.onSurface) },
-                    leadingIcon = { Icon(Icons.Filled.NoteAdd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                     onClick = { onToggleCreateMenu(false); onNewTextFile() },
                     modifier = Modifier.testTag("fab_new_file_item")
                 )
@@ -1872,7 +1868,6 @@ private fun RangeSelectIcon(tint: Color) {
 private fun SelectionBottomBar(
     selectedCount: Int,
     selectedSingleFile: FileItem?,
-    allVisibleSelected: Boolean,
     showMoreMenu: Boolean,
     onToggleMoreMenu: (Boolean) -> Unit,
     onCopy: () -> Unit,
@@ -1884,6 +1879,7 @@ private fun SelectionBottomBar(
     onCompressZip: () -> Unit,
     onShare: () -> Unit,
     onToggleSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
     onDetails: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
@@ -1986,15 +1982,29 @@ private fun SelectionBottomBar(
                         )
                     }
                 }
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = if (allVisibleSelected) "Bỏ chọn tất cả" else stringResource(R.string.action_select_all),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    },
-                    onClick = { onToggleMoreMenu(false); onToggleSelectAll() }
-                )
+                if (hasSelection) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.action_clear_selection),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        onClick = { onToggleMoreMenu(false); onClearSelection() },
+                        modifier = Modifier.testTag("selection_clear_menu")
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.action_select_all),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        onClick = { onToggleMoreMenu(false); onToggleSelectAll() },
+                        modifier = Modifier.testTag("selection_select_all_menu")
+                    )
+                }
             }
         }
     }

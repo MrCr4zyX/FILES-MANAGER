@@ -127,7 +127,7 @@ fun VaultLockGateOverlay(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(showBiometric) {
-        if (showBiometric && activity != null) {
+        if (showBiometric) {
             launchBiometricAuth(
                 activity = activity,
                 onSuccess = onUnlockSuccess,
@@ -240,7 +240,7 @@ fun VaultLockGateOverlay(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (showBiometric && activity != null) {
+                    if (showBiometric) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),

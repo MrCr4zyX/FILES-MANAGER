@@ -46,7 +46,6 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SortByAlpha
@@ -542,7 +541,7 @@ fun FileActionsBottomSheet(
 
             if (item.isDirectory) {
                 SheetActionRow(
-                    icon = Icons.Filled.OpenInNew,
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
                     label = stringResource(R.string.action_open_new_tab),
                     onClick = { onDismiss(); onOpenInNewTab() }
                 )

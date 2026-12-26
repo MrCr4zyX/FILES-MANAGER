@@ -91,6 +91,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -737,7 +738,7 @@ private fun BuiltInVideoPlayer(
 
         // Left-edge swipe: brightness; Right-edge swipe: volume; Double-tap: seek ±10s or play/pause; Tap: toggle controls
         var pendingSingleTapJob by remember(item.path) { mutableStateOf<Job?>(null) }
-        var lastTapTimeMs by remember(item.path) { mutableStateOf(0L) }
+        var lastTapTimeMs by remember(item.path) { mutableLongStateOf(0L) }
         var lastTapPos by remember(item.path) { mutableStateOf(Offset.Zero) }
 
         Box(

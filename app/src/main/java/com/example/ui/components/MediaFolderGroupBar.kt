@@ -486,11 +486,11 @@ fun MediaActiveGroupHeader(
     onOpenSourceFolder: (folderPath: String, label: String) -> Unit
 ) {
     val isAll = selectedFolderPath == WorkspaceTab.ALL_MEDIA_GROUP_KEY || activeGroup == null
-    val title = if (isAll) "Tất cả ($totalCount)" else "${activeGroup?.displayName} (${activeGroup?.itemCount ?: 0})"
+    val title = if (isAll) "Tất cả ($totalCount)" else "${activeGroup.displayName} (${activeGroup.itemCount})"
     val subtitle = if (isAll) {
         "Tất cả thư mục"
     } else {
-        formatRelativeFolderPath(activeGroup?.folderPath.orEmpty(), rootPath)
+        formatRelativeFolderPath(activeGroup.folderPath, rootPath)
     }
 
     Surface(
@@ -532,7 +532,7 @@ fun MediaActiveGroupHeader(
                 )
             }
 
-            if (!isAll && activeGroup != null) {
+            if (!isAll) {
                 Spacer(modifier = Modifier.width(6.dp))
                 Surface(
                     shape = RoundedCornerShape(999.dp),
