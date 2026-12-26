@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -16,10 +17,15 @@ import com.example.model.SortOption
 import com.example.model.ThemeMode
 import com.example.model.UserPreferences
 import com.example.model.ViewPreset
+import com.example.audio.SavedAudioPlaylist
+import com.example.util.WallpaperImageOptimizer
+import com.example.util.WallpaperSaveResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 private val Context.userPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -42,6 +48,8 @@ class PreferencesRepository(private val context: Context) {
         val RECENT_MEDIA_FOLDERS = stringPreferencesKey("recent_media_folders")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
+        val SAVED_AUDIO_PLAYLISTS = stringPreferencesKey("saved_audio_playlists_json")
+        val VIDEO_POSITIONS = stringPreferencesKey("video_resume_positions_json")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userPreferencesDataStore.data.map { prefs ->
@@ -107,22 +115,91 @@ class PreferencesRepository(private val context: Context) {
         context.userPreferencesDataStore.edit { it[Keys.FOLDER_COLOR] = preset.name }
     }
 
-    suspend fun saveCustomWallpaper(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+    fun getEditableWallpaperFile(currentWallpaperPath: String?): File? {
+        val sourceFile = File(File(context.filesDir, "wallpapers"), WALLPAPER_SOURCE_FILE)
+        if (sourceFile.exists() && sourceFile.length() > 0L) return sourceFile
+        return currentWallpaperPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+    }
+
+    suspend fun saveOptimizedWallpaper(
+        sourceBitmap: Bitmap,
+        frameAspect: Float,
+        zoom: Float,
+        panXFraction: Float,
+        panYFraction: Float,
+        persistAsSource: Boolean
+    ): Result<WallpaperSaveResult> = withContext(Dispatchers.IO) {
         runCatching {
             val wallpaperDir = File(context.filesDir, "wallpapers").apply { mkdirs() }
-            // Delete previous wallpaper files so cache stays clean and Coil always loads the new file
-            wallpaperDir.listFiles()?.forEach { it.delete() }
-            val outFile = File(wallpaperDir, "bg_${System.currentTimeMillis()}.jpg")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                outFile.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            } ?: throw IllegalStateException("Không thể đọc hình ảnh đã chọn.")
-
-            context.userPreferencesDataStore.edit {
-                it[Keys.CUSTOM_WALLPAPER_PATH] = outFile.absolutePath
+            val sourceCopy = File(wallpaperDir, WALLPAPER_SOURCE_FILE)
+            if (persistAsSource || !sourceCopy.exists()) {
+                WallpaperImageOptimizer.writeJpeg(
+                    bitmap = sourceBitmap,
+                    destFile = sourceCopy,
+                    quality = 88
+                )
             }
-            outFile.absolutePath
+
+            // Delete old cropped bg_*.jpg outputs while keeping wallpaper_source.jpg intact
+            wallpaperDir.listFiles()?.forEach { file ->
+                if (file.name.startsWith("bg_") && file.name.endsWith(".jpg")) {
+                    file.delete()
+                }
+            }
+
+            val cropped = WallpaperImageOptimizer.cropAndOptimizeBitmap(
+                source = sourceBitmap,
+                frameAspect = frameAspect,
+                zoom = zoom,
+                panXFraction = panXFraction,
+                panYFraction = panYFraction,
+                maxWidth = WallpaperImageOptimizer.DEFAULT_MAX_WIDTH,
+                maxHeight = WallpaperImageOptimizer.DEFAULT_MAX_HEIGHT
+            )
+            val outFile = File(wallpaperDir, "bg_${System.currentTimeMillis()}.jpg")
+            try {
+                WallpaperImageOptimizer.writeJpeg(
+                    bitmap = cropped,
+                    destFile = outFile,
+                    quality = WallpaperImageOptimizer.DEFAULT_JPEG_QUALITY
+                )
+                context.userPreferencesDataStore.edit {
+                    it[Keys.CUSTOM_WALLPAPER_PATH] = outFile.absolutePath
+                }
+                WallpaperSaveResult(
+                    savedPath = outFile.absolutePath,
+                    width = cropped.width,
+                    height = cropped.height,
+                    fileSizeBytes = outFile.length()
+                )
+            } finally {
+                if (cropped !== sourceBitmap && !cropped.isRecycled) {
+                    cropped.recycle()
+                }
+            }
+        }
+    }
+
+    suspend fun saveCustomWallpaper(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val source = WallpaperImageOptimizer.decodeSourceBitmap(
+                context = context,
+                uri = uri,
+                maxDim = WallpaperImageOptimizer.SOURCE_MAX_DIMENSION
+            ) ?: throw IllegalStateException("Không thể đọc hình ảnh đã chọn.")
+            try {
+                val res = saveOptimizedWallpaper(
+                    sourceBitmap = source,
+                    frameAspect = 9f / 19.5f,
+                    zoom = 1f,
+                    panXFraction = 0f,
+                    panYFraction = 0f,
+                    persistAsSource = true
+                ).getOrThrow()
+                res.savedPath
+            } finally {
+                if (!source.isRecycled) source.recycle()
+            }
         }
     }
 
@@ -132,6 +209,10 @@ class PreferencesRepository(private val context: Context) {
         context.userPreferencesDataStore.edit {
             it.remove(Keys.CUSTOM_WALLPAPER_PATH)
         }
+    }
+
+    companion object {
+        private const val WALLPAPER_SOURCE_FILE = "wallpaper_source.jpg"
     }
 
     suspend fun toggleFavorite(path: String): Boolean {
@@ -197,5 +278,127 @@ class PreferencesRepository(private val context: Context) {
         context.userPreferencesDataStore.edit { prefs ->
             prefs[Keys.VAULT_BIOMETRIC_ENABLED] = enabled
         }
+    }
+
+    val savedPlaylistsFlow: Flow<List<SavedAudioPlaylist>> = context.userPreferencesDataStore.data.map { prefs ->
+        decodePlaylists(prefs[Keys.SAVED_AUDIO_PLAYLISTS])
+    }
+
+    suspend fun saveAudioPlaylist(playlist: SavedAudioPlaylist) {
+        context.userPreferencesDataStore.edit { prefs ->
+            val current = decodePlaylists(prefs[Keys.SAVED_AUDIO_PLAYLISTS]).toMutableList()
+            val idx = current.indexOfFirst { it.id == playlist.id }
+            if (idx >= 0) {
+                current[idx] = playlist
+            } else {
+                current.add(playlist)
+            }
+            prefs[Keys.SAVED_AUDIO_PLAYLISTS] = encodePlaylists(current)
+        }
+    }
+
+    suspend fun deleteAudioPlaylist(playlistId: String) {
+        context.userPreferencesDataStore.edit { prefs ->
+            val updated = decodePlaylists(prefs[Keys.SAVED_AUDIO_PLAYLISTS]).filterNot { it.id == playlistId }
+            prefs[Keys.SAVED_AUDIO_PLAYLISTS] = encodePlaylists(updated)
+        }
+    }
+
+    suspend fun addTracksToAudioPlaylist(playlistId: String, trackPaths: List<String>) {
+        if (trackPaths.isEmpty()) return
+        context.userPreferencesDataStore.edit { prefs ->
+            val current = decodePlaylists(prefs[Keys.SAVED_AUDIO_PLAYLISTS]).toMutableList()
+            val idx = current.indexOfFirst { it.id == playlistId }
+            if (idx >= 0) {
+                val existing = current[idx]
+                val merged = (existing.trackPaths + trackPaths).distinct()
+                current[idx] = existing.copy(trackPaths = merged)
+                prefs[Keys.SAVED_AUDIO_PLAYLISTS] = encodePlaylists(current)
+            }
+        }
+    }
+
+    suspend fun removeTrackFromAudioPlaylist(playlistId: String, trackPath: String) {
+        context.userPreferencesDataStore.edit { prefs ->
+            val current = decodePlaylists(prefs[Keys.SAVED_AUDIO_PLAYLISTS]).toMutableList()
+            val idx = current.indexOfFirst { it.id == playlistId }
+            if (idx >= 0) {
+                val existing = current[idx]
+                current[idx] = existing.copy(trackPaths = existing.trackPaths.filterNot { it == trackPath })
+                prefs[Keys.SAVED_AUDIO_PLAYLISTS] = encodePlaylists(current)
+            }
+        }
+    }
+
+    private fun decodePlaylists(rawJson: String?): List<SavedAudioPlaylist> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val name = obj.optString("name").takeIf { it.isNotBlank() } ?: continue
+                    val pathsArr = obj.optJSONArray("paths") ?: JSONArray()
+                    val paths = buildList {
+                        for (j in 0 until pathsArr.length()) {
+                            pathsArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
+                        }
+                    }
+                    add(SavedAudioPlaylist(id = id, name = name, trackPaths = paths))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodePlaylists(playlists: List<SavedAudioPlaylist>): String {
+        val arr = JSONArray()
+        playlists.forEach { playlist ->
+            val pathsArr = JSONArray()
+            playlist.trackPaths.forEach { pathsArr.put(it) }
+            val obj = JSONObject()
+                .put("id", playlist.id)
+                .put("name", playlist.name)
+                .put("paths", pathsArr)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    val videoPositionsFlow: Flow<Map<String, Int>> = context.userPreferencesDataStore.data.map { prefs ->
+        decodeVideoPositions(prefs[Keys.VIDEO_POSITIONS])
+    }
+
+    suspend fun saveVideoPosition(path: String, positionMs: Int) {
+        if (path.isBlank()) return
+        context.userPreferencesDataStore.edit { prefs ->
+            val current = LinkedHashMap(decodeVideoPositions(prefs[Keys.VIDEO_POSITIONS]))
+            current.remove(path)
+            if (positionMs >= 3000) {
+                current[path] = positionMs
+            }
+            while (current.size > 100) {
+                val oldestKey = current.keys.firstOrNull() ?: break
+                current.remove(oldestKey)
+            }
+            val obj = JSONObject()
+            current.forEach { (k, v) -> obj.put(k, v) }
+            prefs[Keys.VIDEO_POSITIONS] = obj.toString()
+        }
+    }
+
+    private fun decodeVideoPositions(rawJson: String?): Map<String, Int> {
+        if (rawJson.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(rawJson)
+            val result = LinkedHashMap<String, Int>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optInt(key, 0)
+                if (value >= 3000) result[key] = value
+            }
+            result
+        }.getOrDefault(emptyMap())
     }
 }

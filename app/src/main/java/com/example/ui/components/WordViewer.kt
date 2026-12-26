@@ -485,7 +485,11 @@ private fun buildStyledWordParagraph(
         val end = length
         val resolvedColor = span.colorRgb?.let { rgb ->
             val raw = Color(rgb)
-            if (isDarkSurface && raw.luminance() < 0.22f) defaultColor else raw
+            when {
+                isDarkSurface && raw.luminance() < 0.22f -> defaultColor
+                !isDarkSurface && raw.luminance() > 0.78f -> defaultColor
+                else -> raw
+            }
         } ?: defaultColor
 
         val decorations = mutableListOf<TextDecoration>()

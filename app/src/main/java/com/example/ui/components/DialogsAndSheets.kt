@@ -37,10 +37,12 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
@@ -61,6 +63,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -79,6 +82,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +106,13 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.FileItem
+import com.example.util.ImageExifInfo
+import com.example.util.ImageExifUtils
+import com.example.util.MultiFileStats
+import com.example.util.MultiFileStatsUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.example.model.FolderColorPreset
 import com.example.model.SortDirection
 import com.example.model.SortOption
@@ -112,7 +123,6 @@ import com.example.model.ViewPreset
 import com.example.model.WorkspaceTab
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.util.Formatters
-import java.io.File
 
 /**
  * Hộp thoại "Xem" & "Sắp xếp" giống Hình 3 trong yêu cầu.
@@ -648,6 +658,7 @@ fun AppearanceSettingsDialog(
     onShowHiddenChange: (Boolean) -> Unit,
     onAtmosphericBgChange: (Boolean) -> Unit,
     onPickWallpaper: () -> Unit,
+    onEditWallpaper: () -> Unit,
     onClearWallpaper: () -> Unit,
     onBlurChange: (Float) -> Unit,
     onFolderColorChange: (FolderColorPreset) -> Unit
@@ -807,15 +818,12 @@ fun AppearanceSettingsDialog(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = onPickWallpaper,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .height(48.dp)
                                     .testTag("pick_wallpaper_button")
                             ) {
@@ -828,20 +836,41 @@ fun AppearanceSettingsDialog(
                                 Text("Chọn ảnh nền", maxLines = 1)
                             }
                             if (hasCustomWallpaper) {
-                                OutlinedButton(
-                                    onClick = onClearWallpaper,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("clear_wallpaper_button")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteOutline,
-                                        contentDescription = "Xóa ảnh nền",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Xóa")
+                                    OutlinedButton(
+                                        onClick = onEditWallpaper,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("edit_wallpaper_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Crop,
+                                            contentDescription = "Sửa góc hình nền",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Sửa góc ảnh", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onClearWallpaper,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("clear_wallpaper_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DeleteOutline,
+                                            contentDescription = "Xóa ảnh nền",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Xóa")
+                                    }
                                 }
                             }
                         }
@@ -1234,6 +1263,16 @@ fun FileDetailsDialog(
     item: FileItem,
     onDismiss: () -> Unit
 ) {
+    var exifInfo by remember(item.path) { mutableStateOf<ImageExifInfo?>(null) }
+
+    LaunchedEffect(item.path, item.isImagePreviewable) {
+        if (item.isImagePreviewable) {
+            exifInfo = withContext(Dispatchers.IO) {
+                ImageExifUtils.readExifInfo(File(item.path))
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -1251,6 +1290,15 @@ fun FileDetailsDialog(
                     "Kích thước",
                     if (item.isDirectory) "${item.childCount} mục con" else Formatters.formatFileSize(item.sizeBytes)
                 )
+                exifInfo?.let { info ->
+                    info.resolutionLabel?.let { DetailRow("Độ phân giải", it) }
+                    val cameraSpecs = listOfNotNull(info.aperture, info.exposureTime, info.iso)
+                    if (cameraSpecs.isNotEmpty()) {
+                        DetailRow("Thông số chụp", cameraSpecs.joinToString(" • "))
+                    }
+                    info.cameraModel?.let { DetailRow("Thiết bị", it) }
+                    info.dateTaken?.let { DetailRow("Ngày chụp (EXIF)", it) }
+                }
                 DetailRow("Sửa đổi lần cuối", Formatters.formatDateTime(item.lastModified))
                 DetailRow("Quyền", "${item.permissionsLabel} (${if (item.canWrite) "Đọc & Ghi" else "Chỉ đọc"})")
                 DetailRow("Đường dẫn", item.path, monospace = true)
@@ -1284,6 +1332,165 @@ private fun DetailRow(
                 MaterialTheme.typography.bodyMedium
             },
             color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+fun MultiFilePropertiesDialog(
+    items: List<FileItem>,
+    onAnalyzeFolder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var stats by remember(items) { mutableStateOf<MultiFileStats?>(null) }
+
+    LaunchedEffect(items) {
+        stats = withContext(Dispatchers.IO) {
+            MultiFileStatsUtils.computeStats(items.map { it.path })
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("multi_properties_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Thuộc tính",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FileCopy,
+                        contentDescription = "Nhiều tập tin",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(46.dp)
+                    )
+                    Text(
+                        text = "Nhiều tập tin",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(modifier = Modifier.height(16.dp))
+
+                val currentStats = stats
+                if (currentStats == null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 18.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Đang tính toán...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MultiPropRow("Đường dẫn:", "N/A")
+                        MultiPropRow("Chứa:", "${currentStats.fileCount} Tập tin, ${currentStats.folderCount} Thư mục")
+                        MultiPropRow(
+                            "Kích thước:",
+                            "${MultiFileStatsUtils.formatSizeVi(currentStats.totalSizeBytes)} (${MultiFileStatsUtils.formatExactBytes(currentStats.totalSizeBytes)})"
+                        )
+                        MultiPropRow(
+                            "Đã dùng:",
+                            "${MultiFileStatsUtils.formatSizeVi(currentStats.allocatedBytes)} (${MultiFileStatsUtils.formatExactBytes(currentStats.allocatedBytes)})"
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onAnalyzeFolder()
+                    },
+                    modifier = Modifier.testTag("multi_properties_analyze_button")
+                ) {
+                    Text(
+                        text = "Phân tích thư mục",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("multi_properties_cancel_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MultiPropRow(
+    label: String,
+    value: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(96.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
         )
     }
 }

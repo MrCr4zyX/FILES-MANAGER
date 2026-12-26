@@ -1,0 +1,1123 @@
+package com.example.ui.components
+
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.util.Rational
+import android.view.WindowManager
+import android.widget.VideoView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.BrightnessLow
+import androidx.compose.material.icons.filled.BrightnessMedium
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SubtitlesOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.R
+import com.example.model.FileItem
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.util.Formatters
+import com.example.util.SubtitleCue
+import com.example.util.SubtitleParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+private enum class VideoAspectMode(val label: String) {
+    FIT("Fit"),
+    FILL("Fill"),
+    RATIO_16_9("16:9");
+
+    fun next(): VideoAspectMode = when (this) {
+        FIT -> FILL
+        FILL -> RATIO_16_9
+        RATIO_16_9 -> FIT
+    }
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
+@Composable
+fun BuiltInVideoPlayerScreen(
+    item: FileItem,
+    playlist: List<FileItem>,
+    savedPositionMs: Int,
+    onSavePosition: (path: String, positionMs: Int) -> Unit,
+    onPlayAsBackgroundAudio: (item: FileItem, positionMs: Int) -> Unit,
+    onDismiss: () -> Unit,
+    onSelectItem: (FileItem) -> Unit,
+    onOpenExternal: () -> Unit,
+    onShare: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findHostActivity() }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isInPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        activity?.isInPictureInPictureMode == true
+    } else false
+    val gestureScope = rememberCoroutineScope()
+
+    val toggleOrientation: () -> Unit = {
+        activity?.requestedOrientation = if (isLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    val currentIndex = remember(item.path, playlist) {
+        playlist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+    }
+
+    val speedOptions = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var videoNaturalWidth by remember(item.path) { mutableIntStateOf(16) }
+    var videoNaturalHeight by remember(item.path) { mutableIntStateOf(9) }
+    var aspectMode by remember { mutableStateOf(VideoAspectMode.FIT) }
+    var isPlaying by remember(item.path) { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
+    var isLocked by remember { mutableStateOf(false) }
+    var showUnlockPill by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var durationMs by remember(item.path) { mutableIntStateOf(0) }
+    var positionMs by remember(item.path) { mutableIntStateOf(0) }
+    var isSeeking by remember(item.path) { mutableStateOf(false) }
+    var playbackError by remember(item.path) { mutableStateOf<String?>(null) }
+    var showControls by remember { mutableStateOf(true) }
+    var appliedResume by remember(item.path) { mutableStateOf(false) }
+
+    // Subtitle state (auto-loads .srt/.ass/.ssa matching video filename)
+    var subtitleFileName by remember(item.path) { mutableStateOf<String?>(null) }
+    var subtitleCues by remember(item.path) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var subtitlesEnabled by remember(item.path) { mutableStateOf(true) }
+
+    LaunchedEffect(item.path) {
+        val loaded = withContext(Dispatchers.IO) {
+            SubtitleParser.loadMatchingSubtitle(File(item.path))
+        }
+        subtitleFileName = loaded?.first
+        subtitleCues = loaded?.second.orEmpty()
+    }
+
+    val activeSubtitleText = remember(subtitleCues, positionMs, subtitlesEnabled) {
+        if (!subtitlesEnabled || subtitleCues.isEmpty()) null
+        else SubtitleParser.findActiveCue(subtitleCues, positionMs)?.text
+    }
+
+    val latestIsMuted by rememberUpdatedState(isMuted)
+    val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    val latestCurrentIndex by rememberUpdatedState(currentIndex)
+    val latestPlaylist by rememberUpdatedState(playlist)
+    val latestOnSelectItem by rememberUpdatedState(onSelectItem)
+    val latestSavedPos by rememberUpdatedState(savedPositionMs)
+    val latestOnSavePosition by rememberUpdatedState(onSavePosition)
+    val latestPositionMs by rememberUpdatedState(positionMs)
+    val latestDurationMs by rememberUpdatedState(durationMs)
+
+    // Save resume position on exit/switch
+    DisposableEffect(item.path) {
+        onDispose {
+            val pos = latestPositionMs
+            val dur = latestDurationMs
+            if (dur > 6000 && pos in 3000 until (dur - 3000)) {
+                latestOnSavePosition(item.path, pos)
+            } else if (dur > 0 && pos >= dur - 3000) {
+                latestOnSavePosition(item.path, 0)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.window?.let { win ->
+                val lp = win.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                win.attributes = lp
+            }
+        }
+    }
+
+    // Periodically persist resume position while playing
+    LaunchedEffect(item.path, isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        while (true) {
+            delay(5000L)
+            val pos = latestPositionMs
+            val dur = latestDurationMs
+            if (dur > 6000 && pos in 3000 until (dur - 3000)) {
+                latestOnSavePosition(item.path, pos)
+            }
+        }
+    }
+
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    val maxVolume = remember(audioManager) {
+        audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+    }
+    var volumeFraction by remember {
+        val current = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxVolume / 2)
+        mutableFloatStateOf((current.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f))
+    }
+    var isAdjustingVolume by remember { mutableStateOf(false) }
+    var showVolumeHud by remember { mutableStateOf(false) }
+    var volumeHudPulse by remember { mutableIntStateOf(0) }
+
+    var brightnessFraction by remember {
+        val current = activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f } ?: 0.5f
+        mutableFloatStateOf(current)
+    }
+    var isAdjustingBrightness by remember { mutableStateOf(false) }
+    var showBrightnessHud by remember { mutableStateOf(false) }
+    var brightnessHudPulse by remember { mutableIntStateOf(0) }
+
+    var isScrubbingHorizontal by remember { mutableStateOf(false) }
+    var scrubPreviewTargetMs by remember { mutableIntStateOf(0) }
+    var scrubDeltaMs by remember { mutableIntStateOf(0) }
+
+    var seekHudLabel by remember { mutableStateOf<String?>(null) }
+    var seekHudPulse by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(volumeHudPulse, isAdjustingVolume) {
+        if (showVolumeHud && !isAdjustingVolume) {
+            delay(900L)
+            showVolumeHud = false
+        }
+    }
+    LaunchedEffect(brightnessHudPulse, isAdjustingBrightness) {
+        if (showBrightnessHud && !isAdjustingBrightness) {
+            delay(900L)
+            showBrightnessHud = false
+        }
+    }
+    LaunchedEffect(seekHudPulse) {
+        if (seekHudLabel != null) {
+            delay(1200L)
+            seekHudLabel = null
+        }
+    }
+    LaunchedEffect(showUnlockPill, isLocked) {
+        if (showUnlockPill && isLocked) {
+            delay(2200L)
+            showUnlockPill = false
+        }
+    }
+
+    LaunchedEffect(item.path, isPlaying, isSeeking, isScrubbingHorizontal) {
+        while (true) {
+            val view = videoViewRef
+            if (view != null && view.tag == item.path && !isSeeking && !isScrubbingHorizontal) {
+                runCatching {
+                    if (view.duration > 0) durationMs = view.duration
+                    positionMs = view.currentPosition
+                    isPlaying = view.isPlaying
+                }
+            }
+            delay(250L)
+        }
+    }
+
+    val enterPipMode: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+            runCatching {
+                val safeW = videoNaturalWidth.coerceAtLeast(1)
+                val safeH = videoNaturalHeight.coerceAtLeast(1)
+                val ratio = (safeW.toFloat() / safeH.toFloat()).coerceIn(0.45f, 2.3f)
+                val rational = Rational((ratio * 100).roundToInt(), 100)
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(rational)
+                    .build()
+                activity.enterPictureInPictureMode(params)
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        val boxW = maxWidth.value.coerceAtLeast(1f)
+        val boxH = maxHeight.value.coerceAtLeast(1f)
+        val containerAspect = boxW / boxH
+        val vidAspect = videoNaturalWidth.toFloat() / videoNaturalHeight.coerceAtLeast(1).toFloat()
+
+        val (scaleX, scaleY) = remember(aspectMode, containerAspect, vidAspect) {
+            when (aspectMode) {
+                VideoAspectMode.FIT -> 1f to 1f
+                VideoAspectMode.FILL -> {
+                    if (vidAspect > containerAspect) {
+                        val factor = (vidAspect / containerAspect).coerceIn(1f, 3f)
+                        factor to factor
+                    } else {
+                        val factor = (containerAspect / vidAspect).coerceIn(1f, 3f)
+                        factor to factor
+                    }
+                }
+                VideoAspectMode.RATIO_16_9 -> {
+                    val targetAspect = 16f / 9f
+                    val stretchX = (targetAspect / vidAspect).coerceIn(0.5f, 2.2f)
+                    stretchX to 1f
+                }
+            }
+        }
+
+        androidx.compose.runtime.key(item.path) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .align(Alignment.Center)
+                    .graphicsLayer(
+                        scaleX = scaleX,
+                        scaleY = scaleY
+                    ),
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        tag = item.path
+                        videoViewRef = this
+                        setOnPreparedListener { mp ->
+                            if (videoViewRef !== this) return@setOnPreparedListener
+                            mediaPlayerRef = mp
+                            durationMs = mp.duration.coerceAtLeast(0)
+                            if (mp.videoWidth > 0 && mp.videoHeight > 0) {
+                                videoNaturalWidth = mp.videoWidth
+                                videoNaturalHeight = mp.videoHeight
+                            }
+                            val vol = if (latestIsMuted) 0f else 1f
+                            mp.setVolume(vol, vol)
+                            runCatching {
+                                if (latestPlaybackSpeed != 1.0f) {
+                                    mp.playbackParams = mp.playbackParams.setSpeed(latestPlaybackSpeed)
+                                }
+                            }
+                            // Resume playback if saved position exists
+                            val resume = latestSavedPos
+                            if (!appliedResume && durationMs > 6000 && resume in 3000 until (durationMs - 3000)) {
+                                appliedResume = true
+                                seekTo(resume)
+                                positionMs = resume
+                                seekHudLabel = "Tiếp tục từ ${formatVideoDuration(resume)}"
+                                seekHudPulse++
+                            }
+                            playbackError = null
+                            start()
+                            isPlaying = true
+                        }
+                        setOnCompletionListener {
+                            if (videoViewRef !== this) return@setOnCompletionListener
+                            isPlaying = false
+                            latestOnSavePosition(item.path, 0)
+                            val nextIdx = latestCurrentIndex + 1
+                            if (nextIdx in latestPlaylist.indices) {
+                                latestOnSelectItem(latestPlaylist[nextIdx])
+                            }
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            if (videoViewRef !== this) return@setOnErrorListener true
+                            playbackError = "Định dạng video này chưa hỗ trợ phát trực tiếp. Bạn có thể mở bằng app ngoài."
+                            isPlaying = false
+                            true
+                        }
+                        setVideoURI(Uri.fromFile(File(item.path)))
+                    }
+                },
+                update = { view ->
+                    videoViewRef = view
+                    if (view.tag != item.path) {
+                        view.tag = item.path
+                        playbackError = null
+                        view.setVideoURI(Uri.fromFile(File(item.path)))
+                    }
+                },
+                onRelease = { view ->
+                    runCatching { view.stopPlayback() }
+                    if (videoViewRef === view) {
+                        videoViewRef = null
+                        mediaPlayerRef = null
+                    }
+                }
+            )
+        }
+
+        // Gesture layer: vertical left = brightness, vertical right = volume, horizontal = precise scrub
+        var pendingSingleTapJob by remember(item.path) { mutableStateOf<Job?>(null) }
+        var lastTapTimeMs by remember(item.path) { mutableLongStateOf(0L) }
+        var lastTapPos by remember(item.path) { mutableStateOf(Offset.Zero) }
+
+        if (!isInPip) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(item.path, audioManager, maxVolume, isLocked, durationMs) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val isRightEdgeZone = down.position.x >= size.width * 0.55f
+                            val isLeftEdgeZone = down.position.x <= size.width * 0.45f
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var draggingVolume = false
+                            var draggingBrightness = false
+                            var draggingSeek = false
+                            var movedBeyondSlop = false
+                            val touchSlop = viewConfiguration.touchSlop
+                            val dragRangePx = (size.height * 0.55f).coerceAtLeast(220f)
+                            val startVol = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat()
+                            val startBrightness = brightnessFraction
+                            val startSeekMs = positionMs
+                            var lastAppliedVol = startVol.roundToInt()
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                    if (!change.pressed) break
+
+                                    val delta = change.position - change.previousPosition
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+
+                                    if (!movedBeyondSlop && hypot(totalDx, totalDy) > touchSlop) {
+                                        movedBeyondSlop = true
+                                        if (!isLocked) {
+                                            when {
+                                                abs(totalDx) > abs(totalDy) * 1.15f && durationMs > 0 -> {
+                                                    draggingSeek = true
+                                                    isScrubbingHorizontal = true
+                                                    scrubPreviewTargetMs = startSeekMs
+                                                    scrubDeltaMs = 0
+                                                }
+                                                abs(totalDy) > abs(totalDx) * 1.15f && isRightEdgeZone -> {
+                                                    draggingVolume = true
+                                                    isAdjustingVolume = true
+                                                    showVolumeHud = true
+                                                }
+                                                abs(totalDy) > abs(totalDx) * 1.15f && isLeftEdgeZone -> {
+                                                    draggingBrightness = true
+                                                    isAdjustingBrightness = true
+                                                    showBrightnessHud = true
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    when {
+                                        draggingSeek -> {
+                                            change.consume()
+                                            val maxScrubSpanMs = (durationMs.coerceAtMost(180_000)).coerceAtLeast(30_000)
+                                            val deltaMs = ((totalDx / size.width.coerceAtLeast(1)) * maxScrubSpanMs).toInt()
+                                            val target = (startSeekMs + deltaMs).coerceIn(0, durationMs)
+                                            scrubDeltaMs = target - startSeekMs
+                                            scrubPreviewTargetMs = target
+                                        }
+                                        draggingVolume -> {
+                                            change.consume()
+                                            val deltaVol = (-totalDy / dragRangePx) * maxVolume.toFloat()
+                                            val targetFloat = (startVol + deltaVol).coerceIn(0f, maxVolume.toFloat())
+                                            val targetInt = targetFloat.roundToInt().coerceIn(0, maxVolume)
+                                            volumeFraction = (targetFloat / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                            if (targetInt != lastAppliedVol) {
+                                                lastAppliedVol = targetInt
+                                                runCatching {
+                                                    audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetInt, 0)
+                                                }
+                                                if (targetInt > 0 && isMuted) {
+                                                    isMuted = false
+                                                    runCatching { mediaPlayerRef?.setVolume(1f, 1f) }
+                                                }
+                                            }
+                                        }
+                                        draggingBrightness -> {
+                                            change.consume()
+                                            val deltaBright = -totalDy / dragRangePx
+                                            val targetBright = (startBrightness + deltaBright).coerceIn(0.02f, 1f)
+                                            brightnessFraction = targetBright
+                                            activity?.window?.let { win ->
+                                                val lp = win.attributes
+                                                lp.screenBrightness = targetBright
+                                                win.attributes = lp
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (draggingSeek) {
+                                    runCatching { videoViewRef?.seekTo(scrubPreviewTargetMs) }
+                                    positionMs = scrubPreviewTargetMs
+                                } else if (!movedBeyondSlop && !draggingVolume && !draggingBrightness) {
+                                    if (isLocked) {
+                                        showUnlockPill = !showUnlockPill
+                                    } else {
+                                        val now = System.currentTimeMillis()
+                                        val isDoubleTap = (now - lastTapTimeMs) <= 270L &&
+                                            hypot(down.position.x - lastTapPos.x, down.position.y - lastTapPos.y) <= 160f
+
+                                        if (isDoubleTap) {
+                                            pendingSingleTapJob?.cancel()
+                                            lastTapTimeMs = 0L
+                                            val width = size.width.toFloat().coerceAtLeast(1f)
+                                            when {
+                                                down.position.x < width * 0.36f -> {
+                                                    val target = (positionMs - 10_000).coerceAtLeast(0)
+                                                    runCatching { videoViewRef?.seekTo(target) }
+                                                    positionMs = target
+                                                    seekHudLabel = "-10 giây"
+                                                    seekHudPulse++
+                                                }
+                                                down.position.x > width * 0.64f -> {
+                                                    val target = (positionMs + 10_000).coerceAtMost(durationMs.coerceAtLeast(positionMs + 10_000))
+                                                    runCatching { videoViewRef?.seekTo(target) }
+                                                    positionMs = target
+                                                    seekHudLabel = "+10 giây"
+                                                    seekHudPulse++
+                                                }
+                                                else -> {
+                                                    val view = videoViewRef
+                                                    if (view != null) {
+                                                        if (view.isPlaying) {
+                                                            view.pause()
+                                                            isPlaying = false
+                                                            seekHudLabel = "Tạm dừng"
+                                                        } else {
+                                                            view.start()
+                                                            isPlaying = true
+                                                            seekHudLabel = "Tiếp tục"
+                                                        }
+                                                        seekHudPulse++
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            lastTapTimeMs = now
+                                            lastTapPos = down.position
+                                            pendingSingleTapJob?.cancel()
+                                            pendingSingleTapJob = gestureScope.launch {
+                                                delay(275L)
+                                                showControls = !showControls
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                if (draggingSeek) isScrubbingHorizontal = false
+                                if (draggingVolume) {
+                                    isAdjustingVolume = false
+                                    volumeHudPulse += 1
+                                }
+                                if (draggingBrightness) {
+                                    isAdjustingBrightness = false
+                                    brightnessHudPulse += 1
+                                }
+                            }
+                        }
+                    }
+                    .testTag("video_gesture_layer")
+            )
+        }
+
+        // Subtitle overlay (.srt / .ass)
+        if (!isInPip && !activeSubtitleText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = 20.dp,
+                        end = 20.dp,
+                        bottom = if (showControls && !isLocked) 156.dp else 28.dp
+                    )
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Black.copy(alpha = 0.68f)
+                ) {
+                    Text(
+                        text = activeSubtitleText,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        // Horizontal Scrubbing HUD preview
+        AnimatedVisibility(
+            visible = isScrubbingHorizontal && !isInPip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            val sign = if (scrubDeltaMs >= 0) "+" else "-"
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xE00D111A),
+                contentColor = Color.White,
+                modifier = Modifier.testTag("video_scrub_hud")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${formatVideoDuration(scrubPreviewTargetMs)} / ${formatVideoDuration(durationMs)}",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = Color.White
+                    )
+                    Text(
+                        text = "$sign${formatVideoDuration(abs(scrubDeltaMs))}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                        color = Color(0xFF38BDF8)
+                    )
+                }
+            }
+        }
+
+        // Volume HUD
+        AnimatedVisibility(
+            visible = showVolumeHud && !isInPip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            val volumePercent = (volumeFraction * 100f).roundToInt().coerceIn(0, 100)
+            val volIcon = when {
+                volumePercent == 0 -> Icons.AutoMirrored.Filled.VolumeOff
+                volumePercent < 50 -> Icons.AutoMirrored.Filled.VolumeDown
+                else -> Icons.AutoMirrored.Filled.VolumeUp
+            }
+            VideoHudMetricCard(icon = volIcon, percent = volumePercent, fraction = volumeFraction, label = "Âm lượng")
+        }
+
+        // Brightness HUD
+        AnimatedVisibility(
+            visible = showBrightnessHud && !isInPip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            val brightPercent = (brightnessFraction * 100f).roundToInt().coerceIn(2, 100)
+            val brightIcon = when {
+                brightPercent < 30 -> Icons.Filled.BrightnessLow
+                brightPercent < 70 -> Icons.Filled.BrightnessMedium
+                else -> Icons.Filled.BrightnessHigh
+            }
+            VideoHudMetricCard(icon = brightIcon, percent = brightPercent, fraction = brightnessFraction, label = "Độ sáng")
+        }
+
+        // Seek / Resume HUD pill
+        AnimatedVisibility(
+            visible = seekHudLabel != null && !isScrubbingHorizontal && !isInPip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xCC0D111A),
+                contentColor = Color.White
+            ) {
+                Text(
+                    text = seekHudLabel.orEmpty(),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                )
+            }
+        }
+
+        // Unlock pill when locked
+        AnimatedVisibility(
+            visible = isLocked && showUnlockPill && !isInPip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 32.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xE0141B29),
+                contentColor = Color.White,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        isLocked = false
+                        showUnlockPill = false
+                        showControls = true
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Text("Đã khóa màn hình • Chạm để mở", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                }
+            }
+        }
+
+        if (playbackError != null && !isInPip) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = playbackError.orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Button(onClick = onOpenExternal) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_open_external))
+                }
+            }
+        }
+
+        // Top controls bar
+        AnimatedVisibility(
+            visible = showControls && !isLocked && !isInPip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(colors = listOf(Color(0xD9000000), Color.Transparent)))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close), tint = Color.White)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val subTag = if (subtitleFileName != null) " • CC" else ""
+                    Text(
+                        text = "${currentIndex + 1}/${playlist.size} • ${Formatters.formatFileSize(item.sizeBytes)}$subTag",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                }
+                if (subtitleFileName != null) {
+                    IconButton(
+                        onClick = { subtitlesEnabled = !subtitlesEnabled },
+                        modifier = Modifier.testTag("video_subtitle_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (subtitlesEnabled) Icons.Filled.Subtitles else Icons.Filled.SubtitlesOff,
+                            contentDescription = "Bật/tắt phụ đề",
+                            tint = if (subtitlesEnabled) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.65f)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { onPlayAsBackgroundAudio(item, positionMs) },
+                    modifier = Modifier.testTag("video_bg_audio_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Headphones,
+                        contentDescription = "Phát nền dạng âm thanh",
+                        tint = Color.White
+                    )
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    IconButton(
+                        onClick = enterPipMode,
+                        modifier = Modifier.testTag("video_pip_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PictureInPictureAlt,
+                            contentDescription = "Hình trong hình (PiP)",
+                            tint = Color.White
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        isLocked = true
+                        showControls = false
+                        showUnlockPill = true
+                    },
+                    modifier = Modifier.testTag("video_lock_button")
+                ) {
+                    Icon(Icons.Filled.LockOpen, contentDescription = "Khóa cảm ứng màn hình", tint = Color.White)
+                }
+                IconButton(onClick = onShare) {
+                    Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
+                }
+            }
+        }
+
+        // Bottom controls bar
+        AnimatedVisibility(
+            visible = showControls && !isLocked && playbackError == null && !isInPip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(colors = listOf(Color.Transparent, Color(0xE6000000))))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Slider(
+                    value = if (durationMs > 0) positionMs.coerceIn(0, durationMs).toFloat() else 0f,
+                    onValueChange = {
+                        isSeeking = true
+                        positionMs = it.toInt()
+                    },
+                    onValueChangeFinished = {
+                        runCatching { videoViewRef?.seekTo(positionMs) }
+                        isSeeking = false
+                    },
+                    valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                    )
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = formatVideoDuration(positionMs),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = Color.White
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        // Aspect ratio cycle pill: Fit / Fill / 16:9
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { aspectMode = aspectMode.next() }
+                                .testTag("video_aspect_pill_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Filled.AspectRatio, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = aspectMode.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        // Playback speed pill
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    val nextSpeed = speedOptions[(speedOptions.indexOf(playbackSpeed) + 1) % speedOptions.size]
+                                    playbackSpeed = nextSpeed
+                                    runCatching {
+                                        mediaPlayerRef?.let { mp ->
+                                            mp.playbackParams = mp.playbackParams.setSpeed(nextSpeed)
+                                        }
+                                    }
+                                }
+                                .testTag("video_speed_pill_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Filled.Speed, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "${playbackSpeed}x",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        // Orientation button
+                        IconButton(
+                            onClick = toggleOrientation,
+                            modifier = Modifier.testTag("video_rotate_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ScreenRotation,
+                                contentDescription = if (isLandscape) "Xoay dọc" else "Xoay ngang",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = formatVideoDuration(durationMs),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { if (currentIndex > 0) onSelectItem(playlist[currentIndex - 1]) },
+                        enabled = currentIndex > 0
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipPrevious,
+                            contentDescription = "Video trước",
+                            tint = if (currentIndex > 0) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val target = (positionMs - 10_000).coerceAtLeast(0)
+                            runCatching { videoViewRef?.seekTo(target) }
+                            positionMs = target
+                        }
+                    ) {
+                        Icon(Icons.Filled.Replay10, contentDescription = "Tua lùi 10 giây", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val view = videoViewRef ?: return@clickable
+                                if (view.isPlaying) {
+                                    view.pause()
+                                    isPlaying = false
+                                    if (durationMs > 6000 && positionMs in 3000 until (durationMs - 3000)) {
+                                        onSavePosition(item.path, positionMs)
+                                    }
+                                } else {
+                                    view.start()
+                                    isPlaying = true
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
+                                tint = Color.Black,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            val target = (positionMs + 10_000).coerceAtMost(durationMs)
+                            runCatching { videoViewRef?.seekTo(target) }
+                            positionMs = target
+                        }
+                    ) {
+                        Icon(Icons.Filled.Forward10, contentDescription = "Tua tới 10 giây", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    IconButton(
+                        onClick = { if (currentIndex < playlist.lastIndex) onSelectItem(playlist[currentIndex + 1]) },
+                        enabled = currentIndex < playlist.lastIndex
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipNext,
+                            contentDescription = "Video tiếp",
+                            tint = if (currentIndex < playlist.lastIndex) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoHudMetricCard(
+    icon: ImageVector,
+    percent: Int,
+    fraction: Float,
+    label: String
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xCC0D111A),
+        contentColor = Color.White,
+        modifier = Modifier.width(156.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(imageVector = icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(28.dp))
+            Text(
+                text = "$label $percent%",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White
+            )
+            LinearProgressIndicator(
+                progress = { fraction.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = Color.White.copy(alpha = 0.25f)
+            )
+        }
+    }
+}
+
+private fun formatVideoDuration(ms: Int): String {
+    val totalSeconds = (ms.coerceAtLeast(0)) / 1000
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}

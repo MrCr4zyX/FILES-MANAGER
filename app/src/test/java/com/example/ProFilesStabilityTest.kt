@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.audio.AudioPlaybackState
+import com.example.audio.CdArtworkRenderer
 import com.example.data.FileRepository
 import com.example.model.AnalyzeFilter
 import com.example.model.AnalyzeOverviewBreakdown
@@ -34,9 +36,17 @@ import com.example.util.BatchRenameMode
 import com.example.util.CaseStyle
 import com.example.util.DocumentParsers
 import com.example.util.DuplicateAnalyzerUtils
+import com.example.util.MultiFileStatsUtils
 import com.example.util.PresentationAndEpubParsers
 import com.example.util.SelectionRangeUtils
+import android.graphics.Bitmap
+import android.media.ExifInterface
+import com.example.audio.RepeatMode
+import com.example.util.ImageExifUtils
+import com.example.util.LrcParser
+import com.example.util.SubtitleParser
 import com.example.util.VaultSecurityUtils
+import com.example.util.WallpaperImageOptimizer
 import com.example.util.WordBlock
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -854,5 +864,325 @@ class ProFilesStabilityTest {
         )
         assertEquals(setOf("/f/3", "/f/4", "/f/5"), backward.first)
         assertEquals(3, backward.second)
+    }
+
+    @Test
+    fun `cd artwork renderer creates circular disc and rotates preserving size`() {
+        val disc = CdArtworkRenderer.createCdBitmap(albumArt = null, sizePx = 112)
+        assertEquals(112, disc.width)
+        assertEquals(112, disc.height)
+        // Outer corner must stay transparent (circular mask)
+        assertEquals(0, android.graphics.Color.alpha(disc.getPixel(0, 0)))
+
+        val rotated = CdArtworkRenderer.rotateBitmap(disc, 45f)
+        assertEquals(112, rotated.width)
+        assertEquals(112, rotated.height)
+
+        val dir = tempFolder.newFolder("audio_state_test")
+        val t1 = dummyItem(File(dir, "track1.mp3").apply { writeText("1") })
+        val t2 = dummyItem(File(dir, "track2.mp3").apply { writeText("2") })
+
+        val idle = AudioPlaybackState()
+        assertFalse(idle.isActive)
+        assertFalse(idle.canGoNext)
+        assertFalse(idle.canGoPrevious)
+
+        val playingFirst = AudioPlaybackState(
+            currentItem = t1,
+            playlist = listOf(t1, t2),
+            title = "Bài 1",
+            isPlaying = true,
+            isLooping = false
+        )
+        assertTrue(playingFirst.isActive)
+        assertEquals(0, playingFirst.currentIndex)
+        assertTrue(playingFirst.canGoNext)
+        assertFalse(playingFirst.canGoPrevious)
+        assertTrue(playingFirst.copy(isLooping = true).canGoPrevious)
+    }
+
+    @Test
+    fun `wallpaper image optimizer downscales 4k clamps crop rect and preserves aspect`() {
+        // 1. inSampleSize safely downscales 4K/8K without shrinking small inputs
+        assertEquals(2, WallpaperImageOptimizer.calculateInSampleSize(3840, 2160, 1080))
+        assertEquals(1, WallpaperImageOptimizer.calculateInSampleSize(3840, 2160, 2048))
+        assertEquals(4, WallpaperImageOptimizer.calculateInSampleSize(7680, 4320, 1080))
+        assertEquals(1, WallpaperImageOptimizer.calculateInSampleSize(800, 600, 1080))
+
+        // 2. computeCropRect centered at 1x on 16:9 image into 9:20 frame
+        val frameAspect = 1080f / 2400f // 0.45
+        val centered = WallpaperImageOptimizer.computeCropRect(
+            srcWidth = 3840,
+            srcHeight = 2160,
+            frameAspect = frameAspect,
+            zoom = 1f,
+            panXFraction = 0f,
+            panYFraction = 0f
+        )
+        assertEquals(2160, centered.height)
+        assertEquals(972, centered.width)
+        assertEquals((3840 - 972) / 2, centered.left)
+        assertEquals(0, centered.top)
+
+        // 3. computeCropRect zooms and clamps pan fractions within bounds
+        val farLeft = WallpaperImageOptimizer.computeCropRect(3840, 2160, frameAspect, 2f, -5f, -5f)
+        assertEquals(0, farLeft.left)
+        assertEquals(0, farLeft.top)
+        assertEquals(486, farLeft.width)
+        assertEquals(1080, farLeft.height)
+
+        val farRight = WallpaperImageOptimizer.computeCropRect(3840, 2160, frameAspect, 2f, 5f, 5f)
+        assertEquals(3840, farRight.left + farRight.width)
+        assertEquals(2160, farRight.top + farRight.height)
+
+        // 4. computeOptimizedResolution caps 4K inputs and never upscales small inputs
+        val downscaled = WallpaperImageOptimizer.computeOptimizedResolution(3840, 2160, 1080, 2400)
+        assertEquals(1080, downscaled.width)
+        assertEquals(608, downscaled.height)
+
+        val tallDownscaled = WallpaperImageOptimizer.computeOptimizedResolution(1800, 4000, 1080, 2400)
+        assertEquals(1080, tallDownscaled.width)
+        assertEquals(2400, tallDownscaled.height)
+
+        val small = WallpaperImageOptimizer.computeOptimizedResolution(600, 800, 1080, 2400)
+        assertEquals(600, small.width)
+        assertEquals(800, small.height)
+
+        // 5. cropAndOptimizeBitmap caps output size and keeps aspect ratio without recycling source
+        val source = Bitmap.createBitmap(2400, 1600, Bitmap.Config.ARGB_8888)
+        val result = WallpaperImageOptimizer.cropAndOptimizeBitmap(
+            source = source,
+            frameAspect = 0.5f,
+            zoom = 1f,
+            panXFraction = 0.25f,
+            panYFraction = 0f,
+            maxWidth = 1080,
+            maxHeight = 2400
+        )
+        assertFalse(source.isRecycled)
+        assertTrue(result.width <= 1080)
+        assertTrue(result.height <= 2400)
+        assertEquals(0.5f, result.width.toFloat() / result.height.toFloat(), 0.02f)
+        source.recycle()
+        if (result !== source) result.recycle()
+    }
+
+    @Test
+    fun `audio playback resolver stops single track and handles shuffle accurately`() {
+        // Single track auto-completion with autoAdvance = false MUST stop (return null)
+        assertNull(
+            AudioPlaybackState.resolveNextIndex(
+                currentIndex = 0,
+                playlistSize = 1,
+                isShuffle = false,
+                isLooping = false,
+                isAutoCompletion = true,
+                autoAdvance = false
+            )
+        )
+        // Even in a multi-item queue, autoAdvance = false stops after current track finishes
+        assertNull(
+            AudioPlaybackState.resolveNextIndex(
+                currentIndex = 0,
+                playlistSize = 3,
+                isShuffle = false,
+                isLooping = false,
+                isAutoCompletion = true,
+                autoAdvance = false
+            )
+        )
+        // Multi-item queue with autoAdvance = true advances sequentially and stops at end
+        assertEquals(
+            1,
+            AudioPlaybackState.resolveNextIndex(
+                currentIndex = 0,
+                playlistSize = 3,
+                isShuffle = false,
+                isLooping = false,
+                isAutoCompletion = true,
+                autoAdvance = true
+            )
+        )
+        assertNull(
+            AudioPlaybackState.resolveNextIndex(
+                currentIndex = 2,
+                playlistSize = 3,
+                isShuffle = false,
+                isLooping = false,
+                isAutoCompletion = true,
+                autoAdvance = true
+            )
+        )
+        // Looping wraps around to index 0
+        assertEquals(
+            0,
+            AudioPlaybackState.resolveNextIndex(
+                currentIndex = 2,
+                playlistSize = 3,
+                isShuffle = false,
+                isLooping = true,
+                isAutoCompletion = true,
+                autoAdvance = true
+            )
+        )
+        // Shuffle with multiple tracks never picks the exact same current index
+        val shuffled = AudioPlaybackState.resolveNextIndex(
+            currentIndex = 1,
+            playlistSize = 4,
+            isShuffle = true,
+            isLooping = false,
+            isAutoCompletion = false,
+            autoAdvance = true
+        )
+        assertNotEquals(1, shuffled)
+        assertTrue(shuffled != null && shuffled in 0..3)
+    }
+
+    @Test
+    fun `multi file stats utils count recursively calculate 4kb blocks and format vietnamese bytes`() {
+        assertEquals(0L, MultiFileStatsUtils.allocatedSizeForFile(0L))
+        assertEquals(4096L, MultiFileStatsUtils.allocatedSizeForFile(1L))
+        assertEquals(4096L, MultiFileStatsUtils.allocatedSizeForFile(4096L))
+        assertEquals(8192L, MultiFileStatsUtils.allocatedSizeForFile(4097L))
+
+        val root = tempFolder.newFolder("multi_stats_test")
+        val sub = File(root, "sub").apply { mkdirs() }
+        val f1 = File(root, "a.bin").apply { writeBytes(ByteArray(100)) }
+        File(sub, "b.bin").apply { writeBytes(ByteArray(5000)) }
+
+        val stats = MultiFileStatsUtils.computeStats(listOf(f1.absolutePath, sub.absolutePath))
+        assertEquals(2, stats.fileCount)
+        assertEquals(1, stats.folderCount)
+        assertEquals(5100L, stats.totalSizeBytes)
+        assertEquals(4096L + 8192L, stats.allocatedBytes)
+
+        assertEquals("26.596.342 Byte", MultiFileStatsUtils.formatExactBytes(26_596_342L))
+        assertEquals("25,36 MB", MultiFileStatsUtils.formatSizeVi(26_596_342L))
+    }
+
+    @Test
+    fun `exif orientation rotation helper steps clockwise and wraps cleanly`() {
+        assertEquals(
+            ExifInterface.ORIENTATION_ROTATE_90,
+            ImageExifUtils.rotateExifOrientation(ExifInterface.ORIENTATION_NORMAL, 90)
+        )
+        assertEquals(
+            ExifInterface.ORIENTATION_ROTATE_180,
+            ImageExifUtils.rotateExifOrientation(ExifInterface.ORIENTATION_ROTATE_90, 90)
+        )
+        assertEquals(
+            ExifInterface.ORIENTATION_ROTATE_270,
+            ImageExifUtils.rotateExifOrientation(ExifInterface.ORIENTATION_ROTATE_180, 90)
+        )
+        assertEquals(
+            ExifInterface.ORIENTATION_NORMAL,
+            ImageExifUtils.rotateExifOrientation(ExifInterface.ORIENTATION_ROTATE_270, 90)
+        )
+        assertEquals(
+            ExifInterface.ORIENTATION_ROTATE_270,
+            ImageExifUtils.rotateExifOrientation(ExifInterface.ORIENTATION_NORMAL, 270)
+        )
+        assertEquals(
+            ExifInterface.ORIENTATION_ROTATE_90,
+            ImageExifUtils.rotateExifOrientation(ExifInterface.ORIENTATION_ROTATE_90, 0)
+        )
+    }
+
+    @Test
+    fun `subtitle parser reads srt and ass cues and finds active cue via binary search`() {
+        val srt = """
+            1
+            00:00:01,000 --> 00:00:04,500
+            <i>Xin chào</i> thế giới!
+
+            2
+            00:00:06,200 --> 00:00:09,000
+            Dòng thứ hai
+        """.trimIndent()
+        val srtCues = SubtitleParser.parseSrt(srt)
+        assertEquals(2, srtCues.size)
+        assertEquals("Xin chào thế giới!", srtCues[0].text)
+        assertNull(SubtitleParser.findActiveCue(srtCues, 500))
+        assertEquals("Xin chào thế giới!", SubtitleParser.findActiveCue(srtCues, 2500)?.text)
+        assertNull(SubtitleParser.findActiveCue(srtCues, 5000))
+        assertEquals("Dòng thứ hai", SubtitleParser.findActiveCue(srtCues, 6200)?.text)
+
+        val ass = """
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:02.50,0:00:05.00,Default,,0,0,0,,{\an8}Câu đầu tiên\NDòng phụ
+        """.trimIndent()
+        val assCues = SubtitleParser.parseAss(ass)
+        assertEquals(1, assCues.size)
+        assertEquals(2500, assCues[0].startMs)
+        assertEquals(5000, assCues[0].endMs)
+        assertEquals("Câu đầu tiên\nDòng phụ", assCues[0].text)
+    }
+
+    @Test
+    fun `lrc parser handles multiple timestamps ignores metadata and finds active index`() {
+        val lrc = """
+            [ti:Bài hát thử nghiệm]
+            [ar:PRO Artist]
+            [00:10.50][00:40.00]Điệp khúc lặp lại
+            [00:22.100]Câu hát giữa
+        """.trimIndent()
+        val lines = LrcParser.parseLrc(lrc)
+        assertEquals(3, lines.size)
+        assertEquals(10_500, lines[0].timestampMs)
+        assertEquals(22_100, lines[1].timestampMs)
+        assertEquals(40_000, lines[2].timestampMs)
+        assertEquals("Điệp khúc lặp lại", lines[0].text)
+        assertEquals("Điệp khúc lặp lại", lines[2].text)
+
+        assertEquals(-1, LrcParser.findActiveLineIndex(lines, 5_000))
+        assertEquals(0, LrcParser.findActiveLineIndex(lines, 10_500))
+        assertEquals(1, LrcParser.findActiveLineIndex(lines, 35_000))
+        assertEquals(2, LrcParser.findActiveLineIndex(lines, 42_000))
+    }
+
+    @Test
+    fun `repeat mode cycles 3 states resolves indices and reorders playlist items`() {
+        assertEquals(RepeatMode.REPEAT_ALL, RepeatMode.OFF.next())
+        assertEquals(RepeatMode.REPEAT_ONE, RepeatMode.REPEAT_ALL.next())
+        assertEquals(RepeatMode.OFF, RepeatMode.REPEAT_ONE.next())
+
+        assertNull(
+            AudioPlaybackState.resolveNextIndex(
+                currentIndex = 2,
+                playlistSize = 3,
+                isShuffle = false,
+                repeatMode = RepeatMode.OFF,
+                isAutoCompletion = true,
+                autoAdvance = true
+            )
+        )
+        assertEquals(
+            0,
+            AudioPlaybackState.resolveNextIndex(
+                currentIndex = 2,
+                playlistSize = 3,
+                isShuffle = false,
+                repeatMode = RepeatMode.REPEAT_ALL,
+                isAutoCompletion = true,
+                autoAdvance = true
+            )
+        )
+        assertEquals(
+            1,
+            AudioPlaybackState.resolveNextIndex(
+                currentIndex = 1,
+                playlistSize = 3,
+                isShuffle = false,
+                repeatMode = RepeatMode.REPEAT_ONE,
+                isAutoCompletion = true,
+                autoAdvance = true
+            )
+        )
+
+        val reordered = AudioPlaybackState.moveItem(listOf("A", "B", "C", "D"), 0, 2)
+        assertEquals(listOf("B", "C", "A", "D"), reordered)
+        val unchanged = AudioPlaybackState.moveItem(listOf("A", "B"), 0, 5)
+        assertEquals(listOf("A", "B"), unchanged)
     }
 }

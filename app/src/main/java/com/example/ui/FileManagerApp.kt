@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -69,13 +70,16 @@ import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
@@ -149,6 +153,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.audio.AudioPlaybackController
 import com.example.model.ArchiveSubFilter
 import com.example.model.ClipboardOperation
 import com.example.model.ClipboardState
@@ -181,6 +186,8 @@ import com.example.ui.components.InAppMediaViewerDialog
 import com.example.ui.components.MediaActiveGroupHeader
 import com.example.ui.components.MediaFolderChipBar
 import com.example.ui.components.MediaFolderGroupsGrid
+import com.example.ui.components.MiniAudioPlayerBar
+import com.example.ui.components.MultiFilePropertiesDialog
 import com.example.ui.components.OverviewScreen
 import com.example.ui.components.RenameDialog
 import com.example.ui.components.StorageAnalyzerScreen
@@ -188,6 +195,7 @@ import com.example.ui.components.TabSwitcherBottomSheet
 import com.example.ui.components.VaultLockGateOverlay
 import com.example.ui.components.VaultSecurityDialog
 import com.example.ui.components.ViewAndSortDialog
+import com.example.ui.components.WallpaperCropDialog
 import com.example.ui.components.buildMediaFolderGroups
 import com.example.util.FileIntents
 import com.example.util.Formatters
@@ -205,6 +213,7 @@ fun FileManagerApp(
     viewModel: FileManagerViewModel
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val audioState by AudioPlaybackController.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -222,12 +231,16 @@ fun FileManagerApp(
     var showTabSwitcherSheet by remember { mutableStateOf(false) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
     var showVaultSecurityDialog by remember { mutableStateOf(false) }
+    var pendingWallpaperUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingWallpaperFile by remember { mutableStateOf<File?>(null) }
+    var isSavingWallpaper by remember { mutableStateOf(false) }
 
     val wallpaperPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            viewModel.setCustomWallpaper(uri)
+            pendingWallpaperFile = null
+            pendingWallpaperUri = uri
         }
     }
 
@@ -401,6 +414,21 @@ fun FileManagerApp(
                                 .navigationBarsPadding()
                         ) {
                             AnimatedVisibility(
+                                visible = audioState.isActive && state.previewFile?.isAudioPreviewable != true,
+                                enter = slideInVertically { it } + fadeIn(),
+                                exit = slideOutVertically { it } + fadeOut()
+                            ) {
+                                MiniAudioPlayerBar(
+                                    audioState = audioState,
+                                    onOpenFullPlayer = { viewModel.reopenActiveAudioPlayer() },
+                                    onPrev = { AudioPlaybackController.playPrevious(context) },
+                                    onTogglePlayPause = { AudioPlaybackController.togglePlayPause(context) },
+                                    onNext = { AudioPlaybackController.playNext(context) },
+                                    onStopClose = { AudioPlaybackController.stopAndClear(context) }
+                                )
+                            }
+
+                            AnimatedVisibility(
                                 visible = state.clipboard != null,
                                 enter = slideInVertically { it } + fadeIn(),
                                 exit = slideOutVertically { it } + fadeOut()
@@ -419,6 +447,8 @@ fun FileManagerApp(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
                             if (state.isSelectionMode) {
+                                val selectedItems = activeTab.displayedItems.filter { it.path in state.selectedPaths }
+                                val selectedAudioItems = selectedItems.filter { it.isAudioPreviewable }
                                 val singleSelectedFile = if (state.selectedPaths.size == 1) {
                                     val path = state.selectedPaths.first()
                                     activeTab.items.firstOrNull { it.path == path && !it.isDirectory }
@@ -428,6 +458,7 @@ fun FileManagerApp(
                                 SelectionBottomBar(
                                     selectedCount = state.selectedPaths.size,
                                     selectedSingleFile = singleSelectedFile,
+                                    hasSelectedAudio = selectedAudioItems.isNotEmpty(),
                                     showMoreMenu = showMoreMenu,
                                     onToggleMoreMenu = { showMoreMenu = it },
                                     onCopy = {
@@ -444,13 +475,18 @@ fun FileManagerApp(
                                         }
                                     },
                                     onBatchRename = {
-                                        val targets = activeTab.displayedItems.filter { it.path in state.selectedPaths }
-                                        if (targets.size >= 2) {
-                                            batchRenameTargets = targets
+                                        if (selectedItems.size >= 2) {
+                                            batchRenameTargets = selectedItems
                                         }
                                     },
                                     onOpenExternal = { fileItem ->
                                         viewModel.openExternally(fileItem)
+                                    },
+                                    onPlayAudio = {
+                                        viewModel.playAudioSelection(context, selectedAudioItems)
+                                    },
+                                    onAddAudioToNowPlaying = {
+                                        viewModel.addAudioSelectionToNowPlaying(context, selectedAudioItems)
                                     },
                                     onCompressZip = {
                                         if (state.selectedPaths.isNotEmpty()) {
@@ -459,13 +495,13 @@ fun FileManagerApp(
                                     },
                                     onShare = { viewModel.shareItems(state.selectedPaths) },
                                     onToggleSelectAll = { viewModel.toggleSelectAllVisible() },
-                                    onClearSelection = { viewModel.clearSelection() },
+                                    onClearSelection = { viewModel.clearSelectedItemsKeepingMode() },
                                     onDetails = {
-                                        if (state.selectedPaths.size == 1) {
-                                            val path = state.selectedPaths.first()
-                                            activeTab.items.firstOrNull { it.path == path }?.let {
-                                                viewModel.showDetails(it)
-                                            }
+                                        val targets = activeTab.items.filter { it.path in state.selectedPaths }
+                                        if (targets.size == 1) {
+                                            viewModel.showDetails(targets.first())
+                                        } else if (targets.size > 1) {
+                                            viewModel.showMultiDetails(targets)
                                         }
                                     },
                                     onToggleFavorite = {
@@ -677,9 +713,48 @@ fun FileManagerApp(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
             },
+            onEditWallpaper = {
+                viewModel.getEditableWallpaperFile()?.let { file ->
+                    pendingWallpaperUri = null
+                    pendingWallpaperFile = file
+                }
+            },
             onClearWallpaper = { viewModel.clearCustomWallpaper() },
             onBlurChange = { viewModel.setBackgroundBlurDp(it) },
             onFolderColorChange = { viewModel.setFolderColor(it) }
+        )
+    }
+
+    if (pendingWallpaperUri != null || pendingWallpaperFile != null) {
+        val editingUri = pendingWallpaperUri
+        val editingFile = pendingWallpaperFile
+        WallpaperCropDialog(
+            sourceUri = editingUri,
+            sourceFile = editingFile,
+            initialBlurDp = state.preferences.backgroundBlurDp,
+            isSaving = isSavingWallpaper,
+            onDismiss = {
+                if (!isSavingWallpaper) {
+                    pendingWallpaperUri = null
+                    pendingWallpaperFile = null
+                }
+            },
+            onApply = { sourceBitmap, frameAspect, zoom, panX, panY ->
+                isSavingWallpaper = true
+                viewModel.saveCroppedWallpaper(
+                    sourceBitmap = sourceBitmap,
+                    frameAspect = frameAspect,
+                    zoom = zoom,
+                    panXFraction = panX,
+                    panYFraction = panY,
+                    persistAsSource = editingUri != null,
+                    onComplete = { _ ->
+                        isSavingWallpaper = false
+                        pendingWallpaperUri = null
+                        pendingWallpaperFile = null
+                    }
+                )
+            }
         )
     }
 
@@ -756,6 +831,14 @@ fun FileManagerApp(
         )
     }
 
+    if (state.multiDetailsItems.isNotEmpty()) {
+        MultiFilePropertiesDialog(
+            items = state.multiDetailsItems,
+            onAnalyzeFolder = { viewModel.openAnalyzerTab() },
+            onDismiss = { viewModel.closeMultiDetails() }
+        )
+    }
+
     state.previewFile?.let { previewItem ->
         InAppMediaViewerDialog(
             item = previewItem,
@@ -763,6 +846,32 @@ fun FileManagerApp(
             textContent = state.previewTextContent,
             isLoading = state.isPreviewLoading,
             folderTint = folderTint,
+            favoritePaths = state.preferences.favoritePaths,
+            videoPositions = state.videoPositions,
+            onSaveVideoPosition = { path, pos -> viewModel.saveVideoPosition(path, pos) },
+            onPlayVideoAsBackgroundAudio = { videoItem, pos -> viewModel.playVideoAsBackgroundAudio(context, videoItem, pos) },
+            onSaveRotatedImage = { img, deg, onDone -> viewModel.saveRotatedImage(img, deg, onDone) },
+            audioAutoAdvance = state.previewAudioAutoAdvance,
+            savedPlaylists = state.savedPlaylists,
+            onLoadAllAudioSongs = { viewModel.loadAllAudioTracks() },
+            onResolvePlaylistItems = { paths -> viewModel.resolvePlaylistItems(paths) },
+            onSaveAudioPlaylist = { name, paths, existingId ->
+                viewModel.saveAudioPlaylist(name, paths, existingId)
+            },
+            onDeleteAudioPlaylist = { id -> viewModel.deleteSavedAudioPlaylist(id) },
+            onAddTrackToAudioPlaylist = { id, path -> viewModel.addTrackToSavedPlaylist(id, path) },
+            onRemoveTrackFromSavedPlaylist = { id, path -> viewModel.removeTrackFromSavedPlaylist(id, path) },
+            onUpdateSavedPlaylistOrder = { id, orderedPaths ->
+                viewModel.updateSavedPlaylistOrder(id, orderedPaths)
+            },
+            onDeleteAudioFile = { audioItem -> viewModel.deletePaths(listOf(audioItem.path), permanent = false) },
+            onToggleFavorite = { path -> viewModel.toggleFavorite(path) },
+            onDeleteImage = { img -> viewModel.deletePreviewImage(img) },
+            onRenameImage = { img, newName -> viewModel.renameItem(img, newName) },
+            onLoadImageAlbums = { imgPath -> viewModel.loadImageAlbumFolders(imgPath) },
+            onAddImageToAlbum = { img, folder, newName, moveInstead ->
+                viewModel.addImageToAlbum(img, folder, newName, moveInstead)
+            },
             onDismiss = { viewModel.closePreview() },
             onSelectItem = { viewModel.selectPreviewItem(it) },
             onOpenExternal = { viewModel.openExternally(it) },
@@ -1868,6 +1977,7 @@ private fun RangeSelectIcon(tint: Color) {
 private fun SelectionBottomBar(
     selectedCount: Int,
     selectedSingleFile: FileItem?,
+    hasSelectedAudio: Boolean,
     showMoreMenu: Boolean,
     onToggleMoreMenu: (Boolean) -> Unit,
     onCopy: () -> Unit,
@@ -1876,6 +1986,8 @@ private fun SelectionBottomBar(
     onRename: () -> Unit,
     onBatchRename: () -> Unit,
     onOpenExternal: (FileItem) -> Unit,
+    onPlayAudio: () -> Unit,
+    onAddAudioToNowPlaying: () -> Unit,
     onCompressZip: () -> Unit,
     onShare: () -> Unit,
     onToggleSelectAll: () -> Unit,
@@ -1952,6 +2064,20 @@ private fun SelectionBottomBar(
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 if (hasSelection) {
+                    if (hasSelectedAudio) {
+                        DropdownMenuItem(
+                            text = { Text("Phát", color = MaterialTheme.colorScheme.onSurface) },
+                            leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = { onToggleMoreMenu(false); onPlayAudio() },
+                            modifier = Modifier.testTag("selection_play_audio_menu")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Thêm vào đang phát", color = MaterialTheme.colorScheme.onSurface) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                            onClick = { onToggleMoreMenu(false); onAddAudioToNowPlaying() },
+                            modifier = Modifier.testTag("selection_add_to_queue_menu")
+                        )
+                    }
                     if (selectedSingleFile != null) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_open_external), color = MaterialTheme.colorScheme.onSurface) },
@@ -1975,12 +2101,12 @@ private fun SelectionBottomBar(
                         text = { Text(stringResource(R.string.action_favorite), color = MaterialTheme.colorScheme.onSurface) },
                         onClick = { onToggleMoreMenu(false); onToggleFavorite() }
                     )
-                    if (selectedCount == 1) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_details), color = MaterialTheme.colorScheme.onSurface) },
-                            onClick = { onToggleMoreMenu(false); onDetails() }
-                        )
-                    }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_details), color = MaterialTheme.colorScheme.onSurface) },
+                        leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                        onClick = { onToggleMoreMenu(false); onDetails() },
+                        modifier = Modifier.testTag("selection_details_menu")
+                    )
                 }
                 if (hasSelection) {
                     DropdownMenuItem(

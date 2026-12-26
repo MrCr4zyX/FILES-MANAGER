@@ -34,4 +34,12 @@
     <string name="cd_folder_icon">Biểu tượng thư mục</string>
     <string name="cd_more_options">Tùy chọn thêm</string>
     <string name="cd_empty_illustration">Minh họa thư mục trống</string>
+    <string name="cd_audio_disc_art">Đĩa CD ảnh bìa bài hát</string>
+    <string name="audio_prev_track">Bài trước</string>
+    <string name="audio_play_pause">Phát hoặc tạm dừng</string>
+    <string name="audio_next_track">Bài tiếp</string>
+    <string name="audio_stop_close">Tắt trình phát nhạc</string>
+    <string name="audio_minimize_bg">Thu nhỏ phát dưới nền</string>
+    <string name="audio_channel_name">Trình phát nhạc nền</string>
+    <string name="audio_channel_desc">Hiển thị điều khiển nhạc khi phát dưới nền</string>
 </resources>

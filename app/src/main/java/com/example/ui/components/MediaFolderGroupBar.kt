@@ -311,9 +311,9 @@ private fun MediaAllAlbumCard(
 ) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = Color(0xFF0E131D),
-        contentColor = Color.White,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
@@ -403,9 +403,9 @@ private fun MediaFolderAlbumCard(
 ) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = Color(0xFF0E131D),
-        contentColor = Color.White,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)

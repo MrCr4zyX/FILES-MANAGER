@@ -1,11 +1,18 @@
 package com.example.viewmodel
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioPlaybackController
+import com.example.audio.PLAYLIST_ID_UNSAVED
+import com.example.audio.PLAYLIST_LABEL_UNSAVED
+import com.example.audio.SavedAudioPlaylist
 import com.example.data.FileRepository
 import com.example.data.PreferencesRepository
+import com.example.util.ImageExifUtils
 import com.example.model.AnalyzeFilter
 import com.example.model.ArchiveSubFilter
 import com.example.model.CategoryCounts
@@ -32,6 +39,7 @@ import com.example.util.DuplicateAnalyzerUtils
 import com.example.util.Formatters
 import com.example.util.SelectionRangeUtils
 import com.example.util.VaultSecurityUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -42,6 +50,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -76,9 +85,13 @@ data class FileManagerUiState(
     val isVaultUnlocked: Boolean = false,
     val previewFile: FileItem? = null,
     val previewPlaylist: List<FileItem> = emptyList(),
+    val previewAudioAutoAdvance: Boolean = false,
     val previewTextContent: String? = null,
     val isPreviewLoading: Boolean = false,
-    val detailsFile: FileItem? = null
+    val detailsFile: FileItem? = null,
+    val multiDetailsItems: List<FileItem> = emptyList(),
+    val savedPlaylists: List<SavedAudioPlaylist> = emptyList(),
+    val videoPositions: Map<String, Int> = emptyMap()
 ) {
     val activeTab: WorkspaceTab
         get() = tabs.getOrElse(activeTabIndex) { tabs.first() }
@@ -139,6 +152,16 @@ class FileManagerViewModel(
                         refreshCategoryCounts()
                     }
                 }
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepository.savedPlaylistsFlow.collect { playlists ->
+                _uiState.update { it.copy(savedPlaylists = playlists) }
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepository.videoPositionsFlow.collect { positions ->
+                _uiState.update { it.copy(videoPositions = positions) }
             }
         }
     }
@@ -918,10 +941,24 @@ class FileManagerViewModel(
         _uiState.update { it.withClearedSelection() }
     }
 
+    fun clearSelectedItemsKeepingMode() {
+        _uiState.update { state ->
+            state.copy(
+                selectedPaths = emptySet(),
+                isExplicitSelectionMode = true,
+                isRangeSelectMode = false,
+                rangeAnchorPath = null
+            )
+        }
+    }
+
     fun openExternally(item: FileItem) {
         if (item.isDirectory) {
             navigateDirectoryInActiveTab(item.path)
             return
+        }
+        if (item.isAudioPreviewable) {
+            AudioPlaybackController.pause()
         }
         viewModelScope.launch {
             _events.emit(FileManagerEvent.OpenExternal(File(item.path)))
@@ -944,7 +981,8 @@ class FileManagerViewModel(
         val playlist = when {
             item.isImagePreviewable -> currentItems.filter { it.isImagePreviewable }
             item.isVideoPreviewable -> currentItems.filter { it.isVideoPreviewable }
-            item.isAudioPreviewable -> currentItems.filter { it.isAudioPreviewable }
+            // Single audio tap: play only this song and stop automatically when it ends
+            item.isAudioPreviewable -> listOf(item)
             else -> listOf(item)
         }.ifEmpty { listOf(item) }
 
@@ -962,6 +1000,7 @@ class FileManagerViewModel(
                 it.copy(
                     previewFile = item,
                     previewPlaylist = playlist,
+                    previewAudioAutoAdvance = false,
                     previewTextContent = null,
                     isPreviewLoading = false
                 )
@@ -1028,12 +1067,184 @@ class FileManagerViewModel(
         }
     }
 
+    fun reopenActiveAudioPlayer() {
+        val audioState = AudioPlaybackController.state.value
+        val activeItem = audioState.currentItem ?: return
+        _uiState.update {
+            it.copy(
+                previewFile = activeItem,
+                previewPlaylist = audioState.playlist.ifEmpty { listOf(activeItem) },
+                previewAudioAutoAdvance = audioState.autoAdvance,
+                previewTextContent = null,
+                isPreviewLoading = false
+            )
+        }
+    }
+
+    fun playAudioSelection(context: Context, items: List<FileItem>) {
+        val audioItems = items.filter { it.isAudioPreviewable }
+        if (audioItems.isEmpty()) return
+        val first = audioItems.first()
+        val autoAdvance = audioItems.size > 1
+        AudioPlaybackController.playTrack(
+            context = context,
+            item = first,
+            playlist = audioItems,
+            forceRestart = true,
+            autoAdvance = autoAdvance,
+            playlistId = PLAYLIST_ID_UNSAVED,
+            playlistLabel = PLAYLIST_LABEL_UNSAVED
+        )
+        clearSelection()
+        _uiState.update {
+            it.copy(
+                previewFile = first,
+                previewPlaylist = audioItems,
+                previewAudioAutoAdvance = autoAdvance,
+                previewTextContent = null,
+                isPreviewLoading = false
+            )
+        }
+    }
+
+    fun addAudioSelectionToNowPlaying(context: Context, items: List<FileItem>) {
+        val addedCount = AudioPlaybackController.appendToQueue(context, items)
+        clearSelection()
+        if (addedCount > 0) {
+            emitMessage("Đã thêm $addedCount bài vào danh sách đang phát.")
+        } else {
+            emitMessage("Các bài hát này đã có trong danh sách đang phát.")
+        }
+    }
+
+    suspend fun loadAllAudioTracks(): List<FileItem> {
+        val prefs = _uiState.value.preferences
+        val root = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+        return fileRepository.scanByCategory(
+            rootDirectory = root,
+            filter = QuickFilter.AUDIO,
+            showHidden = prefs.showHiddenFiles,
+            sortOption = SortOption.NAME,
+            sortDirection = SortDirection.ASCENDING,
+            maxResults = 1500
+        ).getOrDefault(emptyList())
+    }
+
+    fun resolvePlaylistItems(trackPaths: List<String>): List<FileItem> {
+        return trackPaths.mapNotNull { fileRepository.buildFileItem(it) }
+    }
+
+    fun saveAudioPlaylist(name: String, trackPaths: List<String>, existingId: String? = null) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            emitMessage("Vui lòng nhập tên danh sách phát.")
+            return
+        }
+        if (trackPaths.isEmpty()) {
+            emitMessage("Danh sách phát đang trống.")
+            return
+        }
+        val playlistId = existingId?.takeIf {
+            it.isNotBlank() && it != PLAYLIST_ID_UNSAVED
+        } ?: UUID.randomUUID().toString()
+        viewModelScope.launch {
+            preferencesRepository.saveAudioPlaylist(
+                SavedAudioPlaylist(
+                    id = playlistId,
+                    name = trimmed,
+                    trackPaths = trackPaths.distinct()
+                )
+            )
+            emitMessage("Đã lưu danh sách phát \"$trimmed\".")
+        }
+    }
+
+    fun deleteSavedAudioPlaylist(playlistId: String) {
+        viewModelScope.launch {
+            preferencesRepository.deleteAudioPlaylist(playlistId)
+            emitMessage("Đã xóa danh sách phát.")
+        }
+    }
+
+    fun addTrackToSavedPlaylist(playlistId: String, trackPath: String) {
+        viewModelScope.launch {
+            preferencesRepository.addTracksToAudioPlaylist(playlistId, listOf(trackPath))
+            val name = _uiState.value.savedPlaylists.firstOrNull { it.id == playlistId }?.name
+            emitMessage(if (name != null) "Đã thêm vào \"$name\"." else "Đã thêm vào danh sách phát.")
+        }
+    }
+
+    fun removeTrackFromSavedPlaylist(playlistId: String, trackPath: String) {
+        viewModelScope.launch {
+            preferencesRepository.removeTrackFromAudioPlaylist(playlistId, trackPath)
+        }
+    }
+
+    fun updateSavedPlaylistOrder(playlistId: String, orderedPaths: List<String>) {
+        val existing = _uiState.value.savedPlaylists.firstOrNull { it.id == playlistId } ?: return
+        viewModelScope.launch {
+            preferencesRepository.saveAudioPlaylist(existing.copy(trackPaths = orderedPaths))
+        }
+    }
+
+    fun saveVideoPosition(path: String, positionMs: Int) {
+        viewModelScope.launch {
+            preferencesRepository.saveVideoPosition(path, positionMs)
+        }
+    }
+
+    fun playVideoAsBackgroundAudio(context: Context, videoItem: FileItem, startPositionMs: Int) {
+        AudioPlaybackController.playTrack(
+            context = context,
+            item = videoItem,
+            playlist = listOf(videoItem),
+            forceRestart = true,
+            autoAdvance = false,
+            playlistId = PLAYLIST_ID_UNSAVED,
+            playlistLabel = PLAYLIST_LABEL_UNSAVED,
+            startPositionMs = startPositionMs
+        )
+        closePreview()
+        emitMessage("Đang phát âm thanh nền: \"${videoItem.name}\"")
+    }
+
+    fun saveRotatedImage(item: FileItem, deltaDegrees: Int, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ImageExifUtils.saveRotatedImage(File(item.path), deltaDegrees)
+            }
+            result.fold(
+                onSuccess = {
+                    reloadAllContentTabs()
+                    emitMessage("Đã lưu góc xoay cho \"${item.name}\".")
+                    onDone(true)
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Không thể lưu ảnh đã xoay.")
+                    onDone(false)
+                }
+            )
+        }
+    }
+
     fun showDetails(item: FileItem) {
-        _uiState.update { it.copy(detailsFile = item) }
+        _uiState.update { it.copy(detailsFile = item, multiDetailsItems = emptyList()) }
     }
 
     fun closeDetails() {
         _uiState.update { it.copy(detailsFile = null) }
+    }
+
+    fun showMultiDetails(items: List<FileItem>) {
+        if (items.size == 1) {
+            showDetails(items.first())
+        } else if (items.size > 1) {
+            _uiState.update { it.copy(multiDetailsItems = items, detailsFile = null) }
+        }
+    }
+
+    fun closeMultiDetails() {
+        _uiState.update { it.copy(multiDetailsItems = emptyList()) }
     }
 
     fun createFolder(name: String) {
@@ -1082,12 +1293,156 @@ class FileManagerViewModel(
             fileRepository.renameFile(File(item.path), newName).fold(
                 onSuccess = { renamed ->
                     preferencesRepository.updateFavoritePath(item.path, renamed.absolutePath)
+                    val renamedItem = fileRepository.buildFileItem(renamed.absolutePath)
+                    _uiState.update { state ->
+                        val updatedPlaylist = state.previewPlaylist.map { existing ->
+                            if (existing.path == item.path && renamedItem != null) renamedItem else existing
+                        }
+                        val updatedPreview = if (state.previewFile?.path == item.path && renamedItem != null) {
+                            renamedItem
+                        } else {
+                            state.previewFile
+                        }
+                        state.copy(
+                            previewFile = updatedPreview,
+                            previewPlaylist = updatedPlaylist
+                        )
+                    }
                     clearSelection()
                     reloadAllContentTabs()
                     emitMessage("Đã đổi tên thành \"${renamed.name}\".")
                 },
                 onFailure = { error ->
                     emitMessage(error.message ?: "Đổi tên thất bại.")
+                }
+            )
+        }
+    }
+
+    fun deletePreviewImage(item: FileItem) {
+        viewModelScope.launch {
+            val isPermanent = _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN
+            val result = if (isPermanent) {
+                fileRepository.deleteFilesPermanently(listOf(item.path))
+            } else {
+                fileRepository.moveToTrash(listOf(item.path))
+            }
+            result.fold(
+                onSuccess = {
+                    preferencesRepository.removeFavorites(listOf(item.path))
+                    _uiState.update { state ->
+                        val remaining = state.previewPlaylist.filterNot { it.path == item.path }
+                        val oldIdx = state.previewPlaylist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+                        val nextPreview = if (remaining.isEmpty()) {
+                            null
+                        } else {
+                            remaining[oldIdx.coerceIn(0, remaining.lastIndex)]
+                        }
+                        state.copy(
+                            previewFile = nextPreview,
+                            previewPlaylist = remaining
+                        )
+                    }
+                    reloadAllContentTabs()
+                    refreshStorageAndCounts()
+                    emitMessage(if (isPermanent) "Đã xóa vĩnh viễn \"${item.name}\"." else "Đã chuyển \"${item.name}\" vào Thùng rác.")
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Xóa ảnh thất bại.")
+                }
+            )
+        }
+    }
+
+    suspend fun loadImageAlbumFolders(currentImagePath: String): List<FileItem> {
+        val root = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+        val candidateDirs = LinkedHashMap<String, File>()
+        val picturesDir = File(root, "Pictures")
+        val dcimDir = File(root, "DCIM")
+
+        fun collectChildDirs(parent: File) {
+            if (!parent.exists() || !parent.isDirectory || !parent.canRead()) return
+            candidateDirs.putIfAbsent(parent.absolutePath, parent)
+            parent.listFiles()?.forEach { child ->
+                if (child.isDirectory && !child.name.startsWith(".") && child.canRead()) {
+                    candidateDirs.putIfAbsent(child.absolutePath, child)
+                }
+            }
+        }
+
+        collectChildDirs(picturesDir)
+        collectChildDirs(dcimDir)
+        _uiState.value.preferences.recentMediaFolderPaths.forEach { recentPath ->
+            val f = File(recentPath)
+            if (f.exists() && f.isDirectory && f.canRead()) {
+                candidateDirs.putIfAbsent(f.absolutePath, f)
+            }
+        }
+        File(currentImagePath).parentFile?.let { parent ->
+            if (parent.exists() && parent.isDirectory && parent.canRead()) {
+                candidateDirs.putIfAbsent(parent.absolutePath, parent)
+            }
+        }
+        return candidateDirs.values
+            .mapNotNull { fileRepository.buildFileItem(it.absolutePath) }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    fun addImageToAlbum(
+        item: FileItem,
+        existingFolder: FileItem?,
+        newAlbumName: String?,
+        moveInsteadOfCopy: Boolean
+    ) {
+        viewModelScope.launch {
+            val root = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+            val targetDir: File = if (!newAlbumName.isNullOrBlank()) {
+                val baseParent = File(root, "Pictures").apply { mkdirs() }
+                val created = File(baseParent, newAlbumName.trim())
+                if (!created.exists() && !created.mkdirs()) {
+                    emitMessage("Không thể tạo album \"${newAlbumName.trim()}\".")
+                    return@launch
+                }
+                created
+            } else if (existingFolder != null) {
+                File(existingFolder.path)
+            } else {
+                emitMessage("Vui lòng chọn hoặc tạo một album.")
+                return@launch
+            }
+
+            val op = if (moveInsteadOfCopy) ClipboardOperation.MOVE else ClipboardOperation.COPY
+            fileRepository.pasteFiles(
+                sourcePaths = listOf(item.path),
+                destinationDir = targetDir,
+                operation = op
+            ).fold(
+                onSuccess = { count ->
+                    preferencesRepository.recordRecentMediaFolder(targetDir.absolutePath)
+                    if (moveInsteadOfCopy && count > 0) {
+                        val newFile = File(targetDir, item.name)
+                        if (newFile.exists()) {
+                            preferencesRepository.updateFavoritePath(item.path, newFile.absolutePath)
+                            val updatedItem = fileRepository.buildFileItem(newFile.absolutePath)
+                            if (updatedItem != null) {
+                                _uiState.update { state ->
+                                    state.copy(
+                                        previewFile = if (state.previewFile?.path == item.path) updatedItem else state.previewFile,
+                                        previewPlaylist = state.previewPlaylist.map {
+                                            if (it.path == item.path) updatedItem else it
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    reloadAllContentTabs()
+                    refreshCategoryCounts()
+                    val verb = if (moveInsteadOfCopy) "Đã di chuyển" else "Đã thêm"
+                    emitMessage("$verb \"${item.name}\" vào album \"${targetDir.name}\".")
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Không thể thêm ảnh vào album.")
                 }
             )
         }
@@ -1348,6 +1703,41 @@ class FileManagerViewModel(
 
     fun setFolderColor(preset: FolderColorPreset) {
         viewModelScope.launch { preferencesRepository.setFolderColor(preset) }
+    }
+
+    fun getEditableWallpaperFile(): File? {
+        return preferencesRepository.getEditableWallpaperFile(_uiState.value.preferences.customWallpaperPath)
+    }
+
+    fun saveCroppedWallpaper(
+        sourceBitmap: Bitmap,
+        frameAspect: Float,
+        zoom: Float,
+        panXFraction: Float,
+        panYFraction: Float,
+        persistAsSource: Boolean,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            preferencesRepository.saveOptimizedWallpaper(
+                sourceBitmap = sourceBitmap,
+                frameAspect = frameAspect,
+                zoom = zoom,
+                panXFraction = panXFraction,
+                panYFraction = panYFraction,
+                persistAsSource = persistAsSource
+            ).fold(
+                onSuccess = { saved ->
+                    val sizeText = Formatters.formatFileSize(saved.fileSizeBytes)
+                    emitMessage("Đã tối ưu & áp dụng nền (${saved.width}×${saved.height} • $sizeText).")
+                    onComplete(true)
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Không thể lưu hình nền.")
+                    onComplete(false)
+                }
+            )
+        }
     }
 
     fun setCustomWallpaper(uri: Uri) {
