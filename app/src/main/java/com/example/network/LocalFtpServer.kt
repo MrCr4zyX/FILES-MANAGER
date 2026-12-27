@@ -15,6 +15,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -52,8 +53,10 @@ class LocalFtpServer(
         require(rootDir.exists() && rootDir.isDirectory) {
             "Thư mục gốc không tồn tại: ${rootDir.absolutePath}"
         }
-        val socket = ServerSocket(settings.sanitizedPort)
-        socket.reuseAddress = true
+        val socket = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(settings.sanitizedPort))
+        }
         serverSocket = socket
         boundPort = socket.localPort
 

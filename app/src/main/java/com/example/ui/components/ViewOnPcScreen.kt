@@ -83,6 +83,7 @@ import com.example.network.WifiNetworkStatus
 import com.example.network.WifiNetworkUtils
 import com.example.service.ViewOnPcRuntimeState
 import com.example.util.Formatters
+import kotlinx.coroutines.launch
 import java.io.File
 
 @Composable
@@ -97,12 +98,24 @@ fun ViewOnPcScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var wifiStatus by remember { mutableStateOf(WifiNetworkUtils.detectNetworkStatus(context)) }
+    var wifiStatus by remember {
+        mutableStateOf(
+            WifiNetworkStatus(
+                isWifiConnected = false,
+                isAnyLanConnected = false,
+                ipAddress = null,
+                statusLabelVi = "Đang kiểm tra mạng..."
+            )
+        )
+    }
     var showSettingsPage by rememberSaveable { mutableStateOf(false) }
     var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
+    val uiScope = androidx.compose.runtime.rememberCoroutineScope()
 
     LaunchedEffect(runtimeState.isRunning) {
-        wifiStatus = WifiNetworkUtils.detectNetworkStatus(context)
+        wifiStatus = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            WifiNetworkUtils.detectNetworkStatus(context)
+        }
     }
 
     if (showSettingsPage) {
@@ -156,8 +169,12 @@ fun ViewOnPcScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = {
-                            wifiStatus = WifiNetworkUtils.detectNetworkStatus(context)
-                            onShowMessage("Đã cập nhật trạng thái Wi-Fi")
+                            uiScope.launch {
+                                wifiStatus = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    WifiNetworkUtils.detectNetworkStatus(context)
+                                }
+                                onShowMessage("Đã cập nhật trạng thái Wi-Fi")
+                            }
                         },
                         modifier = Modifier.testTag("view_on_pc_refresh_wifi_button")
                     ) {
@@ -414,6 +431,7 @@ fun ViewOnPcScreen(
             // Primary Turn On / Turn Off Button
             Button(
                 onClick = onToggleServer,
+                enabled = !runtimeState.isTransitioning,
                 shape = RoundedCornerShape(28.dp),
                 colors = if (runtimeState.isRunning) {
                     ButtonDefaults.buttonColors(
@@ -429,7 +447,11 @@ fun ViewOnPcScreen(
                     .testTag("view_on_pc_toggle_button")
             ) {
                 Text(
-                    text = if (runtimeState.isRunning) "Tắt máy chủ" else "Bật máy chủ",
+                    text = when {
+                        runtimeState.isTransitioning -> "Đang xử lý..."
+                        runtimeState.isRunning -> "Tắt máy chủ"
+                        else -> "Bật máy chủ"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )

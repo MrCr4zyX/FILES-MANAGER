@@ -50,6 +50,7 @@ object AudioPlaybackController {
     private var metadataJob: Job? = null
     private var playlistMetaJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var playSessionToken: Long = 0L
     private var wasPlayingBeforeTransientLoss = false
     private var audioFocusRequest: AudioFocusRequest? = null
 
@@ -119,6 +120,8 @@ object AudioPlaybackController {
 
         releaseMediaPlayer()
         metadataJob?.cancel()
+        val sessionToken = ++playSessionToken
+        val expectedPath = item.path
 
         val cachedMeta = existing.trackMetadataCache[item.path]
         val fallbackTitle = cachedMeta?.title ?: item.name.substringBeforeLast('.').ifBlank { item.name }
@@ -156,7 +159,7 @@ object AudioPlaybackController {
 
         metadataJob = scope.launch {
             val loaded = withContext(Dispatchers.IO) { extractTrackMetadata(item) }
-            if (_state.value.currentItem?.path == item.path) {
+            if (sessionToken == playSessionToken && _state.value.currentItem?.path == expectedPath) {
                 _state.update {
                     it.copy(
                         title = loaded.title,
@@ -191,7 +194,9 @@ object AudioPlaybackController {
             player.setDataSource(ctx, Uri.fromFile(File(item.path)))
             player.isLooping = _state.value.repeatMode == RepeatMode.REPEAT_ONE
             player.setOnPreparedListener { mp ->
-                if (mediaPlayer !== mp) return@setOnPreparedListener
+                if (mediaPlayer !== mp || sessionToken != playSessionToken || _state.value.currentItem?.path != expectedPath) {
+                    return@setOnPreparedListener
+                }
                 val granted = requestAudioFocus(ctx)
                 val duration = mp.duration.coerceAtLeast(0)
                 if (startPositionMs in 1 until duration) {
@@ -218,7 +223,9 @@ object AudioPlaybackController {
                 AudioPlaybackService.startOrUpdate(ctx)
             }
             player.setOnCompletionListener { mp ->
-                if (mediaPlayer !== mp) return@setOnCompletionListener
+                if (mediaPlayer !== mp || sessionToken != playSessionToken || _state.value.currentItem?.path != expectedPath) {
+                    return@setOnCompletionListener
+                }
                 val current = _state.value
                 if (current.sleepAfterCurrentTrack) {
                     _state.update {
@@ -269,7 +276,9 @@ object AudioPlaybackController {
                 }
             }
             player.setOnErrorListener { mp, _, _ ->
-                if (mediaPlayer !== mp) return@setOnErrorListener true
+                if (mediaPlayer !== mp || sessionToken != playSessionToken || _state.value.currentItem?.path != expectedPath) {
+                    return@setOnErrorListener true
+                }
                 stopPositionUpdates()
                 _state.update {
                     it.copy(
@@ -601,6 +610,7 @@ object AudioPlaybackController {
 
     fun stopAndClear(context: Context? = null) {
         val ctx = (context ?: appContext)?.applicationContext
+        playSessionToken++
         wasPlayingBeforeTransientLoss = false
         metadataJob?.cancel()
         playlistMetaJob?.cancel()

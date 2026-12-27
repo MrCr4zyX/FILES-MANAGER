@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -117,13 +118,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -132,10 +133,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -217,7 +220,10 @@ import com.example.viewmodel.FileManagerEvent
 import com.example.viewmodel.FileManagerUiState
 import com.example.viewmodel.FileManagerViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
+import com.example.util.WallpaperImageOptimizer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.random.Random
 
@@ -729,7 +735,8 @@ fun FileManagerApp(
         )
     }
 
-    if (showAppearanceDialog) {
+    val isWallpaperCropperOpen = pendingWallpaperUri != null || pendingWallpaperFile != null
+    if (showAppearanceDialog && !isWallpaperCropperOpen) {
         AppearanceSettingsDialog(
             preferences = state.preferences,
             onDismiss = { showAppearanceDialog = false },
@@ -753,7 +760,7 @@ fun FileManagerApp(
         )
     }
 
-    if (pendingWallpaperUri != null || pendingWallpaperFile != null) {
+    if (isWallpaperCropperOpen) {
         val editingUri = pendingWallpaperUri
         val editingFile = pendingWallpaperFile
         WallpaperCropDialog(
@@ -1011,7 +1018,9 @@ private fun WorkspaceTabPageContent(
                 onDeleteFile = { viewModel.deleteCloudFile(it) },
                 onNativeGoogleSignInSuccess = { email, token -> viewModel.completeNativeGoogleDriveSignIn(email, token) },
                 onNativeGoogleSignInError = { msg, showSha1 -> viewModel.onNativeGoogleSignInError(msg, showSha1) },
+                onOAuthRedirectUri = { uri -> viewModel.handleCloudOAuthRedirect(uri) },
                 onSetAuthenticating = { viewModel.setCloudAuthenticating(it) },
+                onCancelAuthentication = { viewModel.cancelCloudAuthentication() },
                 onDismissGoogleSha1Dialog = { viewModel.dismissGoogleSha1Dialog() },
                 onDismissSetupGuidance = { viewModel.dismissCloudSetupGuidance() }
             )
@@ -1136,16 +1145,32 @@ private fun AtmosphericBackdrop(
     }
 
     if (wallpaperFile != null) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = wallpaperFile,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .then(if (blurDp > 0.5f) Modifier.blur(blurDp.dp) else Modifier)
-            )
+        val lastModified = remember(customWallpaperPath) { wallpaperFile.lastModified() }
+        val blurBucket = (blurDp * 2f).toInt() / 2f
+        val backdropBitmap by produceState<ImageBitmap?>(
+            initialValue = null,
+            key1 = wallpaperFile.absolutePath,
+            key2 = lastModified,
+            key3 = blurBucket
+        ) {
+            value = withContext(Dispatchers.IO) {
+                WallpaperImageOptimizer.loadBackdropBitmap(wallpaperFile, blurBucket)?.asImageBitmap()
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            backdropBitmap?.let { bmp ->
+                Image(
+                    bitmap = bmp,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             val scrimColor = if (isDark) {
                 val alpha = (0.48f + (blurDp / 24f) * 0.24f).coerceIn(0.48f, 0.74f)
                 Color(0xFF070A10).copy(alpha = alpha)

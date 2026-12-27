@@ -88,6 +88,17 @@ object NativeGoogleAuthHelper {
     }
 
     /**
+     * Checks that the user actually kept the Google Drive scope enabled on the
+     * granular OAuth consent screen before saving the session.
+     */
+    fun hasDriveScope(result: AuthorizationResult): Boolean {
+        val required = CloudProvider.GOOGLE_DRIVE.scope
+        return result.grantedScopes.any { granted ->
+            granted == required || granted.equals(required, ignoreCase = true)
+        }
+    }
+
+    /**
      * Returns true when an error from Google Play services indicates the Android OAuth
      * Client ID (package name + SHA-1) or Drive API is not yet configured in Cloud Console.
      */

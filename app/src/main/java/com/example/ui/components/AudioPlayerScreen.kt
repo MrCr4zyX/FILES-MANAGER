@@ -182,26 +182,54 @@ fun BuiltInAudioPlayerScreen(
         }
     }
 
-    LaunchedEffect(item.path, initialPlaylist, initialAutoAdvance) {
+    // Track one-way handoff direction so switching tracks from a folder never ping-pongs
+    // with the previously active track in AudioPlaybackController.
+    var hasSyncedInitialTrack by remember { mutableStateOf(false) }
+    var lastControllerSyncedPath by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(item.path) {
+        // Ignore updates that originated from the controller itself (Next/Prev/Queue tap).
+        if (lastControllerSyncedPath == item.path) {
+            hasSyncedInitialTrack = true
+            return@LaunchedEffect
+        }
+        hasSyncedInitialTrack = false
         AudioPlaybackController.playTrack(
             context = context,
             item = item,
             playlist = initialPlaylist,
             autoAdvance = initialAutoAdvance
         )
+        lastControllerSyncedPath = item.path
+        hasSyncedInitialTrack = true
     }
 
     val activeTrack = audioState.currentItem
-    LaunchedEffect(activeTrack?.path) {
+    LaunchedEffect(activeTrack?.path, hasSyncedInitialTrack) {
+        if (!hasSyncedInitialTrack) return@LaunchedEffect
         if (activeTrack != null && activeTrack.path != item.path) {
+            lastControllerSyncedPath = activeTrack.path
             onSelectItem(activeTrack)
         }
     }
 
-    val effectiveTrack = activeTrack ?: item
-    val effectivePlaylist = audioState.playlist.ifEmpty { initialPlaylist.ifEmpty { listOf(item) } }
-    val displayTitle = audioState.title.ifBlank { effectiveTrack.name.substringBeforeLast('.') }
-    val displayArtist = audioState.artist.ifBlank { "Nghệ sĩ không rõ" }
+    val isControllerAligned = activeTrack?.path == item.path
+    val effectiveTrack = if (isControllerAligned) activeTrack else item
+    val effectivePlaylist = if (isControllerAligned) {
+        audioState.playlist.ifEmpty { initialPlaylist.ifEmpty { listOf(item) } }
+    } else {
+        initialPlaylist.ifEmpty { listOf(item) }
+    }
+    val displayTitle = if (isControllerAligned) {
+        audioState.title.ifBlank { effectiveTrack.name.substringBeforeLast('.') }
+    } else {
+        item.name.substringBeforeLast('.').ifBlank { item.name }
+    }
+    val displayArtist = if (isControllerAligned) {
+        audioState.artist.ifBlank { "Nghệ sĩ không rõ" }
+    } else {
+        "Tệp âm thanh cục bộ"
+    }
 
     // Dialog / menu states
     var showPlayingMenu by remember { mutableStateOf(false) }

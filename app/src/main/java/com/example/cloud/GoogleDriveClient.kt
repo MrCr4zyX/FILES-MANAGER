@@ -42,7 +42,7 @@ class GoogleDriveClient(
                 .build()
             httpClient.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throw IllegalStateException("Google Drive API lỗi HTTP ${res.code}")
+                if (!res.isSuccessful) throwForHttpError(res.code, body, "Google Drive API lỗi")
                 parseAboutJson(body)
             }
         }
@@ -68,7 +68,7 @@ class GoogleDriveClient(
                 .build()
             httpClient.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throw IllegalStateException("Không thể tải danh sách Google Drive (HTTP ${res.code})")
+                if (!res.isSuccessful) throwForHttpError(res.code, body, "Không thể tải danh sách Google Drive")
                 parseFilesJson(body, fallbackParentId = folderId)
             }
         }
@@ -92,7 +92,7 @@ class GoogleDriveClient(
                 .build()
             httpClient.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throw IllegalStateException("Không thể tạo thư mục trên Google Drive (HTTP ${res.code})")
+                if (!res.isSuccessful) throwForHttpError(res.code, body, "Không thể tạo thư mục trên Google Drive")
                 parseSingleFile(JSONObject(body), parentId)
             }
         }
@@ -125,7 +125,7 @@ class GoogleDriveClient(
 
             httpClient.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throw IllegalStateException("Tải lên Google Drive thất bại (HTTP ${res.code})")
+                if (!res.isSuccessful) throwForHttpError(res.code, body, "Tải lên Google Drive thất bại")
                 parseSingleFile(JSONObject(body), parentId)
             }
         }
@@ -149,11 +149,14 @@ class GoogleDriveClient(
             val targetFile = resolveUniqueLocalFile(destinationDir, targetName)
 
             val url = if (exportSpec != null) {
-                "https://www.googleapis.com/drive/v3/files/${item.id}/export".toHttpUrl().newBuilder()
+                "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+                    .addPathSegment(item.id)
+                    .addPathSegment("export")
                     .addQueryParameter("mimeType", exportSpec.exportMimeType)
                     .build()
             } else {
-                "https://www.googleapis.com/drive/v3/files/${item.id}".toHttpUrl().newBuilder()
+                "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+                    .addPathSegment(item.id)
                     .addQueryParameter("alt", "media")
                     .build()
             }
@@ -165,7 +168,7 @@ class GoogleDriveClient(
                 .build()
 
             httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) throw IllegalStateException("Tải xuống Google Drive thất bại (HTTP ${res.code})")
+                if (!res.isSuccessful) throwForHttpError(res.code, res.body?.string().orEmpty(), "Tải xuống Google Drive thất bại")
                 val body = res.body ?: throw IllegalStateException("Không nhận được dữ liệu tệp.")
                 val total = body.contentLength().takeIf { it > 0L } ?: item.sizeBytes
                 var copied = 0L
@@ -200,13 +203,16 @@ class GoogleDriveClient(
         withContext(Dispatchers.IO) {
             runCatching {
                 val payload = JSONObject().put("name", newName.trim()).toString()
+                val url = "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+                    .addPathSegment(fileId)
+                    .build()
                 val req = Request.Builder()
-                    .url("https://www.googleapis.com/drive/v3/files/$fileId")
+                    .url(url)
                     .header("Authorization", "Bearer $accessToken")
                     .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
                     .build()
                 httpClient.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) throw IllegalStateException("Đổi tên trên Google Drive thất bại (HTTP ${res.code})")
+                    if (!res.isSuccessful) throwForHttpError(res.code, res.body?.string().orEmpty(), "Đổi tên trên Google Drive thất bại")
                 }
             }
         }
@@ -214,20 +220,49 @@ class GoogleDriveClient(
     suspend fun deleteFile(accessToken: String, fileId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val url = "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+                    .addPathSegment(fileId)
+                    .build()
                 val req = Request.Builder()
-                    .url("https://www.googleapis.com/drive/v3/files/$fileId")
+                    .url(url)
                     .header("Authorization", "Bearer $accessToken")
                     .delete()
                     .build()
                 httpClient.newCall(req).execute().use { res ->
                     if (!res.isSuccessful && res.code != 204) {
-                        throw IllegalStateException("Xóa tệp trên Google Drive thất bại (HTTP ${res.code})")
+                        throwForHttpError(res.code, res.body?.string().orEmpty(), "Xóa tệp trên Google Drive thất bại")
                     }
                 }
             }
         }
 
     companion object {
+        private fun throwForHttpError(code: Int, body: String, prefix: String): Nothing {
+            val errorObj = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
+            val message = errorObj?.optString("message").orEmpty()
+            val firstReason = errorObj?.optJSONArray("errors")
+                ?.optJSONObject(0)?.optString("reason").orEmpty()
+            when (code) {
+                401 -> throw CloudApiUnauthorizedException(
+                    "Phiên Google Drive đã hết hạn hoặc bị thu hồi. Đang thử làm mới..."
+                )
+                403 -> {
+                    val isApiDisabled = firstReason.equals("accessNotConfigured", ignoreCase = true) ||
+                        message.contains("has not been used in project", ignoreCase = true) ||
+                        message.contains("is disabled", ignoreCase = true)
+                    val detail = when {
+                        isApiDisabled ->
+                            "Google Drive API chưa được bật trong Google Cloud project. Hãy bật Google Drive API rồi thử lại."
+                        firstReason.equals("insufficientPermissions", ignoreCase = true) ->
+                            "Tài khoản chưa cấp đủ quyền truy cập Google Drive. Vui lòng đăng nhập lại và giữ tích chọn quyền Drive."
+                        message.isNotBlank() -> "$prefix: $message"
+                        else -> "$prefix (HTTP 403)"
+                    }
+                    throw CloudApiForbiddenException(detail, isApiDisabled = isApiDisabled)
+                }
+                else -> throw IllegalStateException("$prefix (HTTP $code)")
+            }
+        }
         const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 

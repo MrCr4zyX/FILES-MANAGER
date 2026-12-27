@@ -48,6 +48,7 @@ class PreferencesRepository(private val context: Context) {
         val FAVORITE_PATHS = stringSetPreferencesKey("favorite_paths")
         val RECENT_MEDIA_FOLDERS = stringPreferencesKey("recent_media_folders")
         val RECENT_FILES = stringPreferencesKey("recent_opened_files")
+        val RECENT_HISTORY_CLEARED = booleanPreferencesKey("recent_history_cleared")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
         val SAVED_AUDIO_PLAYLISTS = stringPreferencesKey("saved_audio_playlists_json")
@@ -85,6 +86,7 @@ class PreferencesRepository(private val context: Context) {
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
                 ?: emptyList(),
+            recentHistoryCleared = prefs[Keys.RECENT_HISTORY_CLEARED] ?: false,
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH]?.takeIf { it.isNotBlank() },
             vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false
         )
@@ -285,6 +287,19 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateRecentFilePath(oldPath: String, newPath: String) {
+        context.userPreferencesDataStore.edit { prefs ->
+            val existing = prefs[Keys.RECENT_FILES]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: return@edit
+            if (oldPath !in existing) return@edit
+            val updated = existing.map { if (it == oldPath) newPath else it }.distinct()
+            prefs[Keys.RECENT_FILES] = updated.joinToString("\n")
+        }
+    }
+
     suspend fun removeRecentFiles(paths: Collection<String>) {
         val toRemove = paths.toSet()
         if (toRemove.isEmpty()) return
@@ -301,6 +316,7 @@ class PreferencesRepository(private val context: Context) {
     suspend fun clearRecentFiles() {
         context.userPreferencesDataStore.edit { prefs ->
             prefs.remove(Keys.RECENT_FILES)
+            prefs[Keys.RECENT_HISTORY_CLEARED] = true
         }
     }
 

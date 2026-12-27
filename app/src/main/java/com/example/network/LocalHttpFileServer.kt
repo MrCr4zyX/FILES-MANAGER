@@ -14,6 +14,7 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -47,8 +48,10 @@ class LocalHttpFileServer(
         require(rootDir.exists() && rootDir.isDirectory) {
             "Thư mục gốc không tồn tại."
         }
-        val socket = ServerSocket(settings.webPort)
-        socket.reuseAddress = true
+        val socket = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(settings.webPort))
+        }
         serverSocket = socket
         boundPort = socket.localPort
 

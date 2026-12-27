@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -42,8 +41,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LockOpen
@@ -66,6 +63,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,12 +73,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.model.CategoryCounts
 import com.example.model.FileCategory
 import com.example.model.FileItem
@@ -127,9 +127,9 @@ fun OverviewScreen(
     onOpenAppearanceSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var recentExpanded by rememberSaveable { mutableStateOf(true) }
     var toolsExpanded by rememberSaveable { mutableStateOf(true) }
     var bookmarksExpanded by rememberSaveable { mutableStateOf(true) }
+    var recentExpanded by rememberSaveable { mutableStateOf(true) }
     var isEditingBookmarks by rememberSaveable { mutableStateOf(false) }
 
     Box(
@@ -164,41 +164,6 @@ fun OverviewScreen(
                         onGrantClick = onRequestAllFilesPermission,
                         onPersonalSpaceClick = onOpenPersonalSpaceTab
                     )
-                }
-            }
-
-            if (recentFiles.isNotEmpty()) {
-                item(key = "recent_files_section_card") {
-                    CollapsibleSectionCard(
-                        title = "Tệp gần đây (${recentFiles.size})",
-                        expanded = recentExpanded,
-                        onToggleExpand = { recentExpanded = !recentExpanded },
-                        headerAction = if (hasRecordedRecentHistory) {
-                            {
-                                TextButton(
-                                    onClick = onClearRecentHistory,
-                                    modifier = Modifier.testTag("recent_files_clear_button")
-                                ) {
-                                    Text("Xóa lịch sử", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        cardTag = "recent_files_section_card"
-                    ) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(horizontal = 4.dp)
-                        ) {
-                            items(recentFiles, key = { it.path }) { item ->
-                                RecentFileChipCard(
-                                    item = item,
-                                    onClick = { onOpenFileOrFolder(item) }
-                                )
-                            }
-                        }
-                    }
                 }
             }
 
@@ -258,13 +223,13 @@ fun OverviewScreen(
                             onClick = onOpenAppearanceSettings
                         )
                     )
-                    ToolGrid(items = tools, columns = 4)
+                    ToolGrid(items = tools, columns = 2, showCardStyle = true)
                 }
             }
 
             item(key = "bookmarks_section_card") {
                 CollapsibleSectionCard(
-                    title = "Dấu trang",
+                    title = "Bookmarks",
                     expanded = bookmarksExpanded,
                     onToggleExpand = { bookmarksExpanded = !bookmarksExpanded },
                     headerAction = if (favorites.isNotEmpty()) {
@@ -370,6 +335,37 @@ fun OverviewScreen(
                 }
             }
 
+            if (recentFiles.isNotEmpty()) {
+                item(key = "recent_files_section_card") {
+                    CollapsibleSectionCard(
+                        title = "Tệp gần đây (${recentFiles.size})",
+                        expanded = recentExpanded,
+                        onToggleExpand = { recentExpanded = !recentExpanded },
+                        headerAction = {
+                            TextButton(
+                                onClick = onClearRecentHistory,
+                                modifier = Modifier.testTag("recent_files_clear_button")
+                            ) {
+                                Text("Xóa lịch sử", style = MaterialTheme.typography.labelMedium)
+                            }
+                        },
+                        cardTag = "recent_files_section_card"
+                    ) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) {
+                            items(recentFiles, key = { it.path }) { item ->
+                                RecentFileChipCard(
+                                    item = item,
+                                    onClick = { onOpenFileOrFolder(item) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "bottom_spacer") {
                 Spacer(modifier = Modifier.height(72.dp))
             }
@@ -382,12 +378,25 @@ private fun RecentFileChipCard(
     item: FileItem,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    val imageRequest = remember(item.path, item.lastModified) {
+        if (item.isImagePreviewable) {
+            ImageRequest.Builder(context)
+                .data(File(item.path))
+                .size(120, 120)
+                .crossfade(true)
+                .build()
+        } else {
+            null
+        }
+    }
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier
-            .width(146.dp)
+            .width(164.dp)
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag("recent_file_card")
@@ -397,18 +406,18 @@ private fun RecentFileChipCard(
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(9.dp))
                     .background(MaterialTheme.colorScheme.surface),
                 contentAlignment = Alignment.Center
             ) {
-                if (item.isImagePreviewable) {
+                if (imageRequest != null) {
                     AsyncImage(
-                        model = File(item.path),
+                        model = imageRequest,
                         contentDescription = item.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -427,11 +436,14 @@ private fun RecentFileChipCard(
                         imageVector = icon,
                         contentDescription = null,
                         tint = tint,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = item.name,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
@@ -728,52 +740,88 @@ private data class ToolActionItem(
 @Composable
 private fun ToolGrid(
     items: List<ToolActionItem>,
-    columns: Int
+    columns: Int,
+    showCardStyle: Boolean = false
 ) {
     val rows = items.chunked(columns)
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val spacing = if (showCardStyle) 8.dp else 6.dp
+    Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
         rows.forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(spacing)
             ) {
                 rowItems.forEach { tool ->
                     Box(modifier = Modifier.weight(1f)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    if (tool.removable && tool.onRemove != null) {
-                                        tool.onRemove.invoke()
-                                    } else {
-                                        tool.onClick()
-                                    }
+                        val itemShape = RoundedCornerShape(10.dp)
+                        val rowModifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(itemShape)
+                            .then(
+                                if (showCardStyle) {
+                                    Modifier
+                                        .background(
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                                        )
+                                        .border(
+                                            width = 0.6.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                            shape = itemShape
+                                        )
+                                } else {
+                                    Modifier
                                 }
-                                .padding(horizontal = 6.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (tool.removable) Icons.Filled.Close else tool.icon,
-                                contentDescription = if (tool.removable) "Gỡ dấu trang ${tool.label}" else tool.label,
-                                tint = if (tool.removable) MaterialTheme.colorScheme.error else tool.tint,
-                                modifier = Modifier.size(20.dp)
                             )
+                            .clickable {
+                                if (tool.removable && tool.onRemove != null) {
+                                    tool.onRemove.invoke()
+                                } else {
+                                    tool.onClick()
+                                }
+                            }
+                            .padding(
+                                horizontal = if (showCardStyle) 10.dp else 6.dp,
+                                vertical = if (showCardStyle) 12.dp else 10.dp
+                            )
+                        Row(
+                            modifier = rowModifier,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (showCardStyle) 10.dp else 8.dp)
+                        ) {
+                            if (showCardStyle) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(tool.tint.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (tool.removable) Icons.Filled.Close else tool.icon,
+                                        contentDescription = if (tool.removable) "Gỡ dấu trang ${tool.label}" else tool.label,
+                                        tint = if (tool.removable) MaterialTheme.colorScheme.error else tool.tint,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = if (tool.removable) Icons.Filled.Close else tool.icon,
+                                    contentDescription = if (tool.removable) "Gỡ dấu trang ${tool.label}" else tool.label,
+                                    tint = if (tool.removable) MaterialTheme.colorScheme.error else tool.tint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                             Text(
                                 text = tool.label,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = if (showCardStyle) 13.5.sp else 14.sp,
+                                    fontWeight = if (showCardStyle) FontWeight.Medium else FontWeight.Normal
+                                ),
                                 color = if (tool.removable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .basicMarquee(
-                                        iterations = Int.MAX_VALUE,
-                                        initialDelayMillis = 1200,
-                                        repeatDelayMillis = 1800,
-                                        velocity = 28.dp
-                                    )
+                                maxLines = if (showCardStyle) 2 else 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }

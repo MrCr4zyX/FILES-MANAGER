@@ -170,6 +170,10 @@ class FileManagerViewModel(
     private var analyzerJob: Job? = null
     private var analyzerOverviewJob: Job? = null
     private var activeTransferJob: Job? = null
+    private var recentFilesJob: Job? = null
+    private var favoritesJob: Job? = null
+    private var lastFavoritePaths: Set<String>? = null
+    private var lastRecentQueryKey: Triple<List<String>, Boolean, Boolean>? = null
 
     init {
         observePreferences()
@@ -181,8 +185,22 @@ class FileManagerViewModel(
             preferencesRepository.preferencesFlow.collect { prefs ->
                 val previous = _uiState.value.preferences
                 _uiState.update { it.copy(preferences = prefs) }
-                refreshFavorites(prefs.favoritePaths)
-                refreshRecentFiles(prefs.recentFilePaths)
+                if (prefs.favoritePaths != lastFavoritePaths) {
+                    lastFavoritePaths = prefs.favoritePaths
+                    refreshFavorites(prefs.favoritePaths)
+                }
+                val recentKey = Triple(
+                    prefs.recentFilePaths,
+                    prefs.showHiddenFiles,
+                    prefs.recentHistoryCleared
+                )
+                if (recentKey != lastRecentQueryKey) {
+                    lastRecentQueryKey = recentKey
+                    refreshRecentFiles(
+                        recordedPaths = prefs.recentFilePaths,
+                        historyCleared = prefs.recentHistoryCleared
+                    )
+                }
 
                 val sortingOrHiddenChanged = previous.sortOption != prefs.sortOption ||
                     previous.sortDirection != prefs.sortDirection ||
@@ -277,7 +295,11 @@ class FileManagerViewModel(
             refreshCategoryCounts()
             reloadTabById(_uiState.value.activeTab.id)
             refreshFavorites(_uiState.value.preferences.favoritePaths)
-            refreshRecentFiles(_uiState.value.preferences.recentFilePaths)
+            val currentPrefs = _uiState.value.preferences
+            refreshRecentFiles(
+                recordedPaths = currentPrefs.recentFilePaths,
+                historyCleared = currentPrefs.recentHistoryCleared
+            )
         }
     }
 
@@ -620,25 +642,28 @@ class FileManagerViewModel(
 
     fun toggleViewOnPcServer() {
         val state = _uiState.value
-        if (state.viewOnPcRuntime.isRunning) {
-            ViewOnPcServerController.stopServer(appContext)
-            emitMessage("Đã tắt máy chủ Xem trên PC")
-            return
-        }
-        val fallbackRoot = File(state.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
-        val result = ViewOnPcServerController.startServer(
-            context = appContext,
-            settings = state.viewOnPcSettings,
-            fallbackRootDir = fallbackRoot
-        )
-        result.fold(
-            onSuccess = { started ->
-                emitMessage("Đã bật máy chủ: ${started.ftpAddress ?: ""}")
-            },
-            onFailure = { err ->
-                emitMessage(err.message ?: "Không thể khởi chạy máy chủ Wi-Fi.")
+        if (state.viewOnPcRuntime.isTransitioning) return
+        viewModelScope.launch {
+            if (state.viewOnPcRuntime.isRunning) {
+                ViewOnPcServerController.stopServerAsync(appContext)
+                emitMessage("Đã tắt máy chủ Xem trên PC")
+                return@launch
             }
-        )
+            val fallbackRoot = File(state.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+            val result = ViewOnPcServerController.startServer(
+                context = appContext,
+                settings = state.viewOnPcSettings,
+                fallbackRootDir = fallbackRoot
+            )
+            result.fold(
+                onSuccess = { started ->
+                    emitMessage("Đã bật máy chủ: ${started.ftpAddress ?: ""}")
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Không thể khởi chạy máy chủ Wi-Fi.")
+                }
+            )
+        }
     }
 
     fun updateViewOnPcSettings(settings: ViewOnPcSettings) {
@@ -732,15 +757,29 @@ class FileManagerViewModel(
                     refreshCloudDrive()
                 },
                 onFailure = { err ->
+                    val showSetup = err is com.example.cloud.CloudApiForbiddenException && err.isApiDisabled
                     _uiState.update { state ->
                         state.copy(
                             cloudDriveState = state.cloudDriveState.copy(
                                 isAuthenticating = false,
-                                errorMessage = err.message ?: "Không thể tải thông tin tài khoản Google Drive."
+                                errorMessage = err.message ?: "Không thể tải thông tin tài khoản Google Drive.",
+                                showGoogleSha1Dialog = showSetup
                             )
                         )
                     }
                 }
+            )
+        }
+    }
+
+    fun cancelCloudAuthentication() {
+        cloudDriveRepository.cancelPendingOAuth()
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    isAuthenticating = false,
+                    errorMessage = null
+                )
             )
         }
     }
@@ -826,27 +865,30 @@ class FileManagerViewModel(
     }
 
     fun disconnectCloudAccount(accountId: String) {
-        cloudDriveRepository.disconnectAccount(accountId)
-        val remaining = cloudDriveRepository.accounts.value
-        val next = remaining.firstOrNull()
-        _uiState.update { state ->
-            state.copy(
-                cloudDriveState = state.cloudDriveState.copy(
-                    accounts = remaining,
-                    activeAccountId = next?.id,
-                    breadcrumbs = if (next != null) {
-                        listOf(CloudBreadcrumb(next.provider.rootFolderId, next.provider.displayName))
-                    } else {
-                        listOf(CloudBreadcrumb("root", "Thư mục gốc"))
-                    },
-                    items = emptyList(),
-                    searchQuery = "",
-                    errorMessage = null
+        viewModelScope.launch {
+            cloudDriveRepository.disconnectAccount(accountId)
+            val remaining = cloudDriveRepository.accounts.value
+            val next = remaining.firstOrNull()
+            _uiState.update { state ->
+                state.copy(
+                    cloudDriveState = state.cloudDriveState.copy(
+                        accounts = remaining,
+                        activeAccountId = next?.id,
+                        breadcrumbs = if (next != null) {
+                            listOf(CloudBreadcrumb(next.provider.rootFolderId, next.provider.displayName))
+                        } else {
+                            listOf(CloudBreadcrumb("root", "Thư mục gốc"))
+                        },
+                        items = emptyList(),
+                        searchQuery = "",
+                        isAuthenticating = false,
+                        errorMessage = null
+                    )
                 )
-            )
+            }
+            emitMessage("Đã ngắt kết nối tài khoản Cloud Drive")
+            if (next != null) refreshCloudDrive()
         }
-        emitMessage("Đã ngắt kết nối tài khoản Cloud Drive")
-        if (next != null) refreshCloudDrive()
     }
 
     fun refreshCloudDrive() {
@@ -1215,6 +1257,7 @@ class FileManagerViewModel(
             fileRepository.cleanJunkPaths(selected).fold(
                 onSuccess = { (deletedCount, freedBytes) ->
                     preferencesRepository.removeFavorites(selected)
+                    preferencesRepository.removeRecentFiles(selected)
                     _uiState.update { state ->
                         val remainingGroups = DuplicateAnalyzerUtils.pruneCleanerGroups(
                             groups = state.cleanerState.groups,
@@ -1228,6 +1271,7 @@ class FileManagerViewModel(
                             )
                         }
                         state.copy(
+                            recentFiles = state.recentFiles.filterNot { it.path in selected },
                             cleanerState = state.cleanerState.copy(
                                 isCleaning = false,
                                 groups = remainingGroups,
@@ -1716,6 +1760,21 @@ class FileManagerViewModel(
     }
 
     fun clearRecentFilesHistory() {
+        recentFilesJob?.cancel()
+        lastRecentQueryKey = Triple(
+            emptyList(),
+            _uiState.value.preferences.showHiddenFiles,
+            true
+        )
+        _uiState.update { state ->
+            state.copy(
+                recentFiles = emptyList(),
+                preferences = state.preferences.copy(
+                    recentFilePaths = emptyList(),
+                    recentHistoryCleared = true
+                )
+            )
+        }
         viewModelScope.launch {
             preferencesRepository.clearRecentFiles()
             emitMessage("Đã xóa lịch sử tệp mở gần đây.")
@@ -1723,7 +1782,8 @@ class FileManagerViewModel(
     }
 
     private fun recordOpenedFile(path: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!File(path).exists()) return@launch
             preferencesRepository.recordRecentFile(path)
         }
     }
@@ -2059,6 +2119,7 @@ class FileManagerViewModel(
             fileRepository.renameFile(File(item.path), newName).fold(
                 onSuccess = { renamed ->
                     preferencesRepository.updateFavoritePath(item.path, renamed.absolutePath)
+                    preferencesRepository.updateRecentFilePath(item.path, renamed.absolutePath)
                     val renamedItem = fileRepository.buildFileItem(renamed.absolutePath)
                     _uiState.update { state ->
                         val updatedPlaylist = state.previewPlaylist.map { existing ->
@@ -2069,9 +2130,13 @@ class FileManagerViewModel(
                         } else {
                             state.previewFile
                         }
+                        val updatedRecent = state.recentFiles.map { existing ->
+                            if (existing.path == item.path && renamedItem != null) renamedItem else existing
+                        }
                         state.copy(
                             previewFile = updatedPreview,
-                            previewPlaylist = updatedPlaylist
+                            previewPlaylist = updatedPlaylist,
+                            recentFiles = updatedRecent
                         )
                     }
                     clearSelection()
@@ -2096,6 +2161,8 @@ class FileManagerViewModel(
             result.fold(
                 onSuccess = {
                     preferencesRepository.removeFavorites(listOf(item.path))
+                    preferencesRepository.removeRecentFiles(listOf(item.path))
+                    recentFilesJob?.cancel()
                     _uiState.update { state ->
                         val remaining = state.previewPlaylist.filterNot { it.path == item.path }
                         val oldIdx = state.previewPlaylist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
@@ -2106,9 +2173,15 @@ class FileManagerViewModel(
                         }
                         state.copy(
                             previewFile = nextPreview,
-                            previewPlaylist = remaining
+                            previewPlaylist = remaining,
+                            recentFiles = state.recentFiles.filterNot { it.path == item.path }
                         )
                     }
+                    val currentPrefs = _uiState.value.preferences
+                    refreshRecentFiles(
+                        recordedPaths = currentPrefs.recentFilePaths.filterNot { it == item.path },
+                        historyCleared = currentPrefs.recentHistoryCleared
+                    )
                     reloadAllContentTabs()
                     refreshStorageAndCounts()
                     emitMessage(if (isPermanent) "Đã xóa vĩnh viễn \"${item.name}\"." else "Đã chuyển \"${item.name}\" vào Thùng rác.")
@@ -2408,6 +2481,8 @@ class FileManagerViewModel(
                     val deletedSet = paths.toSet()
                     val isPermanentDelete = permanent || _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN
                     preferencesRepository.removeFavorites(paths)
+                    preferencesRepository.removeRecentFiles(paths)
+                    recentFilesJob?.cancel()
                     _uiState.update { state ->
                         val prunedAnalysis = state.comprehensiveAnalysis?.let { current ->
                             DuplicateAnalyzerUtils.pruneAnalysisAfterDeletion(
@@ -2421,6 +2496,7 @@ class FileManagerViewModel(
                             deletedPaths = deletedSet
                         )
                         state.copy(
+                            recentFiles = state.recentFiles.filterNot { it.path in deletedSet },
                             comprehensiveAnalysis = prunedAnalysis,
                             analyzerStats = prunedAnalysis?.folderStats ?: state.analyzerStats,
                             cleanerState = state.cleanerState.copy(
@@ -2429,6 +2505,11 @@ class FileManagerViewModel(
                             )
                         )
                     }
+                    val currentPrefs = _uiState.value.preferences
+                    refreshRecentFiles(
+                        recordedPaths = currentPrefs.recentFilePaths.filterNot { it in deletedSet },
+                        historyCleared = currentPrefs.recentHistoryCleared
+                    )
                     clearSelection()
                     reloadAllContentTabs()
                     refreshStorageAndCounts()
@@ -2601,8 +2682,10 @@ class FileManagerViewModel(
                             preferencesRepository.removeFavorites(sourcePaths)
                             preferencesRepository.removeRecentFiles(sourcePaths)
                         }
+                        val movedSet = if (operation == ClipboardOperation.MOVE) sourcePaths.toSet() else emptySet()
                         _uiState.update { state ->
                             state.copy(
+                                recentFiles = if (movedSet.isEmpty()) state.recentFiles else state.recentFiles.filterNot { it.path in movedSet },
                                 operationProgress = null,
                                 clipboard = if (clearClipboardOnFinish) null else state.clipboard
                             )
@@ -2658,8 +2741,14 @@ class FileManagerViewModel(
         viewModelScope.launch { preferencesRepository.setAtmosphericBackground(enabled) }
     }
 
+    private var blurSaveJob: Job? = null
+
     fun setBackgroundBlurDp(blurDp: Float) {
-        viewModelScope.launch { preferencesRepository.setBackgroundBlurDp(blurDp) }
+        val rounded = kotlin.math.round(blurDp).coerceIn(0f, 24f)
+        blurSaveJob?.cancel()
+        blurSaveJob = viewModelScope.launch {
+            preferencesRepository.setBackgroundBlurDp(rounded)
+        }
     }
 
     fun setFolderColor(preset: FolderColorPreset) {
@@ -2820,20 +2909,30 @@ class FileManagerViewModel(
     }
 
     private fun refreshFavorites(paths: Set<String>) {
-        viewModelScope.launch {
+        favoritesJob?.cancel()
+        favoritesJob = viewModelScope.launch {
             val resolved = fileRepository.resolveFavorites(paths)
             _uiState.update { it.copy(favorites = resolved) }
         }
     }
 
-    private fun refreshRecentFiles(recordedPaths: List<String>) {
-        viewModelScope.launch {
+    private fun refreshRecentFiles(
+        recordedPaths: List<String>,
+        historyCleared: Boolean = _uiState.value.preferences.recentHistoryCleared
+    ) {
+        recentFilesJob?.cancel()
+        if (historyCleared && recordedPaths.isEmpty()) {
+            _uiState.update { it.copy(recentFiles = emptyList()) }
+            return
+        }
+        recentFilesJob = viewModelScope.launch {
             val root = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
             val resolved = fileRepository.resolveRecentFiles(
                 recordedPaths = recordedPaths,
                 fallbackRoot = root,
                 showHidden = _uiState.value.preferences.showHiddenFiles,
-                limit = 12
+                limit = 12,
+                allowFallbackScan = !historyCleared
             )
             _uiState.update { it.copy(recentFiles = resolved) }
         }

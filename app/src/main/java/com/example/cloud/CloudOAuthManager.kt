@@ -75,6 +75,7 @@ class CloudOAuthManager(
             .putString(KEY_PENDING_PROVIDER, provider.id)
             .putString(KEY_PENDING_STATE, state)
             .putString(KEY_PENDING_VERIFIER, verifier)
+            .putLong(KEY_PENDING_CREATED_AT, System.currentTimeMillis())
             .apply()
 
         PendingOAuthRequest(
@@ -87,6 +88,26 @@ class CloudOAuthManager(
 
     suspend fun handleRedirectUri(uri: Uri): Result<Pair<CloudProvider, CloudTokenBundle>> = withContext(Dispatchers.IO) {
         runCatching {
+            val expectedState = prefs.getString(KEY_PENDING_STATE, null)
+            val verifier = prefs.getString(KEY_PENDING_VERIFIER, null)
+            val pendingProviderId = prefs.getString(KEY_PENDING_PROVIDER, null)
+            val createdAt = prefs.getLong(KEY_PENDING_CREATED_AT, 0L)
+            val returnedState = uri.getQueryParameter("state")
+
+            // Verify CSRF state first so a stray/spoofed intent cannot abort a legitimate login flow.
+            if (expectedState.isNullOrBlank() || returnedState.isNullOrBlank() || !MessageDigest.isEqual(
+                    expectedState.toByteArray(Charsets.UTF_8),
+                    returnedState.toByteArray(Charsets.UTF_8)
+                )
+            ) {
+                throw SecurityException("Mã xác nhận phiên OAuth không hợp lệ hoặc đã hết hạn.")
+            }
+
+            if (createdAt <= 0L || (System.currentTimeMillis() - createdAt) > PENDING_OAUTH_TTL_MILLIS) {
+                clearPendingAuth()
+                throw IllegalStateException("Phiên đăng nhập OAuth đã hết hạn. Vui lòng thử lại.")
+            }
+
             val error = uri.getQueryParameter("error")
             if (!error.isNullOrBlank()) {
                 val desc = uri.getQueryParameter("error_description") ?: error
@@ -95,32 +116,27 @@ class CloudOAuthManager(
             }
 
             val code = uri.getQueryParameter("code")
-                ?: throw IllegalArgumentException("Thiếu mã xác thực OAuth.")
-            val returnedState = uri.getQueryParameter("state")
-                ?: throw IllegalArgumentException("Thiếu tham số state OAuth.")
-
-            val expectedState = prefs.getString(KEY_PENDING_STATE, null)
-            val verifier = prefs.getString(KEY_PENDING_VERIFIER, null)
-            val pendingProviderId = prefs.getString(KEY_PENDING_PROVIDER, null)
-
-            if (expectedState.isNullOrBlank() || !MessageDigest.isEqual(
-                    expectedState.toByteArray(Charsets.UTF_8),
-                    returnedState.toByteArray(Charsets.UTF_8)
-                )
-            ) {
+            if (code.isNullOrBlank()) {
                 clearPendingAuth()
-                throw SecurityException("Mã xác nhận phiên OAuth không hợp lệ.")
+                throw IllegalArgumentException("Thiếu mã xác thực OAuth.")
             }
 
             val provider = CloudProvider.fromId(pendingProviderId)
                 ?: CloudProvider.fromId(uri.pathSegments.firstOrNull())
                 ?: throw IllegalArgumentException("Không xác định được nhà cung cấp Cloud Drive.")
-            val codeVerifier = verifier ?: throw IllegalStateException("Phiên PKCE đã hết hạn.")
+            val codeVerifier = verifier ?: run {
+                clearPendingAuth()
+                throw IllegalStateException("Phiên PKCE đã hết hạn.")
+            }
 
             clearPendingAuth()
             val bundle = exchangeAuthorizationCode(provider, code, codeVerifier).getOrThrow()
             provider to bundle
         }
+    }
+
+    fun cancelPendingAuthorization() {
+        clearPendingAuth()
     }
 
     suspend fun exchangeAuthorizationCode(
@@ -192,7 +208,18 @@ class CloudOAuthManager(
             httpClient.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("Phiên đăng nhập ${provider.displayName} đã hết hạn. Vui lòng đăng nhập lại.")
+                    val errorCode = runCatching { JSONObject(bodyStr).optString("error") }.getOrNull().orEmpty()
+                    if (response.code == 401 || errorCode.equals("invalid_grant", ignoreCase = true)) {
+                        throw CloudApiUnauthorizedException(
+                            "Phiên đăng nhập ${provider.displayName} đã hết hạn. Vui lòng đăng nhập lại."
+                        )
+                    }
+                    val detail = runCatching { JSONObject(bodyStr).optString("error_description") }
+                        .getOrNull()?.takeIf { it.isNotBlank() }
+                    throw IllegalStateException(
+                        "Không thể làm mới phiên ${provider.displayName} (HTTP ${response.code})" +
+                            (detail?.let { ": $it" } ?: ".")
+                    )
                 }
                 parseTokenResponse(bodyStr, previousRefreshToken = refreshToken)
             }
@@ -247,9 +274,12 @@ class CloudOAuthManager(
             .put("expiresAt", tokens.expiresAtMillis)
             .toString()
 
+        val encrypted = encryptString(tokenJson)
+            ?: throw IllegalStateException("Không thể mã hóa an toàn phiên đăng nhập trên thiết bị này.")
+
         prefs.edit()
             .putString(KEY_ACCOUNTS_JSON, arr.toString())
-            .putString(tokenPrefKey(account.id), encryptString(tokenJson))
+            .putString(tokenPrefKey(account.id), encrypted)
             .apply()
     }
 
@@ -292,6 +322,7 @@ class CloudOAuthManager(
             .remove(KEY_PENDING_PROVIDER)
             .remove(KEY_PENDING_STATE)
             .remove(KEY_PENDING_VERIFIER)
+            .remove(KEY_PENDING_CREATED_AT)
             .apply()
     }
 
@@ -320,43 +351,31 @@ class CloudOAuthManager(
         kg.generateKey()
     }.getOrNull()
 
-    private fun encryptString(plainText: String): String {
-        val key = getOrCreateKeystoreKey()
-        if (key != null) {
-            return runCatching {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, key)
-                val iv = cipher.iv
-                val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-                val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
-                val dataB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
-                "ks1:$ivB64:$dataB64"
-            }.getOrElse {
-                "b64:" + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-            }
-        }
-        return "b64:" + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    private fun encryptString(plainText: String): String? {
+        val key = getOrCreateKeystoreKey() ?: return null
+        return runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+            val dataB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            "ks1:$ivB64:$dataB64"
+        }.getOrNull()
     }
 
     private fun decryptString(payload: String): String? {
-        return when {
-            payload.startsWith("ks1:") -> runCatching {
-                val parts = payload.split(':')
-                if (parts.size != 3) return@runCatching null
-                val key = getOrCreateKeystoreKey() ?: return@runCatching null
-                val iv = Base64.decode(parts[1], Base64.DEFAULT)
-                val data = Base64.decode(parts[2], Base64.DEFAULT)
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-                String(cipher.doFinal(data), Charsets.UTF_8)
-            }.getOrNull()
-
-            payload.startsWith("b64:") -> runCatching {
-                String(Base64.decode(payload.removePrefix("b64:"), Base64.DEFAULT), Charsets.UTF_8)
-            }.getOrNull()
-
-            else -> null
-        }
+        if (!payload.startsWith("ks1:")) return null
+        return runCatching {
+            val parts = payload.split(':')
+            if (parts.size != 3) return@runCatching null
+            val key = getOrCreateKeystoreKey() ?: return@runCatching null
+            val iv = Base64.decode(parts[1], Base64.DEFAULT)
+            val data = Base64.decode(parts[2], Base64.DEFAULT)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(data), Charsets.UTF_8)
+        }.getOrNull()
     }
 
     companion object {
@@ -365,6 +384,8 @@ class CloudOAuthManager(
         private const val KEY_PENDING_PROVIDER = "pending_oauth_provider"
         private const val KEY_PENDING_STATE = "pending_oauth_state"
         private const val KEY_PENDING_VERIFIER = "pending_oauth_verifier"
+        private const val KEY_PENDING_CREATED_AT = "pending_oauth_created_at"
+        private const val PENDING_OAUTH_TTL_MILLIS = 10L * 60L * 1000L
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "pro_files_cloud_token_aes_key"
 
@@ -409,9 +430,10 @@ class CloudOAuthManager(
                 .appendQueryParameter("state", state)
             if (provider == CloudProvider.GOOGLE_DRIVE) {
                 builder.appendQueryParameter("access_type", "offline")
-                builder.appendQueryParameter("prompt", "consent")
+                builder.appendQueryParameter("prompt", "consent select_account")
             } else {
                 builder.appendQueryParameter("response_mode", "query")
+                builder.appendQueryParameter("prompt", "select_account")
             }
             return builder.build().toString()
         }

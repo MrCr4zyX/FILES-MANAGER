@@ -6,6 +6,8 @@ import android.webkit.MimeTypeMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.Locale
 
@@ -22,6 +24,7 @@ class CloudDriveRepository(context: Context) {
 
     private val _accounts = MutableStateFlow(oauthManager.loadAccounts())
     val accounts: StateFlow<List<CloudAccount>> = _accounts.asStateFlow()
+    private val refreshMutex = Mutex()
 
     fun isProviderConfigured(provider: CloudProvider): Boolean =
         provider == CloudProvider.GOOGLE_DRIVE || oauthManager.isClientIdConfigured(provider)
@@ -33,15 +36,21 @@ class CloudDriveRepository(context: Context) {
         selectedEmail: String,
         accessToken: String
     ): Result<CloudAccount> = runCatching {
-        val fetched = googleDriveClient.fetchAccountProfile(accessToken).getOrNull()
-        val effectiveEmail = fetched?.email?.takeIf { it.isNotBlank() } ?: selectedEmail
+        val fetched = googleDriveClient.fetchAccountProfile(accessToken).getOrElse { err ->
+            // Clear potentially bad/stale token so the next attempt fetches a fresh one from Google.
+            NativeGoogleAuthHelper.clearCachedToken(appContext, accessToken)
+            throw err
+        }
+        val effectiveEmail = fetched.email.takeIf { it.isNotBlank() }
+            ?: selectedEmail.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Không xác định được email tài khoản Google.")
         val account = CloudAccount(
-            id = "google_${effectiveEmail.lowercase(Locale.ROOT).ifBlank { "account" }}",
+            id = "google_${effectiveEmail.lowercase(Locale.ROOT)}",
             provider = CloudProvider.GOOGLE_DRIVE,
             email = effectiveEmail,
-            displayName = fetched?.displayName?.ifBlank { effectiveEmail } ?: effectiveEmail,
-            usedBytes = fetched?.usedBytes ?: 0L,
-            totalBytes = fetched?.totalBytes ?: 0L,
+            displayName = fetched.displayName.ifBlank { effectiveEmail },
+            usedBytes = fetched.usedBytes,
+            totalBytes = fetched.totalBytes,
             isNativeGoogleAuth = true
         )
         val tokens = CloudTokenBundle(
@@ -52,6 +61,10 @@ class CloudDriveRepository(context: Context) {
         oauthManager.saveAccountAndTokens(account, tokens)
         _accounts.value = oauthManager.loadAccounts()
         account
+    }
+
+    fun cancelPendingOAuth() {
+        oauthManager.cancelPendingAuthorization()
     }
 
     suspend fun completeOAuthRedirect(uri: Uri): Result<CloudAccount> = runCatching {
@@ -65,9 +78,14 @@ class CloudDriveRepository(context: Context) {
         account
     }
 
-    fun disconnectAccount(accountId: String) {
+    suspend fun disconnectAccount(accountId: String) {
+        val account = _accounts.value.firstOrNull { it.id == accountId }
+        val storedToken = oauthManager.loadTokens(accountId)?.accessToken
         oauthManager.removeAccount(accountId)
         _accounts.value = oauthManager.loadAccounts()
+        if (account?.isNativeGoogleAuth == true && !storedToken.isNullOrBlank()) {
+            NativeGoogleAuthHelper.clearCachedToken(appContext, storedToken)
+        }
     }
 
     suspend fun listFiles(
@@ -142,36 +160,72 @@ class CloudDriveRepository(context: Context) {
         account: CloudAccount,
         block: suspend (accessToken: String) -> Result<T>
     ): Result<T> {
-        val stored = oauthManager.loadTokens(account.id)
-            ?: return Result.failure(IllegalStateException("Phiên đăng nhập không tồn tại. Vui lòng đăng nhập lại."))
+        val initialToken = resolveAccessToken(account, forceRefresh = false, previousToken = null)
+            .getOrElse { return Result.failure(it) }
 
-        val activeToken = if (stored.isExpired()) {
-            if (account.isNativeGoogleAuth && account.email.isNotBlank()) {
-                val authResult = NativeGoogleAuthHelper.authorizeDriveAccess(appContext, account.email)
-                    .getOrElse { err ->
-                        return Result.failure(IllegalStateException(NativeGoogleAuthHelper.formatAuthErrorMessage(err)))
-                    }
-                val freshToken = authResult.accessToken?.takeIf { !authResult.hasResolution() && it.isNotBlank() }
-                    ?: return Result.failure(IllegalStateException("Phiên Google Drive đã hết hạn. Vui lòng chọn lại tài khoản Google."))
-                val updatedBundle = CloudTokenBundle(
-                    accessToken = freshToken,
-                    refreshToken = null,
-                    expiresAtMillis = System.currentTimeMillis() + 50L * 60L * 1000L
-                )
-                oauthManager.saveAccountAndTokens(account, updatedBundle)
-                freshToken
-            } else {
-                val refresh = stored.refreshToken
-                    ?: return Result.failure(IllegalStateException("Phiên ${account.provider.displayName} đã hết hạn. Vui lòng kết nối lại."))
-                val refreshed = oauthManager.refreshAccessToken(account.provider, refresh).getOrElse {
-                    return Result.failure(it)
-                }
-                oauthManager.saveAccountAndTokens(account, refreshed)
-                refreshed.accessToken
-            }
-        } else {
-            stored.accessToken
+        val firstAttempt = block(initialToken)
+        val error = firstAttempt.exceptionOrNull()
+        if (error is CloudApiUnauthorizedException) {
+            val refreshedToken = resolveAccessToken(
+                account = account,
+                forceRefresh = true,
+                previousToken = initialToken
+            ).getOrElse { return Result.failure(it) }
+            return block(refreshedToken)
         }
-        return block(activeToken)
+        return firstAttempt
+    }
+
+    private suspend fun resolveAccessToken(
+        account: CloudAccount,
+        forceRefresh: Boolean,
+        previousToken: String?
+    ): Result<String> = refreshMutex.withLock {
+        val stored = oauthManager.loadTokens(account.id)
+            ?: return@withLock Result.failure(
+                IllegalStateException("Phiên đăng nhập không tồn tại. Vui lòng đăng nhập lại.")
+            )
+
+        // If another coroutine already refreshed while we waited on the mutex, reuse the new token.
+        val alreadyRefreshed = previousToken != null &&
+            stored.accessToken != previousToken &&
+            !stored.isExpired()
+        if (!forceRefresh && !stored.isExpired() || alreadyRefreshed) {
+            return@withLock Result.success(stored.accessToken)
+        }
+
+        if (account.isNativeGoogleAuth && account.email.isNotBlank()) {
+            if (forceRefresh) {
+                NativeGoogleAuthHelper.clearCachedToken(appContext, stored.accessToken)
+            }
+            val authResult = NativeGoogleAuthHelper.authorizeDriveAccess(appContext, account.email)
+                .getOrElse { err ->
+                    return@withLock Result.failure(
+                        IllegalStateException(NativeGoogleAuthHelper.formatAuthErrorMessage(err))
+                    )
+                }
+            val freshToken = authResult.accessToken
+                ?.takeIf { !authResult.hasResolution() && it.isNotBlank() && NativeGoogleAuthHelper.hasDriveScope(authResult) }
+                ?: return@withLock Result.failure(
+                    IllegalStateException("Phiên Google Drive đã hết hạn hoặc thiếu quyền. Vui lòng chọn lại tài khoản Google.")
+                )
+            val updatedBundle = CloudTokenBundle(
+                accessToken = freshToken,
+                refreshToken = null,
+                expiresAtMillis = System.currentTimeMillis() + 50L * 60L * 1000L
+            )
+            oauthManager.saveAccountAndTokens(account, updatedBundle)
+            return@withLock Result.success(freshToken)
+        }
+
+        val refresh = stored.refreshToken
+            ?: return@withLock Result.failure(
+                IllegalStateException("Phiên ${account.provider.displayName} đã hết hạn. Vui lòng kết nối lại.")
+            )
+        val refreshed = oauthManager.refreshAccessToken(account.provider, refresh).getOrElse {
+            return@withLock Result.failure(it)
+        }
+        oauthManager.saveAccountAndTokens(account, refreshed)
+        Result.success(refreshed.accessToken)
     }
 }

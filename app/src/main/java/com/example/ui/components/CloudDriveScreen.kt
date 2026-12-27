@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -76,7 +77,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -84,8 +91,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.BuildConfig
 import com.example.cloud.CloudAccount
 import com.example.cloud.CloudDriveUiState
 import com.example.cloud.CloudFileItem
@@ -115,7 +124,9 @@ fun CloudDriveScreen(
     onDeleteFile: (CloudFileItem) -> Unit,
     onNativeGoogleSignInSuccess: (String, String) -> Unit = { _, _ -> },
     onNativeGoogleSignInError: (String, Boolean) -> Unit = { _, _ -> },
+    onOAuthRedirectUri: (Uri) -> Unit = {},
     onSetAuthenticating: (Boolean) -> Unit = {},
+    onCancelAuthentication: () -> Unit = {},
     onDismissGoogleSha1Dialog: () -> Unit = {},
     onDismissSetupGuidance: () -> Unit,
     modifier: Modifier = Modifier
@@ -128,6 +139,7 @@ fun CloudDriveScreen(
     var itemToDelete by remember { mutableStateOf<CloudFileItem?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
     var pendingGoogleEmail by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOneDriveAuthUrl by remember { mutableStateOf<String?>(null) }
 
     val uploadPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -151,10 +163,17 @@ fun CloudDriveScreen(
         }.fold(
             onSuccess = { authResult ->
                 val token = authResult.accessToken
-                if (!token.isNullOrBlank()) {
-                    onNativeGoogleSignInSuccess(email, token)
-                } else {
-                    onNativeGoogleSignInError("Không nhận được mã truy cập Google Drive.", false)
+                when {
+                    token.isNullOrBlank() ->
+                        onNativeGoogleSignInError("Không nhận được mã truy cập Google Drive.", false)
+                    !NativeGoogleAuthHelper.hasDriveScope(authResult) -> {
+                        scope.launch { NativeGoogleAuthHelper.clearCachedToken(context, token) }
+                        onNativeGoogleSignInError(
+                            "Bạn chưa cấp quyền truy cập Google Drive. Vui lòng đăng nhập lại và giữ tích chọn quyền Google Drive.",
+                            false
+                        )
+                    }
+                    else -> onNativeGoogleSignInSuccess(email, token)
                 }
             },
             onFailure = { err ->
@@ -181,26 +200,44 @@ fun CloudDriveScreen(
         pendingGoogleEmail = email
         onSetAuthenticating(true)
         scope.launch {
-            NativeGoogleAuthHelper.authorizeDriveAccess(context, email).fold(
-                onSuccess = { authResult ->
-                    val resolutionIntent = authResult.pendingIntent
-                    if (authResult.hasResolution() && resolutionIntent != null) {
-                        googleAuthResolutionLauncher.launch(
-                            IntentSenderRequest.Builder(resolutionIntent.intentSender).build()
+            var launchedResolution = false
+            try {
+                NativeGoogleAuthHelper.authorizeDriveAccess(context, email).fold(
+                    onSuccess = { authResult ->
+                        val resolutionIntent = authResult.pendingIntent
+                        when {
+                            authResult.hasResolution() && resolutionIntent != null -> {
+                                launchedResolution = true
+                                googleAuthResolutionLauncher.launch(
+                                    IntentSenderRequest.Builder(resolutionIntent.intentSender).build()
+                                )
+                            }
+                            !authResult.accessToken.isNullOrBlank() -> {
+                                val token = authResult.accessToken!!
+                                if (!NativeGoogleAuthHelper.hasDriveScope(authResult)) {
+                                    NativeGoogleAuthHelper.clearCachedToken(context, token)
+                                    onNativeGoogleSignInError(
+                                        "Tài khoản chưa cấp quyền Google Drive. Vui lòng chọn lại và đồng ý quyền Drive.",
+                                        false
+                                    )
+                                } else {
+                                    onNativeGoogleSignInSuccess(email, token)
+                                }
+                            }
+                            else -> onNativeGoogleSignInError("Không nhận được quyền truy cập Google Drive.", false)
+                        }
+                    },
+                    onFailure = { err ->
+                        onNativeGoogleSignInError(
+                            NativeGoogleAuthHelper.formatAuthErrorMessage(err),
+                            NativeGoogleAuthHelper.isConfigurationError(err)
                         )
-                    } else if (!authResult.accessToken.isNullOrBlank()) {
-                        onNativeGoogleSignInSuccess(email, authResult.accessToken!!)
-                    } else {
-                        onNativeGoogleSignInError("Không nhận được quyền truy cập Google Drive.", false)
                     }
-                },
-                onFailure = { err ->
-                    onNativeGoogleSignInError(
-                        NativeGoogleAuthHelper.formatAuthErrorMessage(err),
-                        NativeGoogleAuthHelper.isConfigurationError(err)
-                    )
-                }
-            )
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                if (!launchedResolution) onSetAuthenticating(false)
+                throw ce
+            }
         }
     }
 
@@ -208,6 +245,12 @@ fun CloudDriveScreen(
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
             context.startActivity(intent)
+        }.onFailure {
+            onCancelAuthentication()
+            onNativeGoogleSignInError(
+                "Không tìm thấy trình duyệt để hoàn tất đăng nhập OAuth.",
+                false
+            )
         }
     }
 
@@ -222,7 +265,9 @@ fun CloudDriveScreen(
                 )
             }
         } else {
-            onConnectProvider(provider, openBrowserForOAuth)
+            onConnectProvider(provider) { authUrl ->
+                pendingOneDriveAuthUrl = authUrl
+            }
         }
     }
 
@@ -232,76 +277,42 @@ fun CloudDriveScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         if (state.accounts.isEmpty()) {
-            // Empty state matching reference design ("Nhấn '+' để chọn và đăng nhập Cloud Drive")
+            // Minimal empty lobby matching example 2: airy cloud illustration + caption + '+' FAB
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 600.dp)
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                    .widthIn(max = 520.dp)
+                    .align(Alignment.Center)
+                    .padding(horizontal = 32.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    modifier = Modifier.size(128.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.CloudUpload,
-                            contentDescription = "Cloud Drive",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(64.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(20.dp))
+                CloudLobbyIllustration(modifier = Modifier.size(210.dp))
+                Spacer(modifier = Modifier.height(22.dp))
                 Text(
                     text = "Nhấn \"+\" để chọn và đăng nhập Cloud Drive",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Kết nối trực tiếp Google Drive và Microsoft OneDrive để duyệt, tải xuống và tải lên tệp ngay trong PRO Files.",
-                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Normal,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // Quick provider cards
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CloudProviderQuickCard(
-                        provider = CloudProvider.GOOGLE_DRIVE,
-                        isConfigured = isGoogleConfigured,
-                        onClick = { triggerProviderLogin(CloudProvider.GOOGLE_DRIVE) }
-                    )
-                    CloudProviderQuickCard(
-                        provider = CloudProvider.ONEDRIVE,
-                        isConfigured = isOneDriveConfigured,
-                        onClick = { triggerProviderLogin(CloudProvider.ONEDRIVE) }
-                    )
-                }
 
                 if (state.isAuthenticating) {
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("Đang hoàn tất xác thực OAuth...", style = MaterialTheme.typography.bodySmall)
+                        Text("Đang hoàn tất xác thực...", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = onCancelAuthentication) {
+                            Text("Hủy")
+                        }
                     }
                 }
 
                 if (!state.errorMessage.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -319,14 +330,20 @@ fun CloudDriveScreen(
 
             FloatingActionButton(
                 onClick = { showAddProviderDialog = true },
+                shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(20.dp)
+                    .padding(24.dp)
+                    .size(58.dp)
                     .testTag("cloud_drive_add_account_fab")
             ) {
-                Icon(Icons.Filled.Add, contentDescription = "Thêm tài khoản Cloud Drive")
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Thêm tài khoản Cloud Drive",
+                    modifier = Modifier.size(28.dp)
+                )
             }
         } else {
             val activeAccount = state.activeAccount
@@ -452,6 +469,34 @@ fun CloudDriveScreen(
                     }
                 }
 
+                if (state.isAuthenticating) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = "Đang xác thực tài khoản Cloud...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                            TextButton(onClick = onCancelAuthentication) {
+                                Text("Hủy")
+                            }
+                        }
+                    }
+                }
+
                 if (!state.operationMessage.isNullOrBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
@@ -546,33 +591,66 @@ fun CloudDriveScreen(
         }
     }
 
-    // Add Cloud Provider Dialog
+    // Clean "New Cloud Connection" Dialog matching example 1
     if (showAddProviderDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddProviderDialog = false },
-            title = { Text("Chọn dịch vụ Cloud Drive") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CloudProviderQuickCard(
-                        provider = CloudProvider.GOOGLE_DRIVE,
-                        isConfigured = isGoogleConfigured,
-                        onClick = {
-                            showAddProviderDialog = false
-                            triggerProviderLogin(CloudProvider.GOOGLE_DRIVE)
-                        }
+        Dialog(onDismissRequest = { showAddProviderDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("cloud_new_connection_dialog")
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                    Text(
+                        text = "Kết nối Cloud mới",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                     )
-                    CloudProviderQuickCard(
+                    CloudProviderDialogRow(
                         provider = CloudProvider.ONEDRIVE,
-                        isConfigured = isOneDriveConfigured,
+                        subtitle = if (isOneDriveConfigured) null else "Cần ONEDRIVE_CLIENT_ID trong Secrets",
                         onClick = {
                             showAddProviderDialog = false
                             triggerProviderLogin(CloudProvider.ONEDRIVE)
                         }
                     )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    CloudProviderDialogRow(
+                        provider = CloudProvider.GOOGLE_DRIVE,
+                        subtitle = null,
+                        onClick = {
+                            showAddProviderDialog = false
+                            triggerProviderLogin(CloudProvider.GOOGLE_DRIVE)
+                        }
+                    )
                 }
+            }
+        }
+    }
+
+    // In-app OneDrive OAuth Sign-In Dialog matching example 3
+    pendingOneDriveAuthUrl?.let { authUrl ->
+        OneDriveOAuthWebDialog(
+            authUrl = authUrl,
+            expectedRedirectScheme = BuildConfig.APPLICATION_ID,
+            onRedirectUri = { uri ->
+                pendingOneDriveAuthUrl = null
+                onOAuthRedirectUri(uri)
             },
-            confirmButton = {
-                TextButton(onClick = { showAddProviderDialog = false }) { Text("Đóng") }
+            onOpenInExternalBrowser = { url ->
+                pendingOneDriveAuthUrl = null
+                openBrowserForOAuth(url)
+            },
+            onDismiss = {
+                pendingOneDriveAuthUrl = null
+                onCancelAuthentication()
             }
         )
     }
@@ -762,76 +840,195 @@ fun CloudDriveScreen(
 }
 
 @Composable
-private fun CloudProviderQuickCard(
+private fun CloudLobbyIllustration(modifier: Modifier = Modifier) {
+    val accent = MaterialTheme.colorScheme.primary
+    val surfaceGlow = MaterialTheme.colorScheme.primaryContainer
+    val bgTint = MaterialTheme.colorScheme.surfaceContainerHighest
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            // Outer soft halo
+            drawCircle(
+                color = surfaceGlow.copy(alpha = 0.28f),
+                radius = w * 0.44f,
+                center = Offset(w * 0.5f, h * 0.52f)
+            )
+            // Floating subtle dots
+            drawCircle(bgTint.copy(alpha = 0.65f), radius = w * 0.025f, center = Offset(w * 0.14f, h * 0.42f))
+            drawCircle(bgTint.copy(alpha = 0.5f), radius = w * 0.018f, center = Offset(w * 0.86f, h * 0.34f))
+            drawCircle(surfaceGlow.copy(alpha = 0.45f), radius = w * 0.022f, center = Offset(w * 0.22f, h * 0.72f))
+            drawCircle(surfaceGlow.copy(alpha = 0.35f), radius = w * 0.012f, center = Offset(w * 0.24f, h * 0.18f))
+
+            // Back cloud silhouette
+            drawCircle(surfaceGlow.copy(alpha = 0.55f), radius = w * 0.16f, center = Offset(w * 0.32f, h * 0.40f))
+            drawCircle(surfaceGlow.copy(alpha = 0.55f), radius = w * 0.18f, center = Offset(w * 0.66f, h * 0.46f))
+
+            // Document card in center
+            val docW = w * 0.40f
+            val docH = h * 0.48f
+            val docLeft = (w - docW) / 2f
+            val docTop = h * 0.26f
+            drawRoundRect(
+                color = surfaceGlow.copy(alpha = 0.72f),
+                topLeft = Offset(docLeft, docTop),
+                size = Size(docW, docH),
+                cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
+            )
+            drawRoundRect(
+                color = accent.copy(alpha = 0.32f),
+                topLeft = Offset(docLeft, docTop),
+                size = Size(docW, docH),
+                cornerRadius = CornerRadius(w * 0.03f, w * 0.03f),
+                style = Stroke(width = w * 0.008f)
+            )
+            // Tiny text lines inside doc
+            drawLine(
+                color = accent.copy(alpha = 0.22f),
+                start = Offset(docLeft + docW * 0.18f, docTop + docH * 0.18f),
+                end = Offset(docLeft + docW * 0.56f, docTop + docH * 0.18f),
+                strokeWidth = w * 0.012f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = accent.copy(alpha = 0.18f),
+                start = Offset(docLeft + docW * 0.18f, docTop + docH * 0.26f),
+                end = Offset(docLeft + docW * 0.46f, docTop + docH * 0.26f),
+                strokeWidth = w * 0.010f,
+                cap = StrokeCap.Round
+            )
+
+            // Front overlapping cloud puffs
+            drawCircle(surfaceGlow.copy(alpha = 0.88f), radius = w * 0.11f, center = Offset(w * 0.30f, h * 0.56f))
+            drawCircle(surfaceGlow.copy(alpha = 0.88f), radius = w * 0.09f, center = Offset(w * 0.68f, h * 0.62f))
+            drawRoundRect(
+                color = surfaceGlow.copy(alpha = 0.88f),
+                topLeft = Offset(w * 0.26f, h * 0.52f),
+                size = Size(w * 0.48f, h * 0.18f),
+                cornerRadius = CornerRadius(w * 0.09f, w * 0.09f)
+            )
+
+            // Central upload badge circle
+            val cx = w * 0.5f
+            val cy = h * 0.53f
+            drawCircle(
+                color = accent.copy(alpha = 0.28f),
+                radius = w * 0.135f,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                color = accent.copy(alpha = 0.52f),
+                radius = w * 0.135f,
+                center = Offset(cx, cy),
+                style = Stroke(width = w * 0.010f)
+            )
+            // Crisp upward arrow
+            val arrowPath = Path().apply {
+                moveTo(cx, cy - w * 0.07f)
+                lineTo(cx - w * 0.06f, cy - w * 0.005f)
+                lineTo(cx - w * 0.022f, cy - w * 0.005f)
+                lineTo(cx - w * 0.022f, cy + w * 0.068f)
+                lineTo(cx + w * 0.022f, cy + w * 0.068f)
+                lineTo(cx + w * 0.022f, cy - w * 0.005f)
+                lineTo(cx + w * 0.06f, cy - w * 0.005f)
+                close()
+            }
+            drawPath(arrowPath, color = accent.copy(alpha = 0.92f))
+        }
+    }
+}
+
+@Composable
+private fun CloudProviderDialogRow(
     provider: CloudProvider,
-    isConfigured: Boolean,
+    subtitle: String?,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .testTag("cloud_provider_card_${provider.id}")
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .testTag("cloud_provider_card_${provider.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (provider == CloudProvider.GOOGLE_DRIVE) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer
-                },
-                modifier = Modifier.size(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (provider == CloudProvider.GOOGLE_DRIVE) {
-                            Icons.Filled.Cloud
-                        } else {
-                            Icons.Filled.CloudQueue
-                        },
-                        contentDescription = provider.displayName,
-                        tint = if (provider == CloudProvider.GOOGLE_DRIVE) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.secondary
-                        }
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
+        if (provider == CloudProvider.GOOGLE_DRIVE) {
+            GoogleDriveTriangleIcon(modifier = Modifier.size(34.dp))
+        } else {
+            OneDriveCloudIcon(modifier = Modifier.size(34.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (provider == CloudProvider.ONEDRIVE) "OneDrive" else "Google Drive",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (!subtitle.isNullOrBlank()) {
                 Text(
-                    text = provider.displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = when {
-                        provider == CloudProvider.GOOGLE_DRIVE -> "Chọn tài khoản Google sẵn có trên máy"
-                        isConfigured -> provider.subtitleVi
-                        else -> "Cần thêm ONEDRIVE_CLIENT_ID trong Secrets"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Icon(
-                imageVector = Icons.Filled.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
+        Icon(
+            imageVector = Icons.Filled.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun GoogleDriveTriangleIcon(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val leftGreen = Path().apply {
+            moveTo(w * 0.36f, h * 0.14f)
+            lineTo(w * 0.08f, h * 0.68f)
+            lineTo(w * 0.23f, h * 0.88f)
+            lineTo(w * 0.50f, h * 0.36f)
+            close()
+        }
+        val rightYellow = Path().apply {
+            moveTo(w * 0.36f, h * 0.14f)
+            lineTo(w * 0.64f, h * 0.14f)
+            lineTo(w * 0.92f, h * 0.68f)
+            lineTo(w * 0.64f, h * 0.68f)
+            close()
+        }
+        val bottomBlue = Path().apply {
+            moveTo(w * 0.23f, h * 0.88f)
+            lineTo(w * 0.77f, h * 0.88f)
+            lineTo(w * 0.92f, h * 0.68f)
+            lineTo(w * 0.36f, h * 0.68f)
+            close()
+        }
+        drawPath(leftGreen, Color(0xFF00AC47))
+        drawPath(rightYellow, Color(0xFFFFBA00))
+        drawPath(bottomBlue, Color(0xFF2684FC))
+    }
+}
+
+@Composable
+private fun OneDriveCloudIcon(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        drawCircle(Color(0xFF0364B8), radius = w * 0.26f, center = Offset(w * 0.36f, h * 0.52f))
+        drawCircle(Color(0xFF0078D4), radius = w * 0.24f, center = Offset(w * 0.58f, h * 0.44f))
+        drawRoundRect(
+            color = Color(0xFF28A8EA),
+            topLeft = Offset(w * 0.12f, h * 0.52f),
+            size = Size(w * 0.76f, h * 0.30f),
+            cornerRadius = CornerRadius(w * 0.15f, w * 0.15f)
+        )
     }
 }
 

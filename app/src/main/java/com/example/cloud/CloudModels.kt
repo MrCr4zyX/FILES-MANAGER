@@ -86,3 +86,7 @@ data class CloudDriveUiState(
     val currentFolderId: String
         get() = breadcrumbs.lastOrNull()?.folderId ?: "root"
 }
+
+class CloudApiUnauthorizedException(message: String) : IllegalStateException(message)
+
+class CloudApiForbiddenException(message: String, val isApiDisabled: Boolean = false) : IllegalStateException(message)

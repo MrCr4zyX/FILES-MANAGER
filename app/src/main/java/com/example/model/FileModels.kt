@@ -618,6 +618,7 @@ data class UserPreferences(
     val favoritePaths: Set<String> = emptySet(),
     val recentMediaFolderPaths: List<String> = emptyList(),
     val recentFilePaths: List<String> = emptyList(),
+    val recentHistoryCleared: Boolean = false,
     val vaultPinHash: String? = null,
     val vaultBiometricEnabled: Boolean = false
 ) {

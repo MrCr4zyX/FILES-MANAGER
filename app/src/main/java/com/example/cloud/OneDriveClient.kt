@@ -32,7 +32,7 @@ class OneDriveClient(
                 .build()
             val meJson = httpClient.newCall(meReq).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throw IllegalStateException("OneDrive API lỗi HTTP ${res.code}")
+                if (!res.isSuccessful) throwForHttpError(res.code, "OneDrive API lỗi")
                 body
             }
 
@@ -65,7 +65,8 @@ class OneDriveClient(
                     "https://graph.microsoft.com/v1.0/me/drive/root/children?\$top=150"
                 }
                 else -> {
-                    "https://graph.microsoft.com/v1.0/me/drive/items/$folderId/children?\$top=150"
+                    val encodedId = encodePathSegment(folderId)
+                    "https://graph.microsoft.com/v1.0/me/drive/items/$encodedId/children?\$top=150"
                 }
             }
             val req = Request.Builder()
@@ -76,7 +77,7 @@ class OneDriveClient(
 
             httpClient.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throw IllegalStateException("Không thể tải danh sách OneDrive (HTTP ${res.code})")
+                if (!res.isSuccessful) throwForHttpError(res.code, "Không thể tải danh sách OneDrive")
                 parseItemsJson(body, fallbackParentId = folderId)
             }
         }
@@ -91,7 +92,7 @@ class OneDriveClient(
             val url = if (parentId == "root") {
                 "https://graph.microsoft.com/v1.0/me/drive/root/children"
             } else {
-                "https://graph.microsoft.com/v1.0/me/drive/items/$parentId/children"
+                "https://graph.microsoft.com/v1.0/me/drive/items/${encodePathSegment(parentId)}/children"
             }
             val payload = JSONObject()
                 .put("name", folderName.trim())
@@ -107,7 +108,7 @@ class OneDriveClient(
 
             httpClient.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throw IllegalStateException("Không thể tạo thư mục trên OneDrive (HTTP ${res.code})")
+                if (!res.isSuccessful) throwForHttpError(res.code, "Không thể tạo thư mục trên OneDrive")
                 parseSingleItem(JSONObject(body), parentId)
             }
         }
@@ -125,7 +126,7 @@ class OneDriveClient(
                 val url = if (parentId == "root") {
                     "https://graph.microsoft.com/v1.0/me/drive/root:/$encodedName:/content"
                 } else {
-                    "https://graph.microsoft.com/v1.0/me/drive/items/$parentId:/$encodedName:/content"
+                    "https://graph.microsoft.com/v1.0/me/drive/items/${encodePathSegment(parentId)}:/$encodedName:/content"
                 }
                 val req = Request.Builder()
                     .url(url)
@@ -134,7 +135,7 @@ class OneDriveClient(
                     .build()
                 httpClient.newCall(req).execute().use { res ->
                     val body = res.body?.string().orEmpty()
-                    if (!res.isSuccessful) throw IllegalStateException("Tải lên OneDrive thất bại (HTTP ${res.code})")
+                    if (!res.isSuccessful) throwForHttpError(res.code, "Tải lên OneDrive thất bại")
                     parseSingleItem(JSONObject(body), parentId)
                 }
             } else {
@@ -152,7 +153,7 @@ class OneDriveClient(
         val sessionEndpoint = if (parentId == "root") {
             "https://graph.microsoft.com/v1.0/me/drive/root:/$encodedName:/createUploadSession"
         } else {
-            "https://graph.microsoft.com/v1.0/me/drive/items/$parentId:/$encodedName:/createUploadSession"
+            "https://graph.microsoft.com/v1.0/me/drive/items/${encodePathSegment(parentId)}:/$encodedName:/createUploadSession"
         }
         val sessionBody = JSONObject()
             .put("item", JSONObject().put("@microsoft.graph.conflictBehavior", "rename"))
@@ -166,7 +167,7 @@ class OneDriveClient(
 
         val uploadUrl = httpClient.newCall(createReq).execute().use { res ->
             val body = res.body?.string().orEmpty()
-            if (!res.isSuccessful) throw IllegalStateException("Không thể tạo phiên tải lên OneDrive (HTTP ${res.code})")
+            if (!res.isSuccessful) throwForHttpError(res.code, "Không thể tạo phiên tải lên OneDrive")
             JSONObject(body).optString("uploadUrl").takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("Thiếu uploadUrl từ OneDrive.")
         }
@@ -222,13 +223,13 @@ class OneDriveClient(
             val targetFile = GoogleDriveClient.resolveUniqueLocalFile(destinationDir, safeName)
 
             val req = Request.Builder()
-                .url("https://graph.microsoft.com/v1.0/me/drive/items/${item.id}/content")
+                .url("https://graph.microsoft.com/v1.0/me/drive/items/${encodePathSegment(item.id)}/content")
                 .header("Authorization", "Bearer $accessToken")
                 .get()
                 .build()
 
             httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) throw IllegalStateException("Tải xuống OneDrive thất bại (HTTP ${res.code})")
+                if (!res.isSuccessful) throwForHttpError(res.code, "Tải xuống OneDrive thất bại")
                 val body = res.body ?: throw IllegalStateException("Không nhận được dữ liệu tệp.")
                 val total = body.contentLength().takeIf { it > 0L } ?: item.sizeBytes
                 var copied = 0L
@@ -264,12 +265,12 @@ class OneDriveClient(
             runCatching {
                 val payload = JSONObject().put("name", newName.trim()).toString()
                 val req = Request.Builder()
-                    .url("https://graph.microsoft.com/v1.0/me/drive/items/$fileId")
+                    .url("https://graph.microsoft.com/v1.0/me/drive/items/${encodePathSegment(fileId)}")
                     .header("Authorization", "Bearer $accessToken")
                     .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
                     .build()
                 httpClient.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) throw IllegalStateException("Đổi tên trên OneDrive thất bại (HTTP ${res.code})")
+                    if (!res.isSuccessful) throwForHttpError(res.code, "Đổi tên trên OneDrive thất bại")
                 }
             }
         }
@@ -278,19 +279,34 @@ class OneDriveClient(
         withContext(Dispatchers.IO) {
             runCatching {
                 val req = Request.Builder()
-                    .url("https://graph.microsoft.com/v1.0/me/drive/items/$fileId")
+                    .url("https://graph.microsoft.com/v1.0/me/drive/items/${encodePathSegment(fileId)}")
                     .header("Authorization", "Bearer $accessToken")
                     .delete()
                     .build()
                 httpClient.newCall(req).execute().use { res ->
                     if (!res.isSuccessful && res.code != 204) {
-                        throw IllegalStateException("Xóa tệp trên OneDrive thất bại (HTTP ${res.code})")
+                        throwForHttpError(res.code, "Xóa tệp trên OneDrive thất bại")
                     }
                 }
             }
         }
 
     companion object {
+        private fun encodePathSegment(raw: String): String =
+            URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+
+        private fun throwForHttpError(code: Int, prefix: String): Nothing {
+            when (code) {
+                401 -> throw CloudApiUnauthorizedException(
+                    "Phiên OneDrive đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại."
+                )
+                403 -> throw CloudApiForbiddenException(
+                    "Tài khoản chưa đủ quyền truy cập OneDrive ($prefix - HTTP 403)."
+                )
+                else -> throw IllegalStateException("$prefix (HTTP $code)")
+            }
+        }
+
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val SIMPLE_UPLOAD_LIMIT_BYTES = 4L * 1024L * 1024L
         private const val UPLOAD_CHUNK_BYTES = 3_276_800 // 3.2 MB (multiple of 320 KiB as required by Graph)

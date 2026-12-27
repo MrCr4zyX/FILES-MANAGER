@@ -126,7 +126,8 @@ object WallpaperImageOptimizer {
 
     /**
      * Decodes a wallpaper source (Uri or File) safely downsampled to [maxDim] and rotated
-     * upright using its EXIF orientation tag.
+     * upright using its EXIF orientation tag. Content URIs are copied to a local cache file
+     * in a single pass so slow gallery/cloud providers are never opened three times.
      */
     fun decodeSourceBitmap(
         context: Context,
@@ -134,36 +135,67 @@ object WallpaperImageOptimizer {
         file: File? = null,
         maxDim: Int = SOURCE_MAX_DIMENSION
     ): Bitmap? {
-        return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            when {
-                uri != null -> context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, bounds)
+        var tempCopy: File? = null
+        return try {
+            val targetFile: File = when {
+                file != null && file.exists() -> file
+                uri != null -> {
+                    val tmp = File.createTempFile("wp_src_", ".tmp", context.cacheDir)
+                    tempCopy = tmp
+                    val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(tmp).use { out ->
+                            input.copyTo(out, bufferSize = 64 * 1024)
+                        }
+                        true
+                    } ?: false
+                    if (!copied || tmp.length() == 0L) return null
+                    tmp
                 }
-                file != null && file.exists() -> BitmapFactory.decodeFile(file.absolutePath, bounds)
                 else -> return null
             }
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(targetFile.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val raw = when {
-                uri != null -> context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, opts)
-                }
-                file != null -> BitmapFactory.decodeFile(file.absolutePath, opts)
-                else -> null
-            } ?: return null
+            val raw = decodeFileWithOomFallback(targetFile, bounds.outWidth, bounds.outHeight, maxDim)
+                ?: return null
 
-            // Cap strictly if sample step left dimensions slightly above maxDim
             val capped = scaleDownIfNeeded(raw, maxDim, maxDim)
             if (capped !== raw) raw.recycle()
 
-            val orientation = readExifOrientation(context, uri, file)
+            val orientation = readExifOrientation(context, uri = null, file = targetFile)
             applyExifOrientation(capped, orientation)
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            tempCopy?.delete()
+        }
+    }
+
+    private fun decodeFileWithOomFallback(
+        file: File,
+        srcWidth: Int,
+        srcHeight: Int,
+        maxDim: Int
+    ): Bitmap? {
+        val attempts = listOf(
+            maxDim to Bitmap.Config.ARGB_8888,
+            minOf(maxDim, 1280) to Bitmap.Config.RGB_565
+        )
+        for ((targetDim, config) in attempts) {
+            try {
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = calculateInSampleSize(srcWidth, srcHeight, targetDim)
+                    inPreferredConfig = config
+                }
+                val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+                if (bmp != null) return bmp
+            } catch (_: OutOfMemoryError) {
+                // Retry with smaller sample size and lower-memory config
+            }
+        }
+        return null
     }
 
     fun cropAndOptimizeBitmap(
@@ -202,6 +234,120 @@ object WallpaperImageOptimizer {
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(60, 95), out)
             out.flush()
         }
+    }
+
+    /**
+     * Loads a lightweight wallpaper bitmap for full-screen backdrops.
+     * When [blurDp] > 0.5f, the image is downscaled and blurred once on CPU so Compose never has
+     * to run an expensive real-time full-screen GPU blur shader while scrolling or opening folders.
+     */
+    fun loadBackdropBitmap(file: File, blurDp: Float): Bitmap? {
+        if (!file.exists() || !file.canRead()) return null
+        val shouldBlur = blurDp > 0.5f
+        val maxDim = if (shouldBlur) 220 else 1080
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val decoded = decodeFileWithOomFallback(
+            file = file,
+            srcWidth = bounds.outWidth,
+            srcHeight = bounds.outHeight,
+            maxDim = maxDim
+        ) ?: return null
+
+        val scaled = scaleDownIfNeeded(decoded, maxDim, maxDim)
+        if (scaled !== decoded) decoded.recycle()
+
+        if (!shouldBlur) return scaled
+
+        // Scale blur radius proportionally to the downscaled bitmap so it matches visual dp blur.
+        val radius = ((blurDp / 2.2f).toInt()).coerceIn(1, 10)
+        val blurred = fastSeparableBoxBlur(scaled, radius, passes = 2)
+        if (blurred !== scaled) scaled.recycle()
+        return blurred
+    }
+
+    private fun fastSeparableBoxBlur(source: Bitmap, radius: Int, passes: Int): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w <= 2 || h <= 2 || radius <= 0) return source
+        val safeRadius = radius.coerceAtMost(minOf(w, h) / 2 - 1)
+        if (safeRadius <= 0) return source
+
+        val work = IntArray(w * h)
+        val temp = IntArray(w * h)
+        val argbSource = if (source.config == Bitmap.Config.ARGB_8888) {
+            source
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        argbSource.getPixels(work, 0, w, 0, 0, w, h)
+        if (argbSource !== source) argbSource.recycle()
+
+        val div = safeRadius * 2 + 1
+        repeat(passes) {
+            // Horizontal pass: work -> temp
+            for (y in 0 until h) {
+                val rowOffset = y * w
+                var sumA = 0
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (i in -safeRadius..safeRadius) {
+                    val c = work[rowOffset + i.coerceIn(0, w - 1)]
+                    sumA += (c ushr 24) and 0xFF
+                    sumR += (c ushr 16) and 0xFF
+                    sumG += (c ushr 8) and 0xFF
+                    sumB += c and 0xFF
+                }
+                for (x in 0 until w) {
+                    temp[rowOffset + x] =
+                        ((sumA / div) shl 24) or
+                            ((sumR / div) shl 16) or
+                            ((sumG / div) shl 8) or
+                            (sumB / div)
+                    val outIdx = (x - safeRadius).coerceIn(0, w - 1)
+                    val inIdx = (x + safeRadius + 1).coerceIn(0, w - 1)
+                    val outC = work[rowOffset + outIdx]
+                    val inC = work[rowOffset + inIdx]
+                    sumA += ((inC ushr 24) and 0xFF) - ((outC ushr 24) and 0xFF)
+                    sumR += ((inC ushr 16) and 0xFF) - ((outC ushr 16) and 0xFF)
+                    sumG += ((inC ushr 8) and 0xFF) - ((outC ushr 8) and 0xFF)
+                    sumB += (inC and 0xFF) - (outC and 0xFF)
+                }
+            }
+            // Vertical pass: temp -> work
+            for (x in 0 until w) {
+                var sumA = 0
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (i in -safeRadius..safeRadius) {
+                    val c = temp[i.coerceIn(0, h - 1) * w + x]
+                    sumA += (c ushr 24) and 0xFF
+                    sumR += (c ushr 16) and 0xFF
+                    sumG += (c ushr 8) and 0xFF
+                    sumB += c and 0xFF
+                }
+                for (y in 0 until h) {
+                    work[y * w + x] =
+                        ((sumA / div) shl 24) or
+                            ((sumR / div) shl 16) or
+                            ((sumG / div) shl 8) or
+                            (sumB / div)
+                    val outY = (y - safeRadius).coerceIn(0, h - 1)
+                    val inY = (y + safeRadius + 1).coerceIn(0, h - 1)
+                    val outC = temp[outY * w + x]
+                    val inC = temp[inY * w + x]
+                    sumA += ((inC ushr 24) and 0xFF) - ((outC ushr 24) and 0xFF)
+                    sumR += ((inC ushr 16) and 0xFF) - ((outC ushr 16) and 0xFF)
+                    sumG += ((inC ushr 8) and 0xFF) - ((outC ushr 8) and 0xFF)
+                    sumB += (inC and 0xFF) - (outC and 0xFF)
+                }
+            }
+        }
+        return Bitmap.createBitmap(work, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun scaleDownIfNeeded(bitmap: Bitmap, maxW: Int, maxH: Int): Bitmap {

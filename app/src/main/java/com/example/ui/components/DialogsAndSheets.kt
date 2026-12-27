@@ -84,6 +84,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -663,7 +664,25 @@ fun AppearanceSettingsDialog(
     onBlurChange: (Float) -> Unit,
     onFolderColorChange: (FolderColorPreset) -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    var isDraggingBlur by remember { mutableStateOf(false) }
+    var localBlurDp by remember { mutableFloatStateOf(preferences.backgroundBlurDp) }
+
+    LaunchedEffect(preferences.backgroundBlurDp) {
+        if (!isDraggingBlur) {
+            localBlurDp = preferences.backgroundBlurDp
+        }
+    }
+
+    val dismissWithCommit = {
+        isDraggingBlur = false
+        val rounded = kotlin.math.round(localBlurDp).coerceIn(0f, 24f)
+        if (kotlin.math.abs(rounded - preferences.backgroundBlurDp) > 0.25f) {
+            onBlurChange(rounded)
+        }
+        onDismiss()
+    }
+
+    Dialog(onDismissRequest = dismissWithCommit) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -690,7 +709,7 @@ fun AppearanceSettingsDialog(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = dismissWithCommit) {
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = stringResource(R.string.action_close),
@@ -775,20 +794,30 @@ fun AppearanceSettingsDialog(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (hasCustomWallpaper) {
+                                        val previewContext = androidx.compose.ui.platform.LocalContext.current
+                                        val previewReq = remember(wallpaperFile.absolutePath, wallpaperFile.lastModified()) {
+                                            coil.request.ImageRequest.Builder(previewContext)
+                                                .data(wallpaperFile)
+                                                .size(160, 160)
+                                                .crossfade(false)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = wallpaperFile,
+                                            model = previewReq,
                                             contentDescription = "Xem trước hình nền",
                                             contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .then(
-                                                    if (preferences.backgroundBlurDp > 0.5f) {
-                                                        Modifier.blur((preferences.backgroundBlurDp / 2.5f).dp)
-                                                    } else {
-                                                        Modifier
-                                                    }
-                                                )
+                                            modifier = Modifier.fillMaxSize()
                                         )
+                                        if (localBlurDp > 0.5f) {
+                                            val previewScrimAlpha = (localBlurDp / 24f * 0.55f).coerceIn(0f, 0.55f)
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        MaterialTheme.colorScheme.surface.copy(alpha = previewScrimAlpha)
+                                                    )
+                                            )
+                                        }
                                     } else {
                                         Icon(
                                             imageVector = Icons.Filled.Wallpaper,
@@ -888,14 +917,23 @@ fun AppearanceSettingsDialog(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "${preferences.backgroundBlurDp.toInt()} dp",
+                                    text = "${localBlurDp.toInt()} dp",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
                             Slider(
-                                value = preferences.backgroundBlurDp,
-                                onValueChange = onBlurChange,
+                                value = localBlurDp,
+                                onValueChange = {
+                                    isDraggingBlur = true
+                                    localBlurDp = kotlin.math.round(it).coerceIn(0f, 24f)
+                                },
+                                onValueChangeFinished = {
+                                    isDraggingBlur = false
+                                    val committed = kotlin.math.round(localBlurDp).coerceIn(0f, 24f)
+                                    localBlurDp = committed
+                                    onBlurChange(committed)
+                                },
                                 valueRange = 0f..24f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = MaterialTheme.colorScheme.primary,

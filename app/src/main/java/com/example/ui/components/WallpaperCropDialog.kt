@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -43,8 +44,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,15 +55,16 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -69,12 +73,17 @@ import com.example.R
 import com.example.util.WallpaperImageOptimizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 
 /**
- * Interactive pinch-to-zoom and drag-to-pan editor allowing the user to pick the best framing
- * angle before saving a cropped, downscaled (≤ 1080×2400) JPEG wallpaper for smooth performance.
+ * Interactive pinch-to-zoom and drag-to-pan editor allowing the user to pick any corner
+ * or framing angle before saving a cropped, downscaled (<= 1080x2400) JPEG wallpaper.
+ *
+ * The image is rendered at its FULL uncropped aspect-fit-cover dimensions inside the frame
+ * before applying scale/translation so dragging ALWAYS reveals hidden corners with zero black bars
+ * and matches [WallpaperImageOptimizer.computeCropRect] 1:1.
  */
 @Composable
 fun WallpaperCropDialog(
@@ -92,6 +101,8 @@ fun WallpaperCropDialog(
     ) -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    var reloadNonce by remember { mutableIntStateOf(0) }
     var loadedBitmap by remember(sourceUri, sourceFile?.absolutePath) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(sourceUri, sourceFile?.absolutePath) { mutableStateOf(true) }
     var loadError by remember(sourceUri, sourceFile?.absolutePath) { mutableStateOf<String?>(null) }
@@ -101,21 +112,26 @@ fun WallpaperCropDialog(
     var panYFraction by remember(sourceUri, sourceFile?.absolutePath) { mutableFloatStateOf(0f) }
     var previewBlur by remember { mutableStateOf(false) }
 
-    LaunchedEffect(sourceUri, sourceFile?.absolutePath) {
+    // Cache ImageBitmap wrapper so gestures never re-allocate on every drag frame
+    val imageBitmap = remember(loadedBitmap) { loadedBitmap?.asImageBitmap() }
+
+    LaunchedEffect(sourceUri, sourceFile?.absolutePath, reloadNonce) {
         isLoading = true
         loadError = null
-        val decoded = withContext(Dispatchers.IO) {
-            WallpaperImageOptimizer.decodeSourceBitmap(
-                context = context,
-                uri = sourceUri,
-                file = sourceFile,
-                maxDim = WallpaperImageOptimizer.SOURCE_MAX_DIMENSION
-            )
+        val decoded = withTimeoutOrNull(15_000L) {
+            withContext(Dispatchers.IO) {
+                WallpaperImageOptimizer.decodeSourceBitmap(
+                    context = context,
+                    uri = sourceUri,
+                    file = sourceFile,
+                    maxDim = WallpaperImageOptimizer.SOURCE_MAX_DIMENSION
+                )
+            }
         }
         if (decoded != null) {
             loadedBitmap = decoded
         } else {
-            loadError = "Không thể đọc tệp ảnh này để chỉnh sửa."
+            loadError = "Không thể tải tệp ảnh này (hoặc ảnh quá lớn). Vui lòng thử lại hoặc chọn ảnh khác."
         }
         isLoading = false
     }
@@ -136,6 +152,9 @@ fun WallpaperCropDialog(
         ) {
             val frameAspect = (maxWidth.value / maxHeight.value.coerceAtLeast(1f)).coerceIn(0.42f, 0.72f)
             val bmp = loadedBitmap
+            val currentZoom by rememberUpdatedState(zoom)
+            val currentPanX by rememberUpdatedState(panXFraction)
+            val currentPanY by rememberUpdatedState(panYFraction)
 
             Column(
                 modifier = Modifier
@@ -172,7 +191,7 @@ fun WallpaperCropDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Kéo để di chuyển • Chụm tay để thu phóng",
+                            text = "Kéo để đổi góc • Chụm để thu phóng",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.72f),
                             maxLines = 1,
@@ -182,6 +201,7 @@ fun WallpaperCropDialog(
                     FilterChip(
                         selected = previewBlur,
                         onClick = { previewBlur = !previewBlur },
+                        enabled = bmp != null && !isSaving,
                         label = {
                             Text(
                                 text = "Mờ",
@@ -223,12 +243,32 @@ fun WallpaperCropDialog(
                             }
                         }
 
-                        loadError != null || bmp == null -> {
-                            Text(
-                                text = loadError ?: "Không có dữ liệu ảnh.",
-                                color = Color(0xFFF87171),
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                        loadError != null || bmp == null || imageBitmap == null -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            ) {
+                                Text(
+                                    text = loadError ?: "Không có dữ liệu ảnh.",
+                                    color = Color(0xFFF87171),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center
+                                )
+                                OutlinedButton(
+                                    onClick = { reloadNonce += 1 },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Thử lại", color = Color.White)
+                                }
+                            }
                         }
 
                         else -> {
@@ -238,45 +278,47 @@ fun WallpaperCropDialog(
                                     .clip(RoundedCornerShape(22.dp))
                                     .background(Color(0xFF0F172A))
                                     .pointerInput(bmp, frameAspect) {
+                                        val srcAspect = bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f)
                                         detectTransformGestures { _, pan, gestureZoom, _ ->
-                                            val oldZoom = zoom
+                                            val oldZoom = currentZoom
                                             val newZoom = (oldZoom * gestureZoom).coerceIn(1f, 5f)
                                             zoom = newZoom
 
-                                            val srcAspect = bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f)
+                                            val frameW = size.width.toFloat().coerceAtLeast(1f)
+                                            val frameH = size.height.toFloat().coerceAtLeast(1f)
                                             val baseDisplayW: Float
                                             val baseDisplayH: Float
                                             if (srcAspect > frameAspect) {
-                                                baseDisplayH = size.height.toFloat()
+                                                baseDisplayH = frameH
                                                 baseDisplayW = baseDisplayH * srcAspect
                                             } else {
-                                                baseDisplayW = size.width.toFloat()
+                                                baseDisplayW = frameW
                                                 baseDisplayH = baseDisplayW / srcAspect
                                             }
-                                            val scaledW = baseDisplayW * newZoom
-                                            val scaledH = baseDisplayH * newZoom
-                                            val maxShiftX = ((scaledW - size.width) / 2f).coerceAtLeast(0f)
-                                            val maxShiftY = ((scaledH - size.height) / 2f).coerceAtLeast(0f)
 
-                                            panXFraction = if (maxShiftX > 1f) {
-                                                // Moving finger right pulls left side into view (decreases left offset)
-                                                (panXFraction - pan.x / maxShiftX).coerceIn(-1f, 1f)
+                                            val maxShiftX = ((baseDisplayW * newZoom - frameW) / 2f).coerceAtLeast(0f)
+                                            val maxShiftY = ((baseDisplayH * newZoom - frameH) / 2f).coerceAtLeast(0f)
+
+                                            panXFraction = if (maxShiftX > 0.5f) {
+                                                (currentPanX - pan.x / maxShiftX).coerceIn(-1f, 1f)
                                             } else {
                                                 0f
                                             }
-                                            panYFraction = if (maxShiftY > 1f) {
-                                                (panYFraction - pan.y / maxShiftY).coerceIn(-1f, 1f)
+                                            panYFraction = if (maxShiftY > 0.5f) {
+                                                (currentPanY - pan.y / maxShiftY).coerceIn(-1f, 1f)
                                             } else {
                                                 0f
                                             }
                                         }
                                     }
-                                    .testTag("wallpaper_crop_frame")
+                                    .testTag("wallpaper_crop_frame"),
+                                contentAlignment = Alignment.Center
                             ) {
                                 val frameW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                                 val frameH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
                                 val srcAspect = bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f)
 
+                                // Full UNCROPPED cover size so hidden corners are always present and pannable
                                 val baseDisplayW: Float
                                 val baseDisplayH: Float
                                 if (srcAspect > frameAspect) {
@@ -289,31 +331,39 @@ fun WallpaperCropDialog(
 
                                 val maxShiftX = ((baseDisplayW * zoom - frameW) / 2f).coerceAtLeast(0f)
                                 val maxShiftY = ((baseDisplayH * zoom - frameH) / 2f).coerceAtLeast(0f)
-
                                 val tx = -panXFraction * maxShiftX
                                 val ty = -panYFraction * maxShiftY
 
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Khung cắt hình nền",
-                                    contentScale = ContentScale.Crop,
+                                val displayWDp = with(density) { baseDisplayW.toDp() }
+                                val displayHDp = with(density) { baseDisplayH.toDp() }
+
+                                // Apply blur on the frame-sized container instead of the zoomed image for 60fps preview
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            compositingStrategy = CompositingStrategy.Offscreen
-                                            scaleX = zoom
-                                            scaleY = zoom
-                                            translationX = tx
-                                            translationY = ty
-                                        }
                                         .then(
                                             if (previewBlur && initialBlurDp > 0.5f) {
                                                 Modifier.blur(initialBlurDp.dp)
                                             } else {
                                                 Modifier
                                             }
-                                        )
-                                )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        bitmap = imageBitmap,
+                                        contentDescription = "Khung cắt hình nền",
+                                        contentScale = ContentScale.FillBounds,
+                                        modifier = Modifier
+                                            .requiredSize(displayWDp, displayHDp)
+                                            .graphicsLayer {
+                                                scaleX = zoom
+                                                scaleY = zoom
+                                                translationX = tx
+                                                translationY = ty
+                                            }
+                                    )
+                                }
 
                                 // Rule-of-thirds overlay guides
                                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -333,18 +383,20 @@ fun WallpaperCropDialog(
 
                 // Zoom control + optimization readout
                 if (bmp != null) {
-                    val cropRect = WallpaperImageOptimizer.computeCropRect(
-                        srcWidth = bmp.width,
-                        srcHeight = bmp.height,
-                        frameAspect = frameAspect,
-                        zoom = zoom,
-                        panXFraction = panXFraction,
-                        panYFraction = panYFraction
-                    )
-                    val targetRes = WallpaperImageOptimizer.computeOptimizedResolution(
-                        cropWidth = cropRect.width,
-                        cropHeight = cropRect.height
-                    )
+                    val targetRes = remember(bmp.width, bmp.height, frameAspect, zoom, panXFraction, panYFraction) {
+                        val cropRect = WallpaperImageOptimizer.computeCropRect(
+                            srcWidth = bmp.width,
+                            srcHeight = bmp.height,
+                            frameAspect = frameAspect,
+                            zoom = zoom,
+                            panXFraction = panXFraction,
+                            panYFraction = panYFraction
+                        )
+                        WallpaperImageOptimizer.computeOptimizedResolution(
+                            cropWidth = cropRect.width,
+                            cropHeight = cropRect.height
+                        )
+                    }
 
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -374,7 +426,9 @@ fun WallpaperCropDialog(
                             }
                             Slider(
                                 value = zoom,
-                                onValueChange = { zoom = it.coerceIn(1f, 5f) },
+                                onValueChange = { nextZoom ->
+                                    zoom = nextZoom.coerceIn(1f, 5f)
+                                },
                                 valueRange = 1f..5f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = MaterialTheme.colorScheme.primary,

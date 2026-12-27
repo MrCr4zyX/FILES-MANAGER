@@ -611,9 +611,13 @@ class FileRepository(private val context: Context) {
                 throw SecurityException("Không có quyền đọc thư mục này.")
             }
             val rawFiles = directory.listFiles()?.toList().orEmpty()
-            val mapped = rawFiles
-                .filter { showHidden || (!it.isHidden && !it.name.startsWith(".")) }
-                .map { it.toFileItem() }
+            val mapped = ArrayList<FileItem>(rawFiles.size)
+            for (file in rawFiles) {
+                currentCoroutineContext().ensureActive()
+                if (showHidden || (!file.isHidden && !file.name.startsWith("."))) {
+                    mapped.add(file.toFileItem())
+                }
+            }
             sortItems(mapped, sortOption, sortDirection)
         }
     }
@@ -901,7 +905,8 @@ class FileRepository(private val context: Context) {
         recordedPaths: List<String>,
         fallbackRoot: File,
         showHidden: Boolean,
-        limit: Int = 12
+        limit: Int = 12,
+        allowFallbackScan: Boolean = true
     ): List<FileItem> = withContext(Dispatchers.IO) {
         val result = LinkedHashMap<String, FileItem>()
         for (path in recordedPaths) {
@@ -911,7 +916,7 @@ class FileRepository(private val context: Context) {
                 result[file.absolutePath] = file.toFileItem()
             }
         }
-        if (result.size < limit && fallbackRoot.exists() && fallbackRoot.canRead()) {
+        if (allowFallbackScan && result.size < limit && fallbackRoot.exists() && fallbackRoot.canRead()) {
             val candidates = mutableListOf<FileItem>()
             val queue = ArrayDeque<File>()
             queue.add(fallbackRoot)
