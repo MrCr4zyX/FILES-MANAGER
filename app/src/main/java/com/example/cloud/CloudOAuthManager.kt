@@ -51,9 +51,18 @@ class CloudOAuthManager(
 
     fun isClientIdConfigured(provider: CloudProvider): Boolean {
         val id = getClientId(provider)
-        return id.isNotBlank() &&
-            !id.startsWith("YOUR_", ignoreCase = true) &&
-            !id.equals("null", ignoreCase = true)
+        if (id.isBlank() ||
+            id.startsWith("YOUR_", ignoreCase = true) ||
+            id.equals("null", ignoreCase = true) ||
+            id.contains("://") ||
+            id.contains('/')
+        ) {
+            return false
+        }
+        return when (provider) {
+            CloudProvider.ONEDRIVE -> ONEDRIVE_UUID_REGEX.matches(id)
+            CloudProvider.GOOGLE_DRIVE -> id.endsWith(".apps.googleusercontent.com", ignoreCase = true) || id.length >= 20
+        }
     }
 
     fun beginAuthorization(provider: CloudProvider): Result<PendingOAuthRequest> = runCatching {
@@ -388,6 +397,9 @@ class CloudOAuthManager(
         private const val PENDING_OAUTH_TTL_MILLIS = 10L * 60L * 1000L
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "pro_files_cloud_token_aes_key"
+        private val ONEDRIVE_UUID_REGEX = Regex(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        )
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)

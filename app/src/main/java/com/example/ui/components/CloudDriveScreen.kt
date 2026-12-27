@@ -687,7 +687,16 @@ fun CloudDriveScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Redirect URI: ${provider.redirectUri}",
+                                text = if (provider == CloudProvider.ONEDRIVE) {
+                                    "Giá trị: Application (client) ID dạng UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)"
+                                } else {
+                                    "Giá trị: Client ID dạng ...apps.googleusercontent.com"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Redirect URI (dán trên trang quản trị, KHÔNG dán vào Secrets): ${provider.redirectUri}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -696,9 +705,9 @@ fun CloudDriveScreen(
                     }
                     Text(
                         text = if (provider == CloudProvider.GOOGLE_DRIVE) {
-                            "Tạo OAuth Client ID (Android / iOS / Native PKCE) trên Google Cloud Console và bật Google Drive API."
+                            "Google Drive trong app dùng hộp thoại chọn tài khoản gốc trên máy. Nếu cấu hình Client ID dự phòng, hãy tạo OAuth Client ID trên Google Cloud Console và bật Google Drive API."
                         } else {
-                            "Đăng ký ứng dụng trên Microsoft Entra (Azure Portal), bật Mobile/Desktop redirect URI ở trên và cấp quyền Files.ReadWrite.All, User.Read."
+                            "Đăng ký ứng dụng trên Microsoft Entra (Azure Portal) → mục Overview chép Application (client) ID dán vào Secrets ($secretKey), còn Redirect URI ở trên dán vào mục Authentication → Mobile and desktop applications và bật quyền Files.ReadWrite.All, User.Read."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
