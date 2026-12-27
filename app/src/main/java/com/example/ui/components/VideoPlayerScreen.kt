@@ -47,10 +47,16 @@ import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -62,15 +68,21 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SubtitlesOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -142,6 +154,10 @@ fun BuiltInVideoPlayerScreen(
     item: FileItem,
     playlist: List<FileItem>,
     savedPositionMs: Int,
+    isFavorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
+    onDeleteFile: (FileItem) -> Unit = {},
+    onRenameFile: (FileItem, String) -> Unit = { _, _ -> },
     onSavePosition: (path: String, positionMs: Int) -> Unit,
     onPlayAsBackgroundAudio: (item: FileItem, positionMs: Int) -> Unit,
     onDismiss: () -> Unit,
@@ -186,6 +202,11 @@ fun BuiltInVideoPlayerScreen(
     var playbackError by remember(item.path) { mutableStateOf<String?>(null) }
     var showControls by remember { mutableStateOf(true) }
     var appliedResume by remember(item.path) { mutableStateOf(false) }
+    var showBottomMoreMenu by remember { mutableStateOf(false) }
+    var showDetailsDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameInput by remember(item.path) { mutableStateOf(item.name) }
 
     // Subtitle state (auto-loads .srt/.ass/.ssa matching video filename)
     var subtitleFileName by remember(item.path) { mutableStateOf<String?>(null) }
@@ -1067,9 +1088,191 @@ fun BuiltInVideoPlayerScreen(
                             modifier = Modifier.size(28.dp)
                         )
                     }
+                    // Bottom-right vertical "..." overflow menu (Thông tin, Yêu thích, Đổi tên, Mở ngoài, Xóa)
+                    Box {
+                        IconButton(
+                            onClick = { showBottomMoreMenu = true },
+                            modifier = Modifier.testTag("video_bottom_more_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = stringResource(R.string.cd_more_options),
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showBottomMoreMenu,
+                            onDismissRequest = { showBottomMoreMenu = false },
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.testTag("video_bottom_more_menu")
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Thông tin tệp", color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Info,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    showBottomMoreMenu = false
+                                    showDetailsDialog = true
+                                },
+                                modifier = Modifier.testTag("video_menu_details")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isFavorite) "Bỏ yêu thích" else "Thêm vào yêu thích",
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                        contentDescription = null,
+                                        tint = if (isFavorite) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    showBottomMoreMenu = false
+                                    onToggleFavorite()
+                                },
+                                modifier = Modifier.testTag("video_menu_favorite")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Đổi tên", color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Edit,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    showBottomMoreMenu = false
+                                    renameInput = item.name
+                                    showRenameDialog = true
+                                },
+                                modifier = Modifier.testTag("video_menu_rename")
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_open_external), color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    showBottomMoreMenu = false
+                                    onOpenExternal()
+                                },
+                                modifier = Modifier.testTag("video_menu_open_external")
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Xóa video", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showBottomMoreMenu = false
+                                    runCatching {
+                                        videoViewRef?.let { v ->
+                                            if (v.isPlaying) {
+                                                v.pause()
+                                                isPlaying = false
+                                            }
+                                        }
+                                    }
+                                    showDeleteConfirm = true
+                                },
+                                modifier = Modifier.testTag("video_menu_delete")
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if (showDetailsDialog) {
+        FileDetailsDialog(
+            item = item,
+            onDismiss = { showDetailsDialog = false }
+        )
+    }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = { Text("Đổi tên video") },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    label = { Text("Tên tệp mới") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = renameInput.trim()
+                        if (trimmed.isNotEmpty() && trimmed != item.name) {
+                            onRenameFile(item, trimmed)
+                        }
+                        showRenameDialog = false
+                    },
+                    enabled = renameInput.trim().isNotEmpty() && renameInput.trim() != item.name
+                ) {
+                    Text("Lưu")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = { Text("Xóa video?") },
+            text = { Text("Chuyển \"${item.name}\" vào Thùng rác?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteFile(item)
+                    }
+                ) {
+                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 

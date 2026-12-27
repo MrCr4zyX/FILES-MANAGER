@@ -81,6 +81,8 @@ private val DarkColors = darkColorScheme(
     inverseOnSurface = DarkInverseOnSurface
 )
 
+fun readerColorScheme(darkTheme: Boolean) = if (darkTheme) DarkColors else LightColors
+
 @Composable
 fun TepSachTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,

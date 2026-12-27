@@ -38,6 +38,7 @@
     <string name="audio_prev_track">Bài trước</string>
     <string name="audio_play_pause">Phát hoặc tạm dừng</string>
     <string name="audio_next_track">Bài tiếp</string>
+    <string name="audio_playback_mode">Chế độ phát nhạc</string>
     <string name="audio_stop_close">Tắt trình phát nhạc</string>
     <string name="audio_minimize_bg">Thu nhỏ phát dưới nền</string>
     <string name="audio_channel_name">Trình phát nhạc nền</string>

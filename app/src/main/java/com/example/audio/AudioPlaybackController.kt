@@ -11,6 +11,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import com.example.R
 import com.example.model.FileItem
 import com.example.service.AudioPlaybackService
 import com.example.util.LrcLine
@@ -42,6 +43,8 @@ object AudioPlaybackController {
     val state: StateFlow<AudioPlaybackState> = _state.asStateFlow()
 
     private var appContext: Context? = null
+    @Volatile
+    private var cachedDefaultNoteArt: Bitmap? = null
     private var mediaPlayer: MediaPlayer? = null
     private var positionJob: Job? = null
     private var metadataJob: Job? = null
@@ -120,7 +123,7 @@ object AudioPlaybackController {
         val cachedMeta = existing.trackMetadataCache[item.path]
         val fallbackTitle = cachedMeta?.title ?: item.name.substringBeforeLast('.').ifBlank { item.name }
         val fallbackArtist = cachedMeta?.artist ?: "Tệp âm thanh cục bộ"
-        val fallbackDisc = CdArtworkRenderer.createCdBitmap(null, sizePx = 112)
+        val fallbackDisc = CdArtworkRenderer.createCdBitmap(loadDefaultNoteArt(ctx), sizePx = 192)
         _state.update { prev ->
             AudioPlaybackState(
                 currentItem = item,
@@ -506,11 +509,38 @@ object AudioPlaybackController {
         _state.update { it.copy(positionMs = clamped) }
     }
 
+    fun setPlaybackMode(mode: PlaybackMode) {
+        val (nextShuffle, nextRepeat) = when (mode) {
+            PlaybackMode.SHUFFLE -> true to RepeatMode.OFF
+            PlaybackMode.LOOP_ALL -> false to RepeatMode.REPEAT_ALL
+            PlaybackMode.REPEAT_ONE -> false to RepeatMode.REPEAT_ONE
+            PlaybackMode.NO_LOOP -> false to RepeatMode.OFF
+        }
+        runCatching { mediaPlayer?.isLooping = (nextRepeat == RepeatMode.REPEAT_ONE) }
+        _state.update { prev ->
+            prev.copy(
+                isShuffle = nextShuffle,
+                repeatMode = nextRepeat,
+                isLooping = nextRepeat == RepeatMode.REPEAT_ONE,
+                autoAdvance = if (mode == PlaybackMode.LOOP_ALL || mode == PlaybackMode.SHUFFLE) {
+                    true
+                } else {
+                    prev.autoAdvance
+                }
+            )
+        }
+    }
+
+    fun cyclePlaybackMode() {
+        setPlaybackMode(_state.value.playbackMode.next())
+    }
+
     fun cycleRepeatMode() {
         val next = _state.value.repeatMode.next()
         runCatching { mediaPlayer?.isLooping = (next == RepeatMode.REPEAT_ONE) }
         _state.update {
             it.copy(
+                isShuffle = false,
                 repeatMode = next,
                 isLooping = next == RepeatMode.REPEAT_ONE
             )
@@ -751,21 +781,34 @@ object AudioPlaybackController {
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toIntOrNull()?.coerceAtLeast(0) ?: 0
             val artBytes = retriever.embeddedPicture
-            val art = artBytes?.let { decodeSampledBitmap(it, maxDimPx = 512) }
-            val cd = CdArtworkRenderer.createCdBitmap(art, sizePx = 112)
+            val art = artBytes?.let { decodeSampledBitmap(it, maxDimPx = 1024) }
+            val discSource = art ?: appContext?.let { loadDefaultNoteArt(it) }
+            val cd = CdArtworkRenderer.createCdBitmap(discSource, sizePx = 192)
             LoadedMeta(title = title, artist = artist, durationMs = duration, albumArt = art, cdDiscBitmap = cd, lyrics = lyrics)
         } catch (_: Exception) {
+            val discSource = appContext?.let { loadDefaultNoteArt(it) }
             LoadedMeta(
                 title = fallbackTitle,
                 artist = "Tệp âm thanh cục bộ",
                 durationMs = 0,
                 albumArt = null,
-                cdDiscBitmap = CdArtworkRenderer.createCdBitmap(null, sizePx = 112),
+                cdDiscBitmap = CdArtworkRenderer.createCdBitmap(discSource, sizePx = 192),
                 lyrics = lyrics
             )
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    private fun loadDefaultNoteArt(context: Context): Bitmap? {
+        cachedDefaultNoteArt?.takeIf { !it.isRecycled }?.let { return it }
+        return runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = 4
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeResource(context.resources, R.drawable.img_music_note_3d, opts)
+        }.getOrNull()?.also { cachedDefaultNoteArt = it }
     }
 
     private fun decodeSampledBitmap(bytes: ByteArray, maxDimPx: Int): Bitmap? {
@@ -777,7 +820,10 @@ object AudioPlaybackController {
             while (maxSide / (sample * 2) >= maxDimPx) {
                 sample *= 2
             }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         }.getOrNull()
     }

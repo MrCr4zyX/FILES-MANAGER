@@ -41,7 +41,15 @@ import com.example.util.PresentationAndEpubParsers
 import com.example.util.SelectionRangeUtils
 import android.graphics.Bitmap
 import android.media.ExifInterface
+import com.example.audio.PlaybackMode
 import com.example.audio.RepeatMode
+import com.example.util.EmulatorSampleFilesSeeder
+import com.example.util.ExcelColumnFilterConfig
+import com.example.util.ExcelCustomFilterOp
+import com.example.util.ExcelDedupeMode
+import com.example.util.ExcelSmartTools
+import com.example.util.ExcelSortOrder
+import com.example.util.Formatters
 import com.example.util.ImageExifUtils
 import com.example.util.LrcParser
 import com.example.util.SubtitleParser
@@ -1184,5 +1192,116 @@ class ProFilesStabilityTest {
         assertEquals(listOf("B", "C", "A", "D"), reordered)
         val unchanged = AudioPlaybackState.moveItem(listOf("A", "B"), 0, 5)
         assertEquals(listOf("A", "B"), unchanged)
+    }
+
+    @Test
+    fun `unified playback mode cycles in order maps state and detailed file size formats bytes`() {
+        assertEquals(PlaybackMode.LOOP_ALL, PlaybackMode.SHUFFLE.next())
+        assertEquals(PlaybackMode.REPEAT_ONE, PlaybackMode.LOOP_ALL.next())
+        assertEquals(PlaybackMode.NO_LOOP, PlaybackMode.REPEAT_ONE.next())
+        assertEquals(PlaybackMode.SHUFFLE, PlaybackMode.NO_LOOP.next())
+
+        assertEquals(PlaybackMode.SHUFFLE, AudioPlaybackState(isShuffle = true).playbackMode)
+        assertEquals(PlaybackMode.LOOP_ALL, AudioPlaybackState(repeatMode = RepeatMode.REPEAT_ALL).playbackMode)
+        assertEquals(PlaybackMode.REPEAT_ONE, AudioPlaybackState(repeatMode = RepeatMode.REPEAT_ONE).playbackMode)
+        assertEquals(PlaybackMode.NO_LOOP, AudioPlaybackState(repeatMode = RepeatMode.OFF).playbackMode)
+
+        assertEquals("0 B (0 Byte)", Formatters.formatDetailedFileSize(0L))
+        assertEquals("512 B (512 Byte)", Formatters.formatDetailedFileSize(512L))
+        assertEquals("1.00 KB (1024 Byte)", Formatters.formatDetailedFileSize(1024L))
+        assertEquals("25.36 MB (26596342 Byte)", Formatters.formatDetailedFileSize(26_596_342L))
+    }
+
+    @Test
+    fun `excel smart tools sorts filters duplicates extracts unique computes stats and exports csv`() {
+        val rows = listOf(
+            listOf("Name", "Category", "Amount"),
+            listOf("Item C", "Audio", "1250000"),
+            listOf("Item A", "Audio", "500000"),
+            listOf("Item B", "Cable", "2000000"),
+            listOf("Item D", "Audio", "1250000")
+        )
+
+        val sortedAsc = ExcelSmartTools.applyFilterAndSort(
+            rows = rows,
+            config = ExcelColumnFilterConfig(columnIndex = 2, sortOrder = ExcelSortOrder.ASCENDING),
+            hasHeaderRow = true
+        )
+        assertEquals(listOf("Amount", "500000", "1250000", "1250000", "2000000"), sortedAsc.map { it.cells[2] })
+
+        val dupesOnly = ExcelSmartTools.applyFilterAndSort(
+            rows = rows,
+            config = ExcelColumnFilterConfig(columnIndex = 2, dedupeMode = ExcelDedupeMode.DUPLICATES_ONLY),
+            hasHeaderRow = true
+        )
+        assertEquals(3, dupesOnly.size) // header + 2 duplicate rows of 1250000
+
+        val uniqueOnly = ExcelSmartTools.applyFilterAndSort(
+            rows = rows,
+            config = ExcelColumnFilterConfig(columnIndex = 1, dedupeMode = ExcelDedupeMode.UNIQUE_ONLY),
+            hasHeaderRow = true
+        )
+        assertEquals(3, uniqueOnly.size) // header + Audio + Cable
+
+        val gtFilter = ExcelSmartTools.applyFilterAndSort(
+            rows = rows,
+            config = ExcelColumnFilterConfig(
+                columnIndex = 2,
+                customOp = ExcelCustomFilterOp.GREATER_THAN,
+                customOperand = "1000000"
+            ),
+            hasHeaderRow = true
+        )
+        assertEquals(4, gtFilter.size) // header + 3 rows > 1,000,000
+
+        val stats = ExcelSmartTools.computeColumnStats(sortedAsc, columnIndex = 2, hasHeaderRow = true)
+        assertEquals(4, stats.totalCount)
+        assertEquals(4, stats.nonEmptyCount)
+        assertEquals(3, stats.uniqueCount)
+        assertEquals(2, stats.duplicateRowCount)
+        assertEquals(5_000_000.0, stats.sum!!, 0.01)
+        assertEquals(1_250_000.0, stats.average!!, 0.01)
+        assertEquals(500_000.0, stats.min!!, 0.01)
+        assertEquals(2_000_000.0, stats.max!!, 0.01)
+
+        val src = tempFolder.newFile("demo_sheet.xlsx")
+        val csvOut = ExcelSmartTools.exportToCsv(src, "Sheet1", sortedAsc).getOrThrow()
+        assertTrue(csvOut.exists() && csvOut.readText().contains("Item A,Audio,500000"))
+    }
+
+    @Test
+    fun `emulator sample files seeder generates valid parseable office media and audio files`() {
+        val root = tempFolder.newFolder("emu_root")
+        val sampleDir = EmulatorSampleFilesSeeder.seedIfNeeded(root, force = true)
+        assertTrue(sampleDir != null && sampleDir.exists())
+
+        val xlsx = File(sampleDir, "Bao_Cao_Ban_Hang_Mau.xlsx")
+        val csv = File(sampleDir, "Danh_Sach_San_Pham.csv")
+        val docx = File(sampleDir, "Huong_Dan_PRO_Files.docx")
+        val pdf = File(sampleDir, "Tai_Lieu_Bao_Cao_Mau.pdf")
+        val img = File(sampleDir, "Anh_Hoang_Hon_Mau.jpg")
+        val wav = File(sampleDir, "Giai_Dieu_Piano_Mau.wav")
+        val lrc = File(sampleDir, "Giai_Dieu_Piano_Mau.lrc")
+
+        assertTrue(xlsx.exists() && xlsx.length() > 0)
+        assertTrue(csv.exists() && csv.length() > 0)
+        assertTrue(docx.exists() && docx.length() > 0)
+        assertTrue(pdf.exists() && pdf.length() > 0)
+        assertTrue(img.exists() && img.length() > 0)
+        assertTrue(wav.exists() && wav.length() > 44)
+        assertTrue(lrc.exists() && lrc.length() > 0)
+
+        val wb = DocumentParsers.parseSpreadsheetDocument(xlsx)
+        assertEquals(2, wb.sheets.size)
+        assertTrue(wb.sheets[0].rows.size >= 10)
+
+        val csvWb = DocumentParsers.parseSpreadsheetDocument(csv)
+        assertTrue(csvWb.sheets.first().rows.size >= 10)
+
+        val wordDoc = DocumentParsers.parseWordDocument(docx)
+        assertTrue(wordDoc.blocks.isNotEmpty())
+
+        val lyrics = LrcParser.parseLrc(lrc.readText())
+        assertTrue(lyrics.size >= 3)
     }
 }

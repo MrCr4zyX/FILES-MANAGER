@@ -30,6 +30,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TextDecrease
@@ -38,12 +40,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -73,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.FileItem
+import com.example.ui.theme.readerColorScheme
 import com.example.util.DocumentParsers
 import com.example.util.Formatters
 import com.example.util.WordBlock
@@ -98,6 +103,8 @@ fun BuiltInWordViewer(
     var isSearchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var matchCursor by remember { mutableIntStateOf(0) }
+    val initialIsDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    var isDarkReader by remember { mutableStateOf(initialIsDark) }
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -141,19 +148,22 @@ fun BuiltInWordViewer(
         }
     }
 
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(8.dp)
-            .testTag("built_in_word_viewer"),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 4.dp
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+    val activeColorScheme = readerColorScheme(isDarkReader)
+    MaterialTheme(colorScheme = activeColorScheme) {
+        CompositionLocalProvider(LocalContentColor provides activeColorScheme.onSurface) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(8.dp)
+                    .testTag("built_in_word_viewer"),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 4.dp
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
             // Top Header
             Row(
                 modifier = Modifier
@@ -208,6 +218,16 @@ fun BuiltInWordViewer(
                         imageVector = Icons.Filled.TextIncrease,
                         contentDescription = "Phóng to chữ",
                         tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(
+                    onClick = { isDarkReader = !isDarkReader },
+                    modifier = Modifier.testTag("word_theme_mode_button")
+                ) {
+                    Icon(
+                        imageVector = if (isDarkReader) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                        contentDescription = if (isDarkReader) "Chế độ đọc sáng" else "Chế độ đọc tối",
+                        tint = if (isDarkReader) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
                 }
                 IconButton(
@@ -421,6 +441,8 @@ fun BuiltInWordViewer(
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

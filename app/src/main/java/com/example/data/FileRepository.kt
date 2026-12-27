@@ -21,6 +21,7 @@ import com.example.model.SortOption
 import com.example.model.StorageFolderStat
 import com.example.model.StorageSummary
 import com.example.model.ZipEntryNode
+import com.example.util.EmulatorSampleFilesSeeder
 import com.example.util.FileIntents
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -78,6 +79,15 @@ class FileRepository(private val context: Context) {
 
     fun getRootLabel(hasFullAccess: Boolean): String {
         return "Local Data"
+    }
+
+    suspend fun seedEmulatorSamplesIfNeeded() = withContext(Dispatchers.IO) {
+        val primary = getPrimaryRoot()
+        EmulatorSampleFilesSeeder.seedIfNeeded(primary)
+        val personal = getPersonalSpaceRoot()
+        if (personal.absolutePath != primary.absolutePath) {
+            EmulatorSampleFilesSeeder.seedIfNeeded(personal)
+        }
     }
 
     suspend fun getStorageSummary(root: File, hasFullAccess: Boolean): StorageSummary =

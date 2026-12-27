@@ -29,6 +29,19 @@ object Formatters {
         return "${formatter.format(value)} ${sizeUnits[digitGroups]}"
     }
 
+    /**
+     * Formats exact file size as `x.xx MB (xxxxxxxx Byte)` (with automatic KB/MB/GB/TB unit).
+     */
+    fun formatDetailedFileSize(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        if (safe < 1024L) return "$safe B ($safe Byte)"
+        val digitGroups = (log10(safe.toDouble()) / log10(1024.0)).toInt()
+            .coerceIn(1, sizeUnits.lastIndex)
+        val value = safe / 1024.0.pow(digitGroups.toDouble())
+        val formattedUnit = String.format(Locale.US, "%.2f %s", value, sizeUnits[digitGroups])
+        return "$formattedUnit ($safe Byte)"
+    }
+
     fun formatDateTime(timestampMillis: Long): String {
         if (timestampMillis <= 0L) return "--"
         val formatter = dateTimeFormat.get() ?: SimpleDateFormat("dd/MM/yyyy • HH:mm", Locale.getDefault())

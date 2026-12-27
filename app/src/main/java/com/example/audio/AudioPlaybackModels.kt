@@ -7,9 +7,10 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import androidx.core.graphics.createBitmap
 import com.example.model.FileItem
 import com.example.util.LrcLine
@@ -29,6 +30,20 @@ enum class RepeatMode(val labelVi: String) {
         OFF -> REPEAT_ALL
         REPEAT_ALL -> REPEAT_ONE
         REPEAT_ONE -> OFF
+    }
+}
+
+enum class PlaybackMode(val labelVi: String) {
+    SHUFFLE("Shuffle"),
+    LOOP_ALL("Loop All"),
+    REPEAT_ONE("Repeat one"),
+    NO_LOOP("No loop");
+
+    fun next(): PlaybackMode = when (this) {
+        SHUFFLE -> LOOP_ALL
+        LOOP_ALL -> REPEAT_ONE
+        REPEAT_ONE -> NO_LOOP
+        NO_LOOP -> SHUFFLE
     }
 }
 
@@ -70,6 +85,14 @@ data class AudioPlaybackState(
     val errorMessage: String? = null
 ) {
     val isActive: Boolean get() = currentItem != null
+
+    val playbackMode: PlaybackMode
+        get() = when {
+            isShuffle -> PlaybackMode.SHUFFLE
+            repeatMode == RepeatMode.REPEAT_ONE -> PlaybackMode.REPEAT_ONE
+            repeatMode == RepeatMode.REPEAT_ALL -> PlaybackMode.LOOP_ALL
+            else -> PlaybackMode.NO_LOOP
+        }
 
     val hasSleepTimer: Boolean get() = sleepTimerRemainingSec > 0 || sleepAfterCurrentTrack
 
@@ -176,20 +199,16 @@ data class AudioPlaybackState(
 object CdArtworkRenderer {
 
     /**
-     * Renders a circular CD / vinyl disc thumbnail with subtle grooves, radial sheen,
-     * and center spindle hole so the rotation effect reads clearly even on solid artwork.
+     * Renders a crisp, high-resolution circular artwork thumbnail for the spinning
+     * notification disc. Preserves full album art clarity without obscuring overlays,
+     * and draws a clean stylized musical note when no embedded artwork is present.
      */
-    fun createCdBitmap(albumArt: Bitmap?, sizePx: Int = 112): Bitmap {
-        val safeSize = sizePx.coerceIn(64, 256)
+    fun createCdBitmap(albumArt: Bitmap?, sizePx: Int = 192): Bitmap {
+        val safeSize = sizePx.coerceIn(96, 256)
         val out = createBitmap(safeSize, safeSize)
         val canvas = Canvas(out)
         val center = safeSize / 2f
-        val radius = center - safeSize * 0.03f
-
-        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(110, 15, 23, 42)
-        }
-        canvas.drawCircle(center, center, radius + safeSize * 0.02f, rimPaint)
+        val radius = center - safeSize * 0.025f
 
         if (albumArt != null && !albumArt.isRecycled) {
             val shader = BitmapShader(albumArt, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
@@ -204,83 +223,69 @@ object CdArtworkRenderer {
             matrix.postTranslate(dx, dy)
             shader.setLocalMatrix(matrix)
 
-            val artPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
                 this.shader = shader
-                isFilterBitmap = true
             }
             canvas.drawCircle(center, center, radius, artPaint)
         } else {
-            val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val discPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
                 shader = RadialGradient(
-                    center, center, radius,
+                    center * 0.78f,
+                    center * 0.72f,
+                    radius * 1.25f,
                     intArrayOf(
-                        Color.rgb(56, 189, 248),
-                        Color.rgb(29, 78, 216),
-                        Color.rgb(15, 23, 42)
+                        Color.rgb(42, 62, 102),
+                        Color.rgb(22, 32, 54),
+                        Color.rgb(12, 18, 32)
                     ),
-                    floatArrayOf(0.18f, 0.58f, 1f),
+                    floatArrayOf(0f, 0.55f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
             canvas.drawCircle(center, center, radius, discPaint)
 
-            val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = SweepGradient(
-                    center, center,
-                    intArrayOf(
-                        Color.argb(95, 255, 255, 255),
-                        Color.TRANSPARENT,
-                        Color.argb(35, 148, 163, 184),
-                        Color.argb(90, 255, 255, 255),
-                        Color.TRANSPARENT,
-                        Color.argb(95, 255, 255, 255)
-                    ),
-                    null
+            // Stylized single beamed musical note centered inside the circular fallback disc
+            val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(235, 241, 245, 249)
+                style = Paint.Style.FILL
+            }
+            val stemPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(235, 241, 245, 249)
+                style = Paint.Style.STROKE
+                strokeWidth = safeSize * 0.065f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            val s = safeSize.toFloat()
+            // Note head (tilted oval)
+            canvas.save()
+            canvas.rotate(-18f, s * 0.44f, s * 0.64f)
+            canvas.drawOval(
+                RectF(s * 0.31f, s * 0.55f, s * 0.54f, s * 0.73f),
+                notePaint
+            )
+            canvas.restore()
+
+            // Stem + graceful flowing flag
+            val stemFlag = Path().apply {
+                moveTo(s * 0.51f, s * 0.61f)
+                lineTo(s * 0.51f, s * 0.28f)
+                cubicTo(
+                    s * 0.64f, s * 0.31f,
+                    s * 0.71f, s * 0.39f,
+                    s * 0.66f, s * 0.49f
                 )
             }
-            canvas.drawCircle(center, center, radius, sweepPaint)
+            canvas.drawPath(stemFlag, stemPaint)
         }
 
-        val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Delicate outer glass rim so the circular edge stays crisp on light and dark shades
+        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = (safeSize * 0.01f).coerceAtLeast(1f)
-            color = Color.argb(46, 255, 255, 255)
+            strokeWidth = (safeSize * 0.018f).coerceAtLeast(1.5f)
+            color = Color.argb(72, 255, 255, 255)
         }
-        canvas.drawCircle(center, center, radius * 0.94f, groovePaint)
-        canvas.drawCircle(center, center, radius * 0.72f, groovePaint)
-        canvas.drawCircle(center, center, radius * 0.50f, groovePaint)
-
-        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                center - radius, center - radius,
-                center + radius, center + radius,
-                intArrayOf(
-                    Color.argb(65, 255, 255, 255),
-                    Color.TRANSPARENT,
-                    Color.argb(40, 255, 255, 255)
-                ),
-                floatArrayOf(0f, 0.5f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawCircle(center, center, radius, sheenPaint)
-
-        val innerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(180, 226, 232, 240)
-        }
-        canvas.drawCircle(center, center, radius * 0.24f, innerRingPaint)
-
-        val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(15, 23, 42)
-        }
-        canvas.drawCircle(center, center, radius * 0.13f, holePaint)
-
-        val holeEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = (safeSize * 0.014f).coerceAtLeast(1f)
-            color = Color.argb(170, 255, 255, 255)
-        }
-        canvas.drawCircle(center, center, radius * 0.13f, holeEdgePaint)
+        canvas.drawCircle(center, center, radius - rimPaint.strokeWidth * 0.5f, rimPaint)
 
         return out
     }
@@ -293,7 +298,7 @@ object CdArtworkRenderer {
         val matrix = Matrix().apply {
             postRotate(degrees % 360f, center, center)
         }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
         canvas.drawBitmap(source, matrix, paint)
         return out
     }

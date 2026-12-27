@@ -1264,11 +1264,17 @@ fun FileDetailsDialog(
     onDismiss: () -> Unit
 ) {
     var exifInfo by remember(item.path) { mutableStateOf<ImageExifInfo?>(null) }
+    var folderStats by remember(item.path) { mutableStateOf<MultiFileStats?>(null) }
 
-    LaunchedEffect(item.path, item.isImagePreviewable) {
+    LaunchedEffect(item.path, item.isImagePreviewable, item.isDirectory) {
         if (item.isImagePreviewable) {
             exifInfo = withContext(Dispatchers.IO) {
                 ImageExifUtils.readExifInfo(File(item.path))
+            }
+        }
+        if (item.isDirectory) {
+            folderStats = withContext(Dispatchers.IO) {
+                MultiFileStatsUtils.computeStats(listOf(item.path))
             }
         }
     }
@@ -1286,10 +1292,21 @@ fun FileDetailsDialog(
             ) {
                 DetailRow("Tên", item.name)
                 DetailRow("Loại", if (item.isDirectory) "Thư mục" else item.mimeType)
-                DetailRow(
-                    "Kích thước",
-                    if (item.isDirectory) "${item.childCount} mục con" else Formatters.formatFileSize(item.sizeBytes)
-                )
+                val sizeLabel = if (item.isDirectory) {
+                    val computed = folderStats
+                    if (computed != null) {
+                        "${item.childCount} mục con • ${Formatters.formatDetailedFileSize(computed.totalSizeBytes)}"
+                    } else {
+                        "${item.childCount} mục con"
+                    }
+                } else {
+                    Formatters.formatDetailedFileSize(item.sizeBytes)
+                }
+                DetailRow("Kích thước", sizeLabel)
+                if (!item.isDirectory) {
+                    val allocated = MultiFileStatsUtils.allocatedSizeForFile(item.sizeBytes)
+                    DetailRow("Đã dùng", Formatters.formatDetailedFileSize(allocated))
+                }
                 exifInfo?.let { info ->
                     info.resolutionLabel?.let { DetailRow("Độ phân giải", it) }
                     val cameraSpecs = listOfNotNull(info.aperture, info.exposureTime, info.iso)
@@ -1427,11 +1444,11 @@ fun MultiFilePropertiesDialog(
                         MultiPropRow("Chứa:", "${currentStats.fileCount} Tập tin, ${currentStats.folderCount} Thư mục")
                         MultiPropRow(
                             "Kích thước:",
-                            "${MultiFileStatsUtils.formatSizeVi(currentStats.totalSizeBytes)} (${MultiFileStatsUtils.formatExactBytes(currentStats.totalSizeBytes)})"
+                            Formatters.formatDetailedFileSize(currentStats.totalSizeBytes)
                         )
                         MultiPropRow(
                             "Đã dùng:",
-                            "${MultiFileStatsUtils.formatSizeVi(currentStats.allocatedBytes)} (${MultiFileStatsUtils.formatExactBytes(currentStats.allocatedBytes)})"
+                            Formatters.formatDetailedFileSize(currentStats.allocatedBytes)
                         )
                     }
                 }

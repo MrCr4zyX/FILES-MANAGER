@@ -168,6 +168,7 @@ class FileManagerViewModel(
 
     fun refreshStorageState() {
         viewModelScope.launch {
+            fileRepository.seedEmulatorSamplesIfNeeded()
             val hasFullAccess = fileRepository.hasAllFilesAccess()
             val primaryRoot = fileRepository.getPrimaryRoot()
             val summary = fileRepository.getStorageSummary(primaryRoot, hasFullAccess)

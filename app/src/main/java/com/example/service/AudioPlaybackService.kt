@@ -26,6 +26,7 @@ import com.example.R
 import com.example.audio.AudioPlaybackController
 import com.example.audio.AudioPlaybackState
 import com.example.audio.CdArtworkRenderer
+import com.example.audio.PlaybackMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Foreground service keeping audio playback alive in the background and displaying a custom
@@ -70,6 +72,7 @@ class AudioPlaybackService : Service() {
             ACTION_PREV -> AudioPlaybackController.playPrevious(this)
             ACTION_TOGGLE_PLAY_PAUSE -> AudioPlaybackController.togglePlayPause(this)
             ACTION_NEXT -> AudioPlaybackController.playNext(this)
+            ACTION_CYCLE_MODE -> AudioPlaybackController.cyclePlaybackMode()
             ACTION_STOP -> {
                 stopCdSpinLoop()
                 AudioPlaybackController.stopAndClear(this)
@@ -178,7 +181,11 @@ class AudioPlaybackService : Service() {
                 // Pause binder updates while screen is turned off to save battery
                 if (powerManager?.isInteractive == false) continue
                 cdAngleDegrees = (cdAngleDegrees + CD_ANGLE_STEP_DEGREES) % 360f
-                val notification = buildNotification(state, cdAngleDegrees)
+                val rotatedDisc = withContext(Dispatchers.Default) {
+                    val baseDisc = state.cdDiscBitmap ?: CdArtworkRenderer.createCdBitmap(state.albumArt, 192)
+                    CdArtworkRenderer.rotateBitmap(baseDisc, cdAngleDegrees)
+                }
+                val notification = buildNotification(state, cdAngleDegrees, preRotatedDisc = rotatedDisc)
                 runCatching {
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(NOTIFICATION_ID, notification)
@@ -223,7 +230,11 @@ class AudioPlaybackService : Service() {
         }
     }
 
-    private fun buildNotification(state: AudioPlaybackState, rotationDegrees: Float): Notification {
+    private fun buildNotification(
+        state: AudioPlaybackState,
+        rotationDegrees: Float,
+        preRotatedDisc: Bitmap? = null
+    ): Notification {
         val contentIntent = PendingIntent.getActivity(
             this,
             REQ_OPEN_PLAYER,
@@ -234,39 +245,61 @@ class AudioPlaybackService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val remoteViews = RemoteViews(packageName, R.layout.notification_audio_player).apply {
-            val baseDisc = state.cdDiscBitmap ?: CdArtworkRenderer.createCdBitmap(state.albumArt, 112)
-            val rotatedDisc: Bitmap = if (rotationDegrees != 0f) {
+        val rotatedDisc: Bitmap = preRotatedDisc ?: run {
+            val baseDisc = state.cdDiscBitmap ?: CdArtworkRenderer.createCdBitmap(state.albumArt, 192)
+            if (rotationDegrees != 0f) {
                 CdArtworkRenderer.rotateBitmap(baseDisc, rotationDegrees)
             } else {
                 baseDisc
             }
+        }
+        val titleText = state.title.ifBlank { "Đang phát nhạc" }
+        val playPauseRes = if (state.isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
+        val modeRes = when (state.playbackMode) {
+            PlaybackMode.SHUFFLE -> R.drawable.ic_notif_shuffle
+            PlaybackMode.LOOP_ALL -> R.drawable.ic_notif_repeat
+            PlaybackMode.REPEAT_ONE -> R.drawable.ic_notif_repeat_one
+            PlaybackMode.NO_LOOP -> R.drawable.ic_notif_no_loop
+        }
+
+        val prevIntent = buildActionIntent(ACTION_PREV, REQ_PREV)
+        val playPauseIntent = buildActionIntent(ACTION_TOGGLE_PLAY_PAUSE, REQ_PLAY_PAUSE)
+        val nextIntent = buildActionIntent(ACTION_NEXT, REQ_NEXT)
+        val modeIntent = buildActionIntent(ACTION_CYCLE_MODE, REQ_CYCLE_MODE)
+        val closeIntent = buildActionIntent(ACTION_STOP, REQ_STOP)
+
+        // Compact 48dp layout: guarantees full playback bar fits cleanly even when collapsed
+        val compactViews = RemoteViews(packageName, R.layout.notification_audio_player_compact).apply {
             setImageViewBitmap(R.id.notif_cd_art, rotatedDisc)
-            setTextViewText(R.id.notif_title, state.title.ifBlank { "Đang phát nhạc" })
-            setTextViewText(
-                R.id.notif_subtitle,
-                if (state.isPlaying) state.artist else "Đã tạm dừng • ${state.artist}"
-            )
-            setImageViewResource(
-                R.id.notif_btn_play_pause,
-                if (state.isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
-            )
-            setOnClickPendingIntent(R.id.notif_btn_prev, buildActionIntent(ACTION_PREV, REQ_PREV))
-            setOnClickPendingIntent(
-                R.id.notif_btn_play_pause,
-                buildActionIntent(ACTION_TOGGLE_PLAY_PAUSE, REQ_PLAY_PAUSE)
-            )
-            setOnClickPendingIntent(R.id.notif_btn_next, buildActionIntent(ACTION_NEXT, REQ_NEXT))
-            setOnClickPendingIntent(R.id.notif_btn_close, buildActionIntent(ACTION_STOP, REQ_STOP))
+            setTextViewText(R.id.notif_title, titleText)
+            setImageViewResource(R.id.notif_btn_play_pause, playPauseRes)
+            setOnClickPendingIntent(R.id.notif_btn_prev, prevIntent)
+            setOnClickPendingIntent(R.id.notif_btn_play_pause, playPauseIntent)
+            setOnClickPendingIntent(R.id.notif_btn_next, nextIntent)
+            setOnClickPendingIntent(R.id.notif_btn_close, closeIntent)
+        }
+
+        // Expanded full-width 2-row layout: large spinning disc + full-width title & 4-button toolbar
+        val expandedViews = RemoteViews(packageName, R.layout.notification_audio_player).apply {
+            setImageViewBitmap(R.id.notif_cd_art, rotatedDisc)
+            setTextViewText(R.id.notif_title, titleText)
+            setImageViewResource(R.id.notif_btn_mode, modeRes)
+            setImageViewResource(R.id.notif_btn_play_pause, playPauseRes)
+            setOnClickPendingIntent(R.id.notif_btn_mode, modeIntent)
+            setOnClickPendingIntent(R.id.notif_btn_prev, prevIntent)
+            setOnClickPendingIntent(R.id.notif_btn_play_pause, playPauseIntent)
+            setOnClickPendingIntent(R.id.notif_btn_next, nextIntent)
+            setOnClickPendingIntent(R.id.notif_btn_close, closeIntent)
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_music)
-            .setContentTitle(state.title)
+            .setContentTitle(titleText)
             .setContentText(state.artist)
             .setContentIntent(contentIntent)
-            .setCustomContentView(remoteViews)
-            .setCustomBigContentView(remoteViews)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(compactViews)
+            .setCustomBigContentView(expandedViews)
             .setOngoing(state.isPlaying)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -350,6 +383,7 @@ class AudioPlaybackService : Service() {
         const val ACTION_PREV = "com.example.action.AUDIO_PREV"
         const val ACTION_TOGGLE_PLAY_PAUSE = "com.example.action.AUDIO_TOGGLE_PLAY_PAUSE"
         const val ACTION_NEXT = "com.example.action.AUDIO_NEXT"
+        const val ACTION_CYCLE_MODE = "com.example.action.AUDIO_CYCLE_MODE"
         const val ACTION_STOP = "com.example.action.AUDIO_STOP"
 
         private const val REQ_OPEN_PLAYER = 100
@@ -357,9 +391,10 @@ class AudioPlaybackService : Service() {
         private const val REQ_PLAY_PAUSE = 102
         private const val REQ_NEXT = 103
         private const val REQ_STOP = 104
+        private const val REQ_CYCLE_MODE = 105
 
-        private const val CD_FRAME_INTERVAL_MS = 380L
-        private const val CD_ANGLE_STEP_DEGREES = 20f
+        private const val CD_FRAME_INTERVAL_MS = 180L
+        private const val CD_ANGLE_STEP_DEGREES = 6f
 
         fun startOrUpdate(context: Context) {
             val appCtx = context.applicationContext

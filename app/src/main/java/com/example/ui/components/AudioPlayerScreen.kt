@@ -6,13 +6,14 @@ import android.graphics.Bitmap
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,16 +93,31 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -111,6 +127,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.audio.AudioPlaybackController
 import com.example.audio.AudioPlaybackState
@@ -118,12 +135,11 @@ import com.example.audio.PLAYLIST_ID_ALL_SONGS
 import com.example.audio.PLAYLIST_ID_UNSAVED
 import com.example.audio.PLAYLIST_LABEL_ALL_SONGS
 import com.example.audio.PLAYLIST_LABEL_UNSAVED
-import com.example.audio.RepeatMode
+import com.example.audio.PlaybackMode
 import com.example.audio.SavedAudioPlaylist
 import com.example.model.FileItem
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.util.LrcParser
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -208,28 +224,65 @@ fun BuiltInAudioPlayerScreen(
         extractDominantColor(audioState.albumArt) ?: Color(0xFF1E3A5F)
     }
 
-    // Spinning CD animation
-    val cdRotation = remember { Animatable(0f) }
-    LaunchedEffect(audioState.isPlaying) {
-        if (audioState.isPlaying) {
-            while (isActive) {
-                cdRotation.animateTo(
-                    targetValue = cdRotation.value + 360f,
-                    animationSpec = tween(durationMillis = 12000, easing = LinearEasing)
-                )
-            }
-        }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF070B12))
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Top Playing / Playlist indicator tabs (matching screenshot 1 & 2)
+        // Full-bleed soft blurred cover art backdrop (matching reference screenshot 1)
+        val bgArt = audioState.albumArt
+        if (bgArt != null && !bgArt.isRecycled && pagerState.currentPage == 0) {
+            Image(
+                bitmap = bgArt.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Modifier.blur(54.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xA6080B12),
+                                Color(0x8C0A0E18),
+                                Color(0xD90A0D15),
+                                Color(0xF2060910)
+                            )
+                        )
+                    )
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                artAccent.copy(alpha = 0.55f),
+                                Color(0xFF0D1320),
+                                Color(0xFF070B12)
+                            )
+                        )
+                    )
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Top Playing / Playlist indicator tabs
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -266,11 +319,12 @@ fun BuiltInAudioPlayerScreen(
                         audioState = audioState,
                         displayTitle = displayTitle,
                         displayArtist = displayArtist,
-                        artAccent = artAccent,
-                        cdRotationDegrees = cdRotation.value % 360f,
                         showMenu = showPlayingMenu,
                         onToggleMenu = { showPlayingMenu = it },
                         onMinimize = onDismiss,
+                        onOpenPlaylistTab = {
+                            scope.launch { pagerState.animateScrollToPage(1) }
+                        },
                         onAddToPlaylist = {
                             showPlayingMenu = false
                             showAddToPlaylistDialog = true
@@ -560,16 +614,16 @@ private fun PlayerTopTabIndicator(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlayingTabPage(
     audioState: AudioPlaybackState,
     displayTitle: String,
     displayArtist: String,
-    artAccent: Color,
-    cdRotationDegrees: Float,
     showMenu: Boolean,
     onToggleMenu: (Boolean) -> Unit,
     onMinimize: () -> Unit,
+    onOpenPlaylistTab: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onRemoveFromPlaylist: () -> Unit,
     onDeleteFile: () -> Unit,
@@ -577,12 +631,14 @@ private fun PlayingTabPage(
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val activePath = audioState.currentItem?.path.orEmpty()
     var isSeeking by remember(activePath) { mutableStateOf(false) }
     var seekPreviewMs by remember(activePath) { mutableIntStateOf(0) }
     var showLyrics by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showSleepMenu by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
     val lyricsListState = rememberLazyListState()
     val speedOptions = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f) }
 
@@ -612,12 +668,11 @@ private fun PlayingTabPage(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Header bar matching screenshot 1
+        // Minimal translucent header bar matching screenshot 1 (Minimize on left, More menu on right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0A101A))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
@@ -627,26 +682,11 @@ private fun PlayingTabPage(
                 Icon(
                     imageVector = Icons.Filled.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.audio_minimize_bg),
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
                 )
             }
-            Icon(
-                imageVector = Icons.Filled.MusicNote,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = if (displayArtist.isNotBlank()) "$displayTitle - $displayArtist" else displayTitle,
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .basicMarquee()
-            )
+            Spacer(modifier = Modifier.weight(1f))
             Box {
                 IconButton(
                     onClick = { onToggleMenu(true) },
@@ -698,20 +738,11 @@ private fun PlayingTabPage(
             }
         }
 
-        // Main ambient artwork / synced lyrics stage
+        // Main stage: Static high-resolution album cover OR stylized vector note OR synced .lrc lyrics
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            artAccent.copy(alpha = 0.85f),
-                            artAccent.copy(alpha = 0.45f),
-                            Color(0xFF0A0F1A)
-                        )
-                    )
-                ),
+                .fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
             if (showLyrics) {
@@ -738,7 +769,7 @@ private fun PlayingTabPage(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Đặt tệp .lrc cùng tên với tệp nhạc trong cùng thư mục để tự động cuộn lời.\nChạm để quay lại đĩa nhạc.",
+                            text = "Đặt tệp .lrc cùng tên với tệp nhạc trong cùng thư mục để tự động cuộn lời.\nChạm để quay lại ảnh bìa.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.62f),
                             textAlign = TextAlign.Center
@@ -747,7 +778,7 @@ private fun PlayingTabPage(
                 } else {
                     LazyColumn(
                         state = lyricsListState,
-                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 72.dp),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 56.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -785,51 +816,64 @@ private fun PlayingTabPage(
             } else {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 460.dp)
-                        .padding(horizontal = 24.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
+                    val artShape = RoundedCornerShape(22.dp)
+                    val highResArt = audioState.albumArt
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.76f)
+                            .widthIn(max = 360.dp)
+                            .fillMaxWidth()
                             .aspectRatio(1f)
-                            .clip(CircleShape)
+                            .shadow(elevation = 16.dp, shape = artShape, clip = false)
+                            .clip(artShape)
                             .clickable { showLyrics = true }
-                            .graphicsLayer { rotationZ = cdRotationDegrees },
+                            .testTag("audio_static_artwork"),
                         contentAlignment = Alignment.Center
                     ) {
-                        val discBmp = audioState.cdDiscBitmap
-                        if (discBmp != null && !discBmp.isRecycled) {
+                        if (highResArt != null && !highResArt.isRecycled) {
                             Image(
-                                bitmap = discBmp.asImageBitmap(),
+                                bitmap = highResArt.asImageBitmap(),
                                 contentDescription = displayTitle,
                                 contentScale = ContentScale.Crop,
+                                filterQuality = FilterQuality.High,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
+                            val previewPainter = if (LocalInspectionMode.current) {
+                                painterResource(R.drawable.img_music_note_3d)
+                            } else {
+                                null
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(
-                                        Brush.radialGradient(
-                                            colors = listOf(Color(0xFF1D4ED8), Color(0xFF121C33))
-                                        )
+                                    .border(
+                                        width = 1.dp,
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        shape = artShape
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.MusicNote,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.88f),
-                                    modifier = Modifier.size(92.dp)
+                                AsyncImage(
+                                    model = R.drawable.img_music_note_3d,
+                                    contentDescription = displayTitle,
+                                    placeholder = previewPainter,
+                                    error = previewPainter,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("audio_3d_music_note_art")
                                 )
                             }
                         }
                     }
 
                     audioState.errorMessage?.let { err ->
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = Color.Black.copy(alpha = 0.55f)
@@ -846,18 +890,51 @@ private fun PlayingTabPage(
             }
         }
 
+        // Song title & artist inside the player (matching screenshot 1, positioned above utility row)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(top = 6.dp, bottom = 6.dp)
+        ) {
+            Text(
+                text = displayTitle,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 22.sp
+                ),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .basicMarquee()
+                    .testTag("audio_track_title")
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = displayArtist,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("audio_track_artist")
+            )
+        }
+
         // Utility row: Lyrics (.lrc), Playback speed (0.75x–1.5x), Sleep timer
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0C121E))
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = if (showLyrics) Color(0x3338BDF8) else Color.Transparent,
+                color = if (showLyrics) Color(0x3838BDF8) else Color.White.copy(alpha = 0.08f),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(999.dp))
@@ -875,14 +952,14 @@ private fun PlayingTabPage(
                         tint = if (showLyrics || audioState.lyricsLines.isNotEmpty()) {
                             Color(0xFF38BDF8)
                         } else {
-                            Color.White.copy(alpha = 0.65f)
+                            Color.White.copy(alpha = 0.75f)
                         },
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                     Text(
                         text = if (audioState.lyricsLines.isNotEmpty()) "Lời (.lrc)" else "Lời",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (showLyrics) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.78f)
+                        color = if (showLyrics) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.85f)
                     )
                 }
             }
@@ -890,7 +967,7 @@ private fun PlayingTabPage(
             Box {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (audioState.playbackSpeed != 1.0f) Color(0x3338BDF8) else Color.Transparent,
+                    color = if (audioState.playbackSpeed != 1.0f) Color(0x3838BDF8) else Color.White.copy(alpha = 0.08f),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(999.dp))
@@ -900,18 +977,18 @@ private fun PlayingTabPage(
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Speed,
                             contentDescription = "Tốc độ phát",
-                            tint = if (audioState.playbackSpeed != 1.0f) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.72f),
-                            modifier = Modifier.size(18.dp)
+                            tint = if (audioState.playbackSpeed != 1.0f) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(17.dp)
                         )
                         Text(
                             text = "${audioState.playbackSpeed}x",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = if (audioState.playbackSpeed != 1.0f) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.85f)
+                            color = if (audioState.playbackSpeed != 1.0f) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.88f)
                         )
                     }
                 }
@@ -938,7 +1015,7 @@ private fun PlayingTabPage(
             Box {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (audioState.hasSleepTimer) Color(0x3338BDF8) else Color.Transparent,
+                    color = if (audioState.hasSleepTimer) Color(0x3838BDF8) else Color.White.copy(alpha = 0.08f),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(999.dp))
@@ -948,20 +1025,20 @@ private fun PlayingTabPage(
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Timer,
                             contentDescription = "Hẹn giờ tắt nhạc",
-                            tint = if (audioState.hasSleepTimer) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.72f),
-                            modifier = Modifier.size(18.dp)
+                            tint = if (audioState.hasSleepTimer) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(17.dp)
                         )
                         Text(
                             text = sleepBadgeText ?: "Hẹn giờ",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = if (audioState.sleepTimerRemainingSec > 0) JetBrainsMonoFamily else MaterialTheme.typography.labelSmall.fontFamily
                             ),
-                            color = if (audioState.hasSleepTimer) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.78f)
+                            color = if (audioState.hasSleepTimer) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.85f)
                         )
                     }
                 }
@@ -998,20 +1075,13 @@ private fun PlayingTabPage(
             }
         }
 
-        // Scrubber bar row (matching screenshot 1)
-        Row(
+        // Scrubber slider with timestamps directly underneath on left & right (matching screenshot 1)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0E1420))
-                .padding(horizontal = 14.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 20.dp)
+                .padding(top = 2.dp)
         ) {
-            Text(
-                text = formatAudioTime(shownPositionMs),
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-                color = Color.White
-            )
             Slider(
                 value = if (durationMs > 0) shownPositionMs.coerceIn(0, durationMs).toFloat() else 0f,
                 onValueChange = {
@@ -1024,28 +1094,119 @@ private fun PlayingTabPage(
                 },
                 valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
                 colors = SliderDefaults.colors(
-                    thumbColor = Color(0xFF2196F3),
-                    activeTrackColor = Color(0xFF2196F3),
-                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                    thumbColor = Color(0xFF3B82F6),
+                    activeTrackColor = Color(0xFF3B82F6),
+                    inactiveTrackColor = Color.White.copy(alpha = 0.30f)
                 ),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth()
             )
-            Text(
-                text = formatAudioTime(durationMs),
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-                color = Color.White
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = formatAudioTime(shownPositionMs),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 12.sp
+                    ),
+                    color = Color.White.copy(alpha = 0.78f)
+                )
+                Text(
+                    text = formatAudioTime(durationMs),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 12.sp
+                    ),
+                    color = Color.White.copy(alpha = 0.78f)
+                )
+            }
         }
 
-        // Bottom transport controls matching screenshot 1: |<  3-state Repeat  Play  Shuffle  >|
+        // Bottom transport row matching screenshot 1 & 2:
+        // [Unified Shuffle/Loop Menu]   [|<]   [|| / ▶]   [>|]   [Playlist]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF080C14))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // 1. Unified Playback Mode button (Tap = open menu like screenshot 2; Long-press = quick cycle in order)
+            Box {
+                val activeMode = audioState.playbackMode
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = { showModeMenu = true },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                AudioPlaybackController.cyclePlaybackMode()
+                            }
+                        )
+                        .testTag("audio_playback_mode_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PlaybackModeIcon(
+                        mode = activeMode,
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = showModeMenu,
+                    onDismissRequest = { showModeMenu = false },
+                    containerColor = Color(0xF52A2A2D),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .widthIn(min = 196.dp)
+                        .testTag("audio_playback_mode_menu")
+                ) {
+                    PlaybackMode.entries.forEach { mode ->
+                        val isSelected = mode == activeMode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) Color.White.copy(alpha = 0.14f) else Color.Transparent
+                                )
+                                .clickable {
+                                    AudioPlaybackController.setPlaybackMode(mode)
+                                    showModeMenu = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("audio_mode_option_${mode.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            PlaybackModeIcon(
+                                mode = mode,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = mode.labelVi,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                    fontSize = 15.sp
+                                ),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Previous track
             IconButton(
                 onClick = { AudioPlaybackController.playPrevious(context) },
                 enabled = audioState.playlist.isNotEmpty(),
@@ -1055,52 +1216,26 @@ private fun PlayingTabPage(
                     imageVector = Icons.Filled.SkipPrevious,
                     contentDescription = stringResource(R.string.audio_prev_track),
                     tint = Color.White,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(34.dp)
                 )
             }
-            IconButton(
-                onClick = { AudioPlaybackController.cycleRepeatMode() },
-                modifier = Modifier.testTag("audio_loop_button")
-            ) {
-                val repeatIcon = when (audioState.repeatMode) {
-                    RepeatMode.REPEAT_ONE -> Icons.Filled.RepeatOne
-                    RepeatMode.REPEAT_ALL, RepeatMode.OFF -> Icons.Filled.Repeat
-                }
-                val repeatTint = when (audioState.repeatMode) {
-                    RepeatMode.OFF -> Color.White.copy(alpha = 0.62f)
-                    RepeatMode.REPEAT_ALL, RepeatMode.REPEAT_ONE -> Color(0xFF38BDF8)
-                }
-                Icon(
-                    imageVector = repeatIcon,
-                    contentDescription = audioState.repeatMode.labelVi,
-                    tint = repeatTint,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
+
+            // 3. Play / Pause
             IconButton(
                 onClick = { AudioPlaybackController.togglePlayPause(context) },
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(56.dp)
                     .testTag("audio_play_pause_button")
             ) {
                 Icon(
                     imageVector = if (audioState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = if (audioState.isPlaying) "Tạm dừng" else "Phát",
                     tint = Color.White,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(44.dp)
                 )
             }
-            IconButton(
-                onClick = { AudioPlaybackController.toggleShuffle() },
-                modifier = Modifier.testTag("audio_shuffle_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Shuffle,
-                    contentDescription = if (audioState.isShuffle) "Đang phát ngẫu nhiên" else "Phát ngẫu nhiên",
-                    tint = if (audioState.isShuffle) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.62f),
-                    modifier = Modifier.size(26.dp)
-                )
-            }
+
+            // 4. Next track
             IconButton(
                 onClick = { AudioPlaybackController.playNext(context) },
                 enabled = audioState.playlist.isNotEmpty(),
@@ -1110,10 +1245,190 @@ private fun PlayingTabPage(
                     imageVector = Icons.Filled.SkipNext,
                     contentDescription = stringResource(R.string.audio_next_track),
                     tint = Color.White,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+
+            // 5. Playlist shortcut (switches to Playlist tab)
+            IconButton(
+                onClick = onOpenPlaylistTab,
+                modifier = Modifier.testTag("audio_open_playlist_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                    contentDescription = "Danh sách phát",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PlaybackModeIcon(
+    mode: PlaybackMode,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    when (mode) {
+        PlaybackMode.SHUFFLE -> Icon(
+            imageVector = Icons.Filled.Shuffle,
+            contentDescription = mode.labelVi,
+            tint = tint,
+            modifier = modifier
+        )
+        PlaybackMode.LOOP_ALL -> Icon(
+            imageVector = Icons.Filled.Repeat,
+            contentDescription = mode.labelVi,
+            tint = tint,
+            modifier = modifier
+        )
+        PlaybackMode.REPEAT_ONE -> Icon(
+            imageVector = Icons.Filled.RepeatOne,
+            contentDescription = mode.labelVi,
+            tint = tint,
+            modifier = modifier
+        )
+        PlaybackMode.NO_LOOP -> NoLoopVectorIcon(
+            tint = tint,
+            modifier = modifier
+        )
+    }
+}
+
+/**
+ * Custom crisp vector icon matching reference screenshot 2 ("No loop": 3 horizontal list bars + "1").
+ */
+@Composable
+private fun NoLoopVectorIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = (w * 0.095f).coerceAtLeast(1.8f)
+
+        // Top full line
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.12f, h * 0.24f),
+            end = Offset(w * 0.86f, h * 0.24f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        // Middle shorter line
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.12f, h * 0.50f),
+            end = Offset(w * 0.56f, h * 0.50f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        // Bottom shorter line
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.12f, h * 0.76f),
+            end = Offset(w * 0.50f, h * 0.76f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        // Numeral "1" on bottom-right
+        val onePath = Path().apply {
+            moveTo(w * 0.69f, h * 0.56f)
+            lineTo(w * 0.79f, h * 0.48f)
+            lineTo(w * 0.79f, h * 0.84f)
+        }
+        drawPath(
+            path = onePath,
+            color = tint,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+/**
+ * Clean minimalist stylized single musical note vector rendered centered inside the static
+ * artwork card when a track has no embedded cover image.
+ */
+@Composable
+private fun StylizedVectorMusicNote(
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val noteBrush = Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.94f),
+                Color(0xFFBAE6FD).copy(alpha = 0.78f)
+            ),
+            start = Offset(w * 0.2f, h * 0.1f),
+            end = Offset(w * 0.85f, h * 0.9f)
+        )
+
+        // Subtle soft glow halo behind the note
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.10f),
+                    Color.Transparent
+                ),
+                center = Offset(w * 0.50f, h * 0.52f),
+                radius = w * 0.46f
+            ),
+            radius = w * 0.46f,
+            center = Offset(w * 0.50f, h * 0.52f)
+        )
+
+        // Gracefully tilted elliptical note head
+        rotate(degrees = -20f, pivot = Offset(w * 0.41f, h * 0.71f)) {
+            drawOval(
+                brush = noteBrush,
+                topLeft = Offset(w * 0.23f, h * 0.59f),
+                size = Size(w * 0.34f, h * 0.23f)
+            )
+            // Subtle inner highlight glint on the note head
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.32f),
+                topLeft = Offset(w * 0.29f, h * 0.64f),
+                size = Size(w * 0.12f, h * 0.055f),
+                cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
+            )
+        }
+
+        // Sleek stem + flowing double-curve ribbon flag
+        val strokeW = (w * 0.082f).coerceAtLeast(3f)
+        val stemAndFlag = Path().apply {
+            moveTo(w * 0.52f, h * 0.67f)
+            lineTo(w * 0.52f, h * 0.19f)
+            cubicTo(
+                w * 0.72f, h * 0.23f,
+                w * 0.84f, h * 0.35f,
+                w * 0.74f, h * 0.52f
+            )
+        }
+        drawPath(
+            path = stemAndFlag,
+            brush = noteBrush,
+            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        // Secondary delicate accent arc for stylized flourish
+        val accentFlag = Path().apply {
+            moveTo(w * 0.52f, h * 0.33f)
+            cubicTo(
+                w * 0.66f, h * 0.36f,
+                w * 0.73f, h * 0.44f,
+                w * 0.67f, h * 0.54f
+            )
+        }
+        drawPath(
+            path = accentFlag,
+            color = Color.White.copy(alpha = 0.45f),
+            style = Stroke(width = strokeW * 0.58f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
     }
 }
 
