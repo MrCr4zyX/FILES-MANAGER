@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.FileItem
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.readerColorScheme
 import com.example.util.DocumentParsers
 import com.example.util.Formatters
@@ -148,6 +151,31 @@ fun BuiltInWordViewer(
         }
     }
 
+    val totalPages = remember(content) {
+        val doc = content ?: return@remember 1
+        val byWords = ((doc.wordCount + 249) / 250).coerceAtLeast(1)
+        val byBlocks = ((doc.blocks.size + 13) / 14).coerceAtLeast(1)
+        maxOf(byWords, byBlocks).coerceAtLeast(1)
+    }
+
+    val currentPage by remember(content, totalPages) {
+        derivedStateOf {
+            val totalBlocks = content?.blocks?.size ?: 0
+            if (totalBlocks <= 1 || totalPages <= 1) {
+                1
+            } else {
+                val layoutInfo = listState.layoutInfo
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                if (lastVisible >= totalBlocks - 1 && listState.firstVisibleItemIndex > 0) {
+                    totalPages
+                } else {
+                    val progress = listState.firstVisibleItemIndex.toFloat() / (totalBlocks - 1).coerceAtLeast(1)
+                    (1 + (progress * (totalPages - 1)).toInt()).coerceIn(1, totalPages)
+                }
+            }
+        }
+    }
+
     val activeColorScheme = readerColorScheme(isDarkReader)
     MaterialTheme(colorScheme = activeColorScheme) {
         CompositionLocalProvider(LocalContentColor provides activeColorScheme.onSurface) {
@@ -164,11 +192,11 @@ fun BuiltInWordViewer(
                 tonalElevation = 4.dp
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-            // Top Header
+            // Top Toolbar (actions only so filename is never truncated or hidden)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onDismiss) {
@@ -178,28 +206,7 @@ fun BuiltInWordViewer(
                         tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val doc = content
-                    val metaText = if (doc != null) {
-                        "${doc.wordCount} từ • ${doc.paragraphCount} đoạn • ${Formatters.formatFileSize(item.sizeBytes)}"
-                    } else {
-                        Formatters.formatFileSize(item.sizeBytes)
-                    }
-                    Text(
-                        text = metaText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Spacer(modifier = Modifier.weight(1f))
                 IconButton(
                     onClick = { fontSizeSp = (fontSizeSp - 2f).coerceAtLeast(13f) },
                     modifier = Modifier.testTag("word_font_decrease")
@@ -439,6 +446,66 @@ fun BuiltInWordViewer(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Bottom File Info & Page Indicator Bar
+            HorizontalDivider()
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("word_bottom_info_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.name,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .basicMarquee()
+                                .testTag("word_bottom_filename")
+                        )
+                        val doc = content
+                        val metaText = if (doc != null) {
+                            "${doc.wordCount} từ • ${doc.paragraphCount} đoạn • ${Formatters.formatFileSize(item.sizeBytes)}"
+                        } else {
+                            Formatters.formatFileSize(item.sizeBytes)
+                        }
+                        Text(
+                            text = metaText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("word_bottom_page_badge")
+                    ) {
+                        Text(
+                            text = "Trang $currentPage / $totalPages",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
                     }
                 }
             }

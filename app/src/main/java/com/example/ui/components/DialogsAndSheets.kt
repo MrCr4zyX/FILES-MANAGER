@@ -1319,6 +1319,10 @@ fun FileDetailsDialog(
                 DetailRow("Sửa đổi lần cuối", Formatters.formatDateTime(item.lastModified))
                 DetailRow("Quyền", "${item.permissionsLabel} (${if (item.canWrite) "Đọc & Ghi" else "Chỉ đọc"})")
                 DetailRow("Đường dẫn", item.path, monospace = true)
+                if (!item.isDirectory) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FileChecksumSection(filePath = item.path)
+                }
             }
         },
         confirmButton = {

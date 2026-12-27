@@ -26,7 +26,6 @@ import com.example.R
 import com.example.audio.AudioPlaybackController
 import com.example.audio.AudioPlaybackState
 import com.example.audio.CdArtworkRenderer
-import com.example.audio.PlaybackMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -72,7 +71,6 @@ class AudioPlaybackService : Service() {
             ACTION_PREV -> AudioPlaybackController.playPrevious(this)
             ACTION_TOGGLE_PLAY_PAUSE -> AudioPlaybackController.togglePlayPause(this)
             ACTION_NEXT -> AudioPlaybackController.playNext(this)
-            ACTION_CYCLE_MODE -> AudioPlaybackController.cyclePlaybackMode()
             ACTION_STOP -> {
                 stopCdSpinLoop()
                 AudioPlaybackController.stopAndClear(this)
@@ -255,20 +253,12 @@ class AudioPlaybackService : Service() {
         }
         val titleText = state.title.ifBlank { "Đang phát nhạc" }
         val playPauseRes = if (state.isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
-        val modeRes = when (state.playbackMode) {
-            PlaybackMode.SHUFFLE -> R.drawable.ic_notif_shuffle
-            PlaybackMode.LOOP_ALL -> R.drawable.ic_notif_repeat
-            PlaybackMode.REPEAT_ONE -> R.drawable.ic_notif_repeat_one
-            PlaybackMode.NO_LOOP -> R.drawable.ic_notif_no_loop
-        }
 
         val prevIntent = buildActionIntent(ACTION_PREV, REQ_PREV)
         val playPauseIntent = buildActionIntent(ACTION_TOGGLE_PLAY_PAUSE, REQ_PLAY_PAUSE)
         val nextIntent = buildActionIntent(ACTION_NEXT, REQ_NEXT)
-        val modeIntent = buildActionIntent(ACTION_CYCLE_MODE, REQ_CYCLE_MODE)
         val closeIntent = buildActionIntent(ACTION_STOP, REQ_STOP)
 
-        // Compact 48dp layout: guarantees full playback bar fits cleanly even when collapsed
         val compactViews = RemoteViews(packageName, R.layout.notification_audio_player_compact).apply {
             setImageViewBitmap(R.id.notif_cd_art, rotatedDisc)
             setTextViewText(R.id.notif_title, titleText)
@@ -279,13 +269,10 @@ class AudioPlaybackService : Service() {
             setOnClickPendingIntent(R.id.notif_btn_close, closeIntent)
         }
 
-        // Expanded full-width 2-row layout: large spinning disc + full-width title & 4-button toolbar
         val expandedViews = RemoteViews(packageName, R.layout.notification_audio_player).apply {
             setImageViewBitmap(R.id.notif_cd_art, rotatedDisc)
             setTextViewText(R.id.notif_title, titleText)
-            setImageViewResource(R.id.notif_btn_mode, modeRes)
             setImageViewResource(R.id.notif_btn_play_pause, playPauseRes)
-            setOnClickPendingIntent(R.id.notif_btn_mode, modeIntent)
             setOnClickPendingIntent(R.id.notif_btn_prev, prevIntent)
             setOnClickPendingIntent(R.id.notif_btn_play_pause, playPauseIntent)
             setOnClickPendingIntent(R.id.notif_btn_next, nextIntent)
@@ -297,7 +284,6 @@ class AudioPlaybackService : Service() {
             .setContentTitle(titleText)
             .setContentText(state.artist)
             .setContentIntent(contentIntent)
-            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .setCustomContentView(compactViews)
             .setCustomBigContentView(expandedViews)
             .setOngoing(state.isPlaying)
@@ -383,7 +369,6 @@ class AudioPlaybackService : Service() {
         const val ACTION_PREV = "com.example.action.AUDIO_PREV"
         const val ACTION_TOGGLE_PLAY_PAUSE = "com.example.action.AUDIO_TOGGLE_PLAY_PAUSE"
         const val ACTION_NEXT = "com.example.action.AUDIO_NEXT"
-        const val ACTION_CYCLE_MODE = "com.example.action.AUDIO_CYCLE_MODE"
         const val ACTION_STOP = "com.example.action.AUDIO_STOP"
 
         private const val REQ_OPEN_PLAYER = 100
@@ -391,7 +376,6 @@ class AudioPlaybackService : Service() {
         private const val REQ_PLAY_PAUSE = 102
         private const val REQ_NEXT = 103
         private const val REQ_STOP = 104
-        private const val REQ_CYCLE_MODE = 105
 
         private const val CD_FRAME_INTERVAL_MS = 180L
         private const val CD_ANGLE_STEP_DEGREES = 6f

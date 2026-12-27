@@ -43,12 +43,30 @@ import android.graphics.Bitmap
 import android.media.ExifInterface
 import com.example.audio.PlaybackMode
 import com.example.audio.RepeatMode
+import com.example.cloud.CloudOAuthManager
+import com.example.cloud.CloudProvider
+import com.example.cloud.GoogleDriveClient
+import com.example.cloud.OneDriveClient
+import com.example.model.ClipboardOperation
+import com.example.model.ConflictResolution
+import com.example.model.SearchDateFilter
+import com.example.model.SearchFilterConfig
+import com.example.model.SearchSizeFilter
+import com.example.model.SortDirection
+import com.example.model.SortOption
+import com.example.network.LocalFtpServer
+import com.example.network.LocalHttpFileServer
+import com.example.network.ViewOnPcSettings
+import com.example.network.WifiNetworkUtils
+import com.example.util.AdvancedSearchUtils
+import com.example.util.ChecksumMatchState
 import com.example.util.EmulatorSampleFilesSeeder
 import com.example.util.ExcelColumnFilterConfig
 import com.example.util.ExcelCustomFilterOp
 import com.example.util.ExcelDedupeMode
 import com.example.util.ExcelSmartTools
 import com.example.util.ExcelSortOrder
+import com.example.util.FileChecksumUtils
 import com.example.util.Formatters
 import com.example.util.ImageExifUtils
 import com.example.util.LrcParser
@@ -1304,4 +1322,364 @@ class ProFilesStabilityTest {
         val lyrics = LrcParser.parseLrc(lrc.readText())
         assertTrue(lyrics.size >= 3)
     }
+
+    @Test
+    fun `file checksum utils computes exact md5 and sha256 and verifies normalized input`() = runTest {
+        val sample = tempFolder.newFile("checksum_sample.txt").apply {
+            writeText("hello")
+        }
+        var lastProgress = 0f
+        val result = FileChecksumUtils.computeChecksums(sample) { pct ->
+            lastProgress = pct
+        }.getOrThrow()
+
+        assertEquals("5d41402abc4b2a76b9719d911017c592", result.md5)
+        assertEquals(
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+            result.sha256
+        )
+        assertEquals(5L, result.fileSizeBytes)
+        assertEquals(1f, lastProgress, 0.001f)
+
+        assertEquals(ChecksumMatchState.EMPTY, FileChecksumUtils.compareChecksum("   ", result))
+        assertEquals(
+            ChecksumMatchState.MATCH_MD5,
+            FileChecksumUtils.compareChecksum("5D41-402A BC4B 2A76B9719D911017C592", result)
+        )
+        assertEquals(
+            ChecksumMatchState.MATCH_SHA256,
+            FileChecksumUtils.compareChecksum(result.sha256.uppercase(), result)
+        )
+        assertEquals(
+            ChecksumMatchState.MISMATCH,
+            FileChecksumUtils.compareChecksum("deadbeef1234", result)
+        )
+    }
+
+    @Test
+    fun `paste conflict detection and resolution handle overwrite skip keep both and self copy safely`() = runTest {
+        val repo = newFileRepository()
+        val srcDir = tempFolder.newFolder("paste_src")
+        val dstDir = tempFolder.newFolder("paste_dst")
+
+        val srcA = File(srcDir, "a.txt").apply { writeText("NEW_A") }
+        val srcB = File(srcDir, "b.txt").apply { writeText("NEW_B") }
+        val srcC = File(srcDir, "c.txt").apply { writeText("NEW_C") }
+
+        File(dstDir, "a.txt").writeText("OLD_A")
+        File(dstDir, "b.txt").writeText("OLD_B")
+        File(dstDir, "c.txt").writeText("OLD_C")
+
+        val conflicts = repo.detectPasteConflicts(
+            sourcePaths = listOf(srcA.absolutePath, srcB.absolutePath, srcC.absolutePath),
+            destinationDir = dstDir,
+            operation = ClipboardOperation.COPY
+        )
+        assertEquals(3, conflicts.size)
+
+        var progressReports = 0
+        val execution = repo.pasteFilesWithProgress(
+            sourcePaths = listOf(srcA.absolutePath, srcB.absolutePath, srcC.absolutePath),
+            destinationDir = dstDir,
+            operation = ClipboardOperation.COPY,
+            conflictOverrides = mapOf(
+                srcA.absolutePath to ConflictResolution.OVERWRITE,
+                srcB.absolutePath to ConflictResolution.SKIP,
+                srcC.absolutePath to ConflictResolution.KEEP_BOTH
+            ),
+            onProgress = { progressReports++ }
+        ).getOrThrow()
+
+        assertEquals(2, execution.processedCount)
+        assertEquals(1, execution.skippedCount)
+        assertTrue(progressReports > 0)
+        assertEquals("NEW_A", File(dstDir, "a.txt").readText())
+        assertEquals("OLD_B", File(dstDir, "b.txt").readText())
+        assertEquals("OLD_C", File(dstDir, "c.txt").readText())
+        assertTrue(File(dstDir, "c (1).txt").exists())
+        assertEquals("NEW_C", File(dstDir, "c (1).txt").readText())
+
+        // Self-copy with OVERWRITE must never destroy the original file
+        repo.pasteFilesWithProgress(
+            sourcePaths = listOf(srcA.absolutePath),
+            destinationDir = srcDir,
+            operation = ClipboardOperation.COPY,
+            defaultConflictResolution = ConflictResolution.OVERWRITE
+        ).getOrThrow()
+        assertTrue(srcA.exists())
+        assertEquals("NEW_A", srcA.readText())
+        assertTrue(File(srcDir, "a (1).txt").exists())
+    }
+
+    @Test
+    fun `zip archive helper supports selective extraction and single entry preview`() = runTest {
+        val repo = newFileRepository()
+        val zipFile = File(tempFolder.root, "multi_entry.zip")
+        ZipOutputStream(zipFile.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("docs/readme.txt"))
+            zos.write("README_CONTENT".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("docs/guide.md"))
+            zos.write("# Guide".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("images/logo.txt"))
+            zos.write("LOGO_DATA".toByteArray())
+            zos.closeEntry()
+        }
+
+        // Selective extraction: extract only docs/guide.md
+        val selectiveOut = tempFolder.newFolder("zip_selective")
+        val extracted = repo.extractZip(
+            zipFile = zipFile,
+            destinationDir = selectiveOut,
+            selectedEntryNames = setOf("docs/guide.md")
+        ).getOrThrow()
+        assertEquals(1, extracted)
+        assertTrue(File(selectiveOut, "docs/guide.md").exists())
+        assertFalse(File(selectiveOut, "docs/readme.txt").exists())
+        assertFalse(File(selectiveOut, "images/logo.txt").exists())
+
+        // Single entry preview
+        val previewFile = repo.extractZipEntryForPreview(zipFile, "docs/readme.txt").getOrThrow()
+        assertTrue(previewFile.exists())
+        assertEquals("README_CONTENT", previewFile.readText())
+    }
+
+    @Test
+    fun `advanced search filters by category size date and text content while skipping binary files`() = runTest {
+        val repo = newFileRepository()
+        val root = tempFolder.newFolder("adv_search_root")
+        val now = System.currentTimeMillis()
+
+        val recentCode = File(root, "engine.kt").apply {
+            writeText("fun computeSecretToken() = \"PRO_FILES_MAGIC_42\"")
+            setLastModified(now - 60_000L) // 1 min ago
+        }
+        val oldDoc = File(root, "archive_note.txt").apply {
+            writeText("old note with PRO_FILES_MAGIC_42")
+            setLastModified(now - 45L * 24 * 60 * 60 * 1000L) // 45 days ago
+        }
+        val largeBin = File(root, "movie.mp4").apply {
+            writeBytes(ByteArray(1_200_000) { 0 })
+            setLastModified(now - 60_000L)
+        }
+        val binaryWithNul = File(root, "fake.txt").apply {
+            writeBytes(byteArrayOf(0x00, 0x01, 0x02) + "PRO_FILES_MAGIC_42".toByteArray())
+            setLastModified(now - 60_000L)
+        }
+        assertTrue(oldDoc.exists() && largeBin.exists() && binaryWithNul.exists())
+
+        // Content search + 24h date filter -> should match recentCode only (skips oldDoc & NUL binary)
+        val contentMatches = repo.searchFiles(
+            rootDirectory = root,
+            query = "PRO_FILES_MAGIC_42",
+            showHidden = false,
+            sortOption = SortOption.NAME,
+            sortDirection = SortDirection.ASCENDING,
+            filterConfig = SearchFilterConfig(
+                dateFilter = SearchDateFilter.TODAY,
+                searchInContent = true
+            )
+        ).getOrThrow()
+        assertEquals(listOf(recentCode.absolutePath), contentMatches.map { it.path })
+
+        // Filter-only search (blank query) for 1 - 50 MB videos
+        val mediumVideoMatches = repo.searchFiles(
+            rootDirectory = root,
+            query = "",
+            showHidden = false,
+            sortOption = SortOption.NAME,
+            sortDirection = SortDirection.ASCENDING,
+            filterConfig = SearchFilterConfig(
+                category = FileCategory.VIDEO,
+                sizeFilter = SearchSizeFilter.MEDIUM
+            )
+        ).getOrThrow()
+        assertEquals(listOf(largeBin.absolutePath), mediumVideoMatches.map { it.path })
+
+        // Direct binary guard check
+        assertFalse(AdvancedSearchUtils.fileContentContainsQuery(binaryWithNul, "pro_files_magic_42"))
+    }
+
+    @Test
+    fun `resolve recent files prioritizes recorded paths and tops up with newest files`() = runTest {
+        val repo = newFileRepository()
+        val root = tempFolder.newFolder("recent_root")
+        val now = System.currentTimeMillis()
+
+        val pinnedOld = File(root, "pinned.txt").apply {
+            writeText("pinned")
+            setLastModified(now - 5_000_000L)
+        }
+        val newerA = File(root, "newer_a.txt").apply {
+            writeText("a")
+            setLastModified(now - 1_000L)
+        }
+        val newerB = File(root, "newer_b.txt").apply {
+            writeText("b")
+            setLastModified(now - 2_000L)
+        }
+
+        val resolved = repo.resolveRecentFiles(
+            recordedPaths = listOf(pinnedOld.absolutePath, "/non/existent/file.txt"),
+            fallbackRoot = root,
+            showHidden = false,
+            limit = 3
+        )
+        assertEquals(
+            listOf(pinnedOld.absolutePath, newerA.absolutePath, newerB.absolutePath),
+            resolved.map { it.path }
+        )
+    }
+
+    @Test
+    fun `wifi network utils confines paths hashes passwords and escapes html safely`() {
+        val root = tempFolder.newFolder("ftp_root")
+        val docs = File(root, "docs").apply { mkdirs() }
+        val file = File(docs, "hello.txt").apply { writeText("hi") }
+
+        val valid = WifiNetworkUtils.resolveConfinedPath(root, "/", "docs/hello.txt")
+        assertEquals(file.canonicalPath, valid?.canonicalPath)
+
+        // Path traversal clamps inside root and never escapes above root
+        val traversal = WifiNetworkUtils.resolveConfinedPath(root, "/docs", "../../../../etc/passwd")
+        assertTrue(traversal == null || traversal.canonicalPath.startsWith(root.canonicalPath))
+        assertNull(WifiNetworkUtils.resolveConfinedPath(root, "/", "bad\u0000name.txt"))
+
+        // Salted password verification
+        val hash1 = WifiNetworkUtils.hashPassword("secret123")
+        val hash2 = WifiNetworkUtils.hashPassword("secret123")
+        assertNotEquals(hash1, hash2)
+        assertTrue(WifiNetworkUtils.verifyPassword("secret123", hash1))
+        assertFalse(WifiNetworkUtils.verifyPassword("wrong", hash1))
+
+        // HTML escaping prevents XSS in Web file browser
+        val escaped = LocalHttpFileServer.escapeHtml("<script>alert(\"x&'y\")</script>")
+        assertFalse(escaped.contains("<script>"))
+        assertTrue(escaped.contains("&lt;script&gt;"))
+        assertTrue(escaped.contains("&amp;"))
+        assertTrue(escaped.contains("&quot;"))
+        assertTrue(escaped.contains("&#39;"))
+    }
+
+    @Test
+    fun `local ftp server authenticates and executes directory and file commands over loopback`() {
+        val root = tempFolder.newFolder("ftp_live_root")
+        File(root, "sample.txt").writeText("12345")
+
+        val settings = ViewOnPcSettings(
+            port = 0, // ephemeral test port
+            rootPath = root.absolutePath,
+            anonymousAllowed = false,
+            username = "admin",
+            passwordHash = WifiNetworkUtils.hashPassword("pass99")
+        )
+        // Use a dedicated ephemeral free port inside valid range
+        val freePort = java.net.ServerSocket(0).use { it.localPort }.coerceIn(1025, 65534)
+        val server = LocalFtpServer(
+            settings = settings.copy(port = freePort),
+            rootDir = root,
+            bindIpForPasv = "127.0.0.1",
+            onEvent = {}
+        )
+        val bound = server.start().getOrThrow()
+        try {
+            java.net.Socket("127.0.0.1", bound).use { sock ->
+                sock.soTimeout = 5000
+                val reader = sock.getInputStream().bufferedReader()
+                val writer = sock.getOutputStream().bufferedWriter()
+
+                fun cmd(line: String): String {
+                    writer.write(line + "\r\n")
+                    writer.flush()
+                    return reader.readLine()
+                }
+
+                assertTrue(reader.readLine().startsWith("220"))
+                assertTrue(cmd("USER admin").startsWith("331"))
+                assertTrue(cmd("PASS wrong").startsWith("530"))
+                assertTrue(cmd("USER admin").startsWith("331"))
+                assertTrue(cmd("PASS pass99").startsWith("230"))
+                assertTrue(cmd("PWD").contains("\"/\""))
+                assertEquals("213 5", cmd("SIZE sample.txt"))
+                assertTrue(cmd("MKD sub").startsWith("257"))
+                assertTrue(File(root, "sub").isDirectory)
+                assertTrue(cmd("CWD sub").startsWith("250"))
+                assertTrue(cmd("CDUP").startsWith("250"))
+                assertTrue(cmd("RNFR sample.txt").startsWith("350"))
+                assertTrue(cmd("RNTO renamed.txt").startsWith("250"))
+                assertTrue(File(root, "renamed.txt").exists())
+                assertTrue(cmd("DELE renamed.txt").startsWith("250"))
+                assertFalse(File(root, "renamed.txt").exists())
+                assertTrue(cmd("QUIT").startsWith("221"))
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `cloud oauth pkce and google drive and onedrive json parsers work accurately`() {
+        val verifier = CloudOAuthManager.generateCodeVerifier()
+        assertTrue(verifier.length >= 43)
+        val challenge = CloudOAuthManager.computeS256Challenge(verifier)
+        assertFalse(challenge.contains("="))
+        assertFalse(challenge.contains("+"))
+        assertFalse(challenge.contains("/"))
+
+        val googleUrl = CloudOAuthManager.buildAuthorizationUrl(
+            provider = CloudProvider.GOOGLE_DRIVE,
+            clientId = "test-google-id",
+            codeChallenge = challenge,
+            state = "state123"
+        )
+        assertTrue(googleUrl.startsWith("https://accounts.google.com/o/oauth2/v2/auth"))
+        assertTrue(googleUrl.contains("code_challenge_method=S256"))
+        assertTrue(googleUrl.contains("state=state123"))
+
+        val oneDriveUrl = CloudOAuthManager.buildAuthorizationUrl(
+            provider = CloudProvider.ONEDRIVE,
+            clientId = "test-ms-id",
+            codeChallenge = challenge,
+            state = "state456"
+        )
+        assertTrue(oneDriveUrl.startsWith("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"))
+        assertTrue(oneDriveUrl.contains("code_challenge_method=S256"))
+
+        // Google Drive parsers & sanitization
+        val gAccount = GoogleDriveClient.parseAboutJson(
+            """{"user":{"displayName":"Nguyen Van A","emailAddress":"a@gmail.com"},"storageQuota":{"usage":"1048576","limit":"16106127360"}}"""
+        )
+        assertEquals(CloudProvider.GOOGLE_DRIVE, gAccount.provider)
+        assertEquals("a@gmail.com", gAccount.email)
+        assertEquals(1048576L, gAccount.usedBytes)
+
+        val gFiles = GoogleDriveClient.parseFilesJson(
+            """{"files":[{"id":"f1","name":"Docs","mimeType":"application/vnd.google-apps.folder","modifiedTime":"2026-12-20T10:00:00.000Z"},{"id":"f2","name":"Report","mimeType":"application/vnd.google-apps.document","size":"2048"}]}""",
+            fallbackParentId = "root"
+        )
+        assertEquals(2, gFiles.size)
+        assertTrue(gFiles[0].isFolder)
+        assertEquals(".docx", GoogleDriveClient.resolveExportSpec(gFiles[1].mimeType)?.fileExtension)
+        assertEquals("evil.txt", GoogleDriveClient.sanitizeRemoteFileName("../../evil.txt"))
+
+        // OneDrive parsers
+        val odAccount = OneDriveClient.parseProfileAndQuotaJson(
+            meJson = """{"displayName":"Tran B","mail":"b@outlook.com"}""",
+            driveJson = """{"quota":{"used":500000,"total":5368709120}}"""
+        )
+        assertEquals(CloudProvider.ONEDRIVE, odAccount.provider)
+        assertEquals("b@outlook.com", odAccount.email)
+        assertEquals(500000L, odAccount.usedBytes)
+
+        val odItems = OneDriveClient.parseItemsJson(
+            """{"value":[{"id":"i1","name":"photo.jpg","size":4096,"file":{"mimeType":"image/jpeg"}},{"id":"i2","name":"Work","folder":{"childCount":3}}]}""",
+            fallbackParentId = "root"
+        )
+        assertEquals(2, odItems.size)
+        assertTrue("Folders should sort first", odItems[0].isFolder)
+        assertEquals("Work", odItems[0].name)
+        assertEquals("photo.jpg", odItems[1].name)
+    }
 }
+

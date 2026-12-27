@@ -181,11 +181,21 @@ fun InAppMediaViewerDialog(
     onOpenExternal: (FileItem) -> Unit,
     onShare: (FileItem) -> Unit,
     onSaveText: (String) -> Unit,
-    onExtractZip: (FileItem, Boolean) -> Unit
+    onExtractZip: (FileItem, Boolean) -> Unit,
+    onExtractSelectedZipEntries: (FileItem, Set<String>, Boolean) -> Unit = { _, _, _ -> },
+    onPreviewZipEntry: (FileItem, String) -> Unit = { _, _ -> }
 ) {
+    var isVideoTouchLocked by remember(item.path) { mutableStateOf(false) }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!(item.isVideoPreviewable && isVideoTouchLocked)) {
+                onDismiss()
+            }
+        },
         properties = DialogProperties(
+            dismissOnBackPress = !(item.isVideoPreviewable && isVideoTouchLocked),
+            dismissOnClickOutside = false,
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
         )
@@ -218,6 +228,7 @@ fun InAppMediaViewerDialog(
                     onToggleFavorite = { onToggleFavorite(item.path) },
                     onDeleteFile = onDeleteImage,
                     onRenameFile = onRenameImage,
+                    onLockChanged = { isVideoTouchLocked = it },
                     onSavePosition = onSaveVideoPosition,
                     onPlayAsBackgroundAudio = onPlayVideoAsBackgroundAudio,
                     onDismiss = onDismiss,
@@ -299,6 +310,8 @@ fun InAppMediaViewerDialog(
                     onExtractHere = { zipItem, createSubfolder ->
                         onExtractZip(zipItem, createSubfolder)
                     },
+                    onExtractSelected = onExtractSelectedZipEntries,
+                    onPreviewEntry = onPreviewZipEntry,
                     onOpenExternal = { onOpenExternal(item) },
                     onShare = { onShare(item) }
                 )

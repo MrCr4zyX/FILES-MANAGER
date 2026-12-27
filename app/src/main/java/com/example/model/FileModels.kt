@@ -232,7 +232,9 @@ enum class TabKind {
     CATEGORY,
     RECYCLE_BIN,
     ANALYZER,
-    CLEANER
+    CLEANER,
+    VIEW_ON_PC,
+    CLOUD_DRIVE
 }
 
 enum class CleanerCategory(
@@ -425,6 +427,96 @@ data class MediaFolderGroup(
     val coverItem: FileItem
 )
 
+enum class SearchSizeFilter(
+    val labelVi: String,
+    val minBytes: Long? = null,
+    val maxBytes: Long? = null
+) {
+    ALL("Mọi kích thước", null, null),
+    SMALL("< 1 MB", null, 1024L * 1024L - 1L),
+    MEDIUM("1 – 50 MB", 1024L * 1024L, 50L * 1024L * 1024L),
+    LARGE("> 50 MB", 50L * 1024L * 1024L + 1L, null)
+}
+
+enum class SearchDateFilter(
+    val labelVi: String,
+    val maxAgeMillis: Long? = null
+) {
+    ALL("Mọi thời gian", null),
+    TODAY("24 giờ", 24L * 60L * 60L * 1000L),
+    WEEK("7 ngày", 7L * 24L * 60L * 60L * 1000L),
+    MONTH("30 ngày", 30L * 24L * 60L * 60L * 1000L)
+}
+
+data class SearchFilterConfig(
+    val category: FileCategory? = null,
+    val sizeFilter: SearchSizeFilter = SearchSizeFilter.ALL,
+    val dateFilter: SearchDateFilter = SearchDateFilter.ALL,
+    val searchInContent: Boolean = false
+) {
+    val hasActiveFilter: Boolean
+        get() = category != null ||
+            sizeFilter != SearchSizeFilter.ALL ||
+            dateFilter != SearchDateFilter.ALL ||
+            searchInContent
+}
+
+enum class ConflictResolution(val labelVi: String) {
+    OVERWRITE("Ghi đè"),
+    KEEP_BOTH("Giữ cả hai"),
+    SKIP("Bỏ qua")
+}
+
+data class FileConflictPreview(
+    val sourcePath: String,
+    val fileName: String,
+    val isDirectory: Boolean,
+    val sourceSizeBytes: Long,
+    val sourceModified: Long,
+    val existingSizeBytes: Long,
+    val existingModified: Long
+)
+
+data class PendingPasteConflict(
+    val sourcePaths: Set<String>,
+    val destinationDirPath: String,
+    val destinationLabel: String,
+    val operation: ClipboardOperation,
+    val conflicts: List<FileConflictPreview>,
+    val resolvedOverrides: Map<String, ConflictResolution> = emptyMap(),
+    val currentConflictIndex: Int = 0,
+    val clearClipboardOnFinish: Boolean = true
+) {
+    val currentConflict: FileConflictPreview?
+        get() = conflicts.getOrNull(currentConflictIndex)
+    val remainingCount: Int
+        get() = (conflicts.size - currentConflictIndex).coerceAtLeast(0)
+}
+
+data class FileOperationProgress(
+    val title: String,
+    val currentItemName: String = "",
+    val processedItems: Int = 0,
+    val totalItems: Int = 0,
+    val bytesProcessed: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val isIndeterminate: Boolean = false
+) {
+    val progressFraction: Float
+        get() = when {
+            totalBytes > 0L -> (bytesProcessed.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            totalItems > 0 -> (processedItems.toFloat() / totalItems.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
+}
+
+data class PasteExecutionResult(
+    val processedCount: Int,
+    val skippedCount: Int,
+    val destinationPath: String
+)
+
 data class WorkspaceTab(
     val id: String,
     val kind: TabKind,
@@ -440,7 +532,8 @@ data class WorkspaceTab(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val searchQuery: String = "",
-    val isSearchActive: Boolean = false
+    val isSearchActive: Boolean = false,
+    val searchFilter: SearchFilterConfig = SearchFilterConfig()
 ) {
     val isClosable: Boolean get() = kind != TabKind.HOMEPAGE
     val supportsFolderGrouping: Boolean
@@ -524,6 +617,7 @@ data class UserPreferences(
     val folderColor: FolderColorPreset = FolderColorPreset.GREEN,
     val favoritePaths: Set<String> = emptySet(),
     val recentMediaFolderPaths: List<String> = emptyList(),
+    val recentFilePaths: List<String> = emptyList(),
     val vaultPinHash: String? = null,
     val vaultBiometricEnabled: Boolean = false
 ) {

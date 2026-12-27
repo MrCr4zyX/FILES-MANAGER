@@ -18,6 +18,7 @@ import com.example.model.ThemeMode
 import com.example.model.UserPreferences
 import com.example.model.ViewPreset
 import com.example.audio.SavedAudioPlaylist
+import com.example.network.ViewOnPcSettings
 import com.example.util.WallpaperImageOptimizer
 import com.example.util.WallpaperSaveResult
 import kotlinx.coroutines.Dispatchers
@@ -46,10 +47,12 @@ class PreferencesRepository(private val context: Context) {
         val FOLDER_COLOR = stringPreferencesKey("folder_color")
         val FAVORITE_PATHS = stringSetPreferencesKey("favorite_paths")
         val RECENT_MEDIA_FOLDERS = stringPreferencesKey("recent_media_folders")
+        val RECENT_FILES = stringPreferencesKey("recent_opened_files")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
         val SAVED_AUDIO_PLAYLISTS = stringPreferencesKey("saved_audio_playlists_json")
         val VIDEO_POSITIONS = stringPreferencesKey("video_resume_positions_json")
+        val VIEW_ON_PC_SETTINGS = stringPreferencesKey("view_on_pc_settings_json")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userPreferencesDataStore.data.map { prefs ->
@@ -73,6 +76,11 @@ class PreferencesRepository(private val context: Context) {
                 ?: FolderColorPreset.GREEN,
             favoritePaths = prefs[Keys.FAVORITE_PATHS] ?: emptySet(),
             recentMediaFolderPaths = prefs[Keys.RECENT_MEDIA_FOLDERS]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList(),
+            recentFilePaths = prefs[Keys.RECENT_FILES]
                 ?.split('\n')
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
@@ -263,6 +271,39 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun recordRecentFile(filePath: String) {
+        val normalized = filePath.trim()
+        if (normalized.isEmpty()) return
+        context.userPreferencesDataStore.edit { prefs ->
+            val existing = prefs[Keys.RECENT_FILES]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() && it != normalized }
+                ?: emptyList()
+            val updated = (listOf(normalized) + existing).take(24)
+            prefs[Keys.RECENT_FILES] = updated.joinToString("\n")
+        }
+    }
+
+    suspend fun removeRecentFiles(paths: Collection<String>) {
+        val toRemove = paths.toSet()
+        if (toRemove.isEmpty()) return
+        context.userPreferencesDataStore.edit { prefs ->
+            val existing = prefs[Keys.RECENT_FILES]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() && it !in toRemove }
+                ?: return@edit
+            prefs[Keys.RECENT_FILES] = existing.joinToString("\n")
+        }
+    }
+
+    suspend fun clearRecentFiles() {
+        context.userPreferencesDataStore.edit { prefs ->
+            prefs.remove(Keys.RECENT_FILES)
+        }
+    }
+
     suspend fun setVaultPinHash(pinHash: String?) {
         context.userPreferencesDataStore.edit { prefs ->
             if (pinHash.isNullOrBlank()) {
@@ -400,5 +441,41 @@ class PreferencesRepository(private val context: Context) {
             }
             result
         }.getOrDefault(emptyMap())
+    }
+
+    val viewOnPcSettingsFlow: Flow<ViewOnPcSettings> = context.userPreferencesDataStore.data.map { prefs ->
+        decodeViewOnPcSettings(prefs[Keys.VIEW_ON_PC_SETTINGS])
+    }
+
+    suspend fun saveViewOnPcSettings(settings: ViewOnPcSettings) {
+        context.userPreferencesDataStore.edit { prefs ->
+            val obj = JSONObject()
+                .put("closeOnExit", settings.closeOnExit)
+                .put("port", settings.sanitizedPort)
+                .put("rootPath", settings.rootPath)
+                .put("anonymousAllowed", settings.anonymousAllowed)
+                .put("username", settings.username)
+                .put("passwordHash", settings.passwordHash ?: "")
+                .put("charsetName", settings.charsetName)
+                .put("enableWebBrowserAccess", settings.enableWebBrowserAccess)
+            prefs[Keys.VIEW_ON_PC_SETTINGS] = obj.toString()
+        }
+    }
+
+    private fun decodeViewOnPcSettings(rawJson: String?): ViewOnPcSettings {
+        if (rawJson.isNullOrBlank()) return ViewOnPcSettings()
+        return runCatching {
+            val obj = JSONObject(rawJson)
+            ViewOnPcSettings(
+                closeOnExit = obj.optBoolean("closeOnExit", true),
+                port = obj.optInt("port", 8304).coerceIn(1025, 65534),
+                rootPath = obj.optString("rootPath", ""),
+                anonymousAllowed = obj.optBoolean("anonymousAllowed", true),
+                username = obj.optString("username", "profiles").ifBlank { "profiles" },
+                passwordHash = obj.optString("passwordHash", "").takeIf { it.isNotBlank() },
+                charsetName = obj.optString("charsetName", "UTF-8").ifBlank { "UTF-8" },
+                enableWebBrowserAccess = obj.optBoolean("enableWebBrowserAccess", true)
+            )
+        }.getOrDefault(ViewOnPcSettings())
     }
 }

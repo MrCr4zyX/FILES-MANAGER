@@ -22,42 +22,46 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.Android
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -70,13 +74,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.model.CategoryCounts
+import com.example.model.FileCategory
 import com.example.model.FileItem
 import com.example.model.QuickFilter
 import com.example.model.StorageSummary
@@ -95,20 +101,36 @@ fun OverviewScreen(
     hasAllFilesPermission: Boolean,
     primaryRootPath: String,
     favorites: List<FileItem>,
+    recentFiles: List<FileItem> = emptyList(),
+    hasRecordedRecentHistory: Boolean = false,
     onRequestAllFilesPermission: () -> Unit,
     onOpenStorageTab: () -> Unit,
     onOpenPersonalSpaceTab: () -> Unit,
     onOpenCategoryTab: (QuickFilter) -> Unit,
     onOpenDirectoryTab: (String, String) -> Unit,
+    onOpenFileOrFolder: (FileItem) -> Unit = { item ->
+        if (item.isDirectory) {
+            onOpenDirectoryTab(item.path, item.name)
+        } else {
+            val parent = File(item.path).parentFile
+            if (parent != null) onOpenDirectoryTab(parent.absolutePath, parent.name)
+        }
+    },
+    onRemoveBookmark: (String) -> Unit = {},
+    onClearRecentHistory: () -> Unit = {},
     onOpenRecycleBinTab: () -> Unit,
     onOpenAnalyzerTab: () -> Unit,
     onOpenCleanerTab: () -> Unit,
+    onOpenViewOnPcTab: () -> Unit = {},
+    onOpenCloudDriveTab: () -> Unit = {},
     onCreateNoteClick: () -> Unit,
     onOpenAppearanceSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var recentExpanded by rememberSaveable { mutableStateOf(true) }
     var toolsExpanded by rememberSaveable { mutableStateOf(true) }
     var bookmarksExpanded by rememberSaveable { mutableStateOf(true) }
+    var isEditingBookmarks by rememberSaveable { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -145,6 +167,41 @@ fun OverviewScreen(
                 }
             }
 
+            if (recentFiles.isNotEmpty()) {
+                item(key = "recent_files_section_card") {
+                    CollapsibleSectionCard(
+                        title = "Tệp gần đây (${recentFiles.size})",
+                        expanded = recentExpanded,
+                        onToggleExpand = { recentExpanded = !recentExpanded },
+                        headerAction = if (hasRecordedRecentHistory) {
+                            {
+                                TextButton(
+                                    onClick = onClearRecentHistory,
+                                    modifier = Modifier.testTag("recent_files_clear_button")
+                                ) {
+                                    Text("Xóa lịch sử", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        cardTag = "recent_files_section_card"
+                    ) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) {
+                            items(recentFiles, key = { it.path }) { item ->
+                                RecentFileChipCard(
+                                    item = item,
+                                    onClick = { onOpenFileOrFolder(item) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "tools_section_card") {
                 CollapsibleSectionCard(
                     title = "Công cụ",
@@ -152,6 +209,18 @@ fun OverviewScreen(
                     onToggleExpand = { toolsExpanded = !toolsExpanded }
                 ) {
                     val tools = listOf(
+                        ToolActionItem(
+                            icon = Icons.Filled.Computer,
+                            label = "Xem trên PC",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = onOpenViewOnPcTab
+                        ),
+                        ToolActionItem(
+                            icon = Icons.Filled.Cloud,
+                            label = "Cloud Drive",
+                            tint = CategoryVideoColor,
+                            onClick = onOpenCloudDriveTab
+                        ),
                         ToolActionItem(
                             icon = Icons.Filled.CleaningServices,
                             label = "Cleaner",
@@ -189,7 +258,7 @@ fun OverviewScreen(
                             onClick = onOpenAppearanceSettings
                         )
                     )
-                    ToolGrid(items = tools, columns = 3)
+                    ToolGrid(items = tools, columns = 4)
                 }
             }
 
@@ -197,7 +266,28 @@ fun OverviewScreen(
                 CollapsibleSectionCard(
                     title = "Dấu trang",
                     expanded = bookmarksExpanded,
-                    onToggleExpand = { bookmarksExpanded = !bookmarksExpanded }
+                    onToggleExpand = { bookmarksExpanded = !bookmarksExpanded },
+                    headerAction = if (favorites.isNotEmpty()) {
+                        {
+                            TextButton(
+                                onClick = { isEditingBookmarks = !isEditingBookmarks },
+                                modifier = Modifier.testTag("bookmarks_manage_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (isEditingBookmarks) "Xong" else "Quản lý",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    }
                 ) {
                     val builtInBookmarks = buildList {
                         add(
@@ -269,16 +359,9 @@ fun OverviewScreen(
                                     icon = Icons.Filled.Star,
                                     label = fav.name,
                                     tint = CategoryDocumentColor,
-                                    onClick = {
-                                        if (fav.isDirectory) {
-                                            onOpenDirectoryTab(fav.path, fav.name)
-                                        } else {
-                                            val parent = File(fav.path).parentFile
-                                            if (parent != null) {
-                                                onOpenDirectoryTab(parent.absolutePath, parent.name)
-                                            }
-                                        }
-                                    }
+                                    removable = isEditingBookmarks,
+                                    onRemove = { onRemoveBookmark(fav.path) },
+                                    onClick = { onOpenFileOrFolder(fav) }
                                 )
                             )
                         }
@@ -289,6 +372,79 @@ fun OverviewScreen(
 
             item(key = "bottom_spacer") {
                 Spacer(modifier = Modifier.height(72.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentFileChipCard(
+    item: FileItem,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .width(146.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag("recent_file_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surface),
+                contentAlignment = Alignment.Center
+            ) {
+                if (item.isImagePreviewable) {
+                    AsyncImage(
+                        model = File(item.path),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    val (icon, tint) = when (item.category) {
+                        FileCategory.VIDEO -> Icons.Filled.Movie to CategoryVideoColor
+                        FileCategory.AUDIO -> Icons.Filled.AudioFile to CategoryAudioColor
+                        FileCategory.DOCUMENT -> Icons.Filled.Description to CategoryDocumentColor
+                        FileCategory.ARCHIVE -> Icons.Filled.FolderZip to Color(0xFFF59E0B)
+                        FileCategory.CODE -> Icons.Filled.Code to MaterialTheme.colorScheme.primary
+                        FileCategory.APK -> Icons.Filled.Android to CategoryApkColor
+                        else -> Icons.AutoMirrored.Filled.InsertDriveFile to MaterialTheme.colorScheme.primary
+                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = Formatters.formatFileSize(item.sizeBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -512,10 +668,14 @@ private fun CollapsibleSectionCard(
     title: String,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
+    headerAction: (@Composable () -> Unit)? = null,
+    cardTag: String? = null,
     content: @Composable () -> Unit
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -526,21 +686,25 @@ private fun CollapsibleSectionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onToggleExpand)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Thu gọn" else "Mở rộng",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
+                headerAction?.invoke()
+                IconButton(onClick = onToggleExpand) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = if (expanded) "Thu gọn" else "Mở rộng",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
 
             AnimatedVisibility(visible = expanded) {
@@ -556,6 +720,8 @@ private data class ToolActionItem(
     val icon: ImageVector,
     val label: String,
     val tint: Color,
+    val removable: Boolean = false,
+    val onRemove: (() -> Unit)? = null,
     val onClick: () -> Unit
 )
 
@@ -572,36 +738,44 @@ private fun ToolGrid(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 rowItems.forEach { tool ->
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = tool.onClick)
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = tool.icon,
-                            contentDescription = tool.label,
-                            tint = tool.tint,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = tool.label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                    Box(modifier = Modifier.weight(1f)) {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .basicMarquee(
-                                    iterations = Int.MAX_VALUE,
-                                    initialDelayMillis = 1200,
-                                    repeatDelayMillis = 1800,
-                                    velocity = 28.dp
-                                )
-                        )
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    if (tool.removable && tool.onRemove != null) {
+                                        tool.onRemove.invoke()
+                                    } else {
+                                        tool.onClick()
+                                    }
+                                }
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (tool.removable) Icons.Filled.Close else tool.icon,
+                                contentDescription = if (tool.removable) "Gỡ dấu trang ${tool.label}" else tool.label,
+                                tint = if (tool.removable) MaterialTheme.colorScheme.error else tool.tint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = tool.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (tool.removable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .basicMarquee(
+                                        iterations = Int.MAX_VALUE,
+                                        initialDelayMillis = 1200,
+                                        repeatDelayMillis = 1800,
+                                        velocity = 28.dp
+                                    )
+                            )
+                        }
                     }
                 }
                 repeat(columns - rowItems.size) {

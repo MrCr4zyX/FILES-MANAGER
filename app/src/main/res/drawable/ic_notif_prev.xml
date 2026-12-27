@@ -4,6 +4,16 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:fillColor="@color/notif_icon_tint"
-        android:pathData="M6,6h2v12H6V6zM9.5,12l8.5,6V6l-8.5,6z" />
+        android:fillColor="@android:color/transparent"
+        android:pathData="M5.5,5.5L5.5,18.5"
+        android:strokeWidth="1.9"
+        android:strokeColor="@color/notif_icon_tint"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M18.5,5.5L8.5,12L18.5,18.5Z"
+        android:strokeWidth="1.9"
+        android:strokeColor="@color/notif_icon_tint"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

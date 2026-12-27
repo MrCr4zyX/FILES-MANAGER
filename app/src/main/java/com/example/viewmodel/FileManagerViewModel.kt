@@ -3,6 +3,7 @@ package com.example.viewmodel
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -10,8 +11,17 @@ import com.example.audio.AudioPlaybackController
 import com.example.audio.PLAYLIST_ID_UNSAVED
 import com.example.audio.PLAYLIST_LABEL_UNSAVED
 import com.example.audio.SavedAudioPlaylist
+import com.example.cloud.CloudBreadcrumb
+import com.example.cloud.CloudDriveRepository
+import com.example.cloud.CloudDriveUiState
+import com.example.cloud.CloudFileItem
+import com.example.cloud.CloudProvider
+import com.example.cloud.GoogleDriveClient
 import com.example.data.FileRepository
 import com.example.data.PreferencesRepository
+import com.example.network.ViewOnPcSettings
+import com.example.service.ViewOnPcRuntimeState
+import com.example.service.ViewOnPcServerController
 import com.example.util.ImageExifUtils
 import com.example.model.AnalyzeFilter
 import com.example.model.ArchiveSubFilter
@@ -22,10 +32,14 @@ import com.example.model.CleanerState
 import com.example.model.ClipboardOperation
 import com.example.model.ClipboardState
 import com.example.model.ComprehensiveStorageAnalysis
+import com.example.model.ConflictResolution
 import com.example.model.DocumentSubFilter
 import com.example.model.FileItem
+import com.example.model.FileOperationProgress
 import com.example.model.FolderColorPreset
+import com.example.model.PendingPasteConflict
 import com.example.model.QuickFilter
+import com.example.model.SearchFilterConfig
 import com.example.model.SortDirection
 import com.example.model.SortOption
 import com.example.model.StorageFolderStat
@@ -39,6 +53,7 @@ import com.example.util.DuplicateAnalyzerUtils
 import com.example.util.Formatters
 import com.example.util.SelectionRangeUtils
 import com.example.util.VaultSecurityUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,6 +83,7 @@ data class FileManagerUiState(
     val cleanerState: CleanerState = CleanerState(),
     val quickDirectories: List<FileItem> = emptyList(),
     val favorites: List<FileItem> = emptyList(),
+    val recentFiles: List<FileItem> = emptyList(),
     val tabs: List<WorkspaceTab> = listOf(
         WorkspaceTab(
             id = "tab_homepage",
@@ -76,11 +92,15 @@ data class FileManagerUiState(
         )
     ),
     val activeTabIndex: Int = 0,
+    val isDualPaneEnabled: Boolean = false,
+    val secondaryTabIndex: Int? = null,
     val selectedPaths: Set<String> = emptySet(),
     val isExplicitSelectionMode: Boolean = false,
     val isRangeSelectMode: Boolean = false,
     val rangeAnchorPath: String? = null,
     val clipboard: ClipboardState? = null,
+    val pendingPasteConflict: PendingPasteConflict? = null,
+    val operationProgress: FileOperationProgress? = null,
     val preferences: UserPreferences = UserPreferences(),
     val isVaultUnlocked: Boolean = false,
     val previewFile: FileItem? = null,
@@ -91,10 +111,28 @@ data class FileManagerUiState(
     val detailsFile: FileItem? = null,
     val multiDetailsItems: List<FileItem> = emptyList(),
     val savedPlaylists: List<SavedAudioPlaylist> = emptyList(),
-    val videoPositions: Map<String, Int> = emptyMap()
+    val videoPositions: Map<String, Int> = emptyMap(),
+    val viewOnPcSettings: ViewOnPcSettings = ViewOnPcSettings(),
+    val viewOnPcRuntime: ViewOnPcRuntimeState = ViewOnPcRuntimeState(),
+    val cloudDriveState: CloudDriveUiState = CloudDriveUiState()
 ) {
     val activeTab: WorkspaceTab
         get() = tabs.getOrElse(activeTabIndex) { tabs.first() }
+
+    val secondaryTab: WorkspaceTab?
+        get() {
+            if (!isDualPaneEnabled || tabs.size < 2) return null
+            val idx = secondaryTabIndex?.takeIf { it in tabs.indices && it != activeTabIndex }
+                ?: tabs.indices.firstOrNull { it != activeTabIndex }
+            return idx?.let { tabs[it] }
+        }
+
+    val resolvedSecondaryTabIndex: Int?
+        get() {
+            if (!isDualPaneEnabled || tabs.size < 2) return null
+            return secondaryTabIndex?.takeIf { it in tabs.indices && it != activeTabIndex }
+                ?: tabs.indices.firstOrNull { it != activeTabIndex }
+        }
 
     val isSelectionMode: Boolean get() = isExplicitSelectionMode || selectedPaths.isNotEmpty()
 
@@ -113,8 +151,10 @@ sealed interface FileManagerEvent {
 }
 
 class FileManagerViewModel(
+    private val appContext: Context,
     private val fileRepository: FileRepository,
-    private val preferencesRepository: PreferencesRepository
+    private val preferencesRepository: PreferencesRepository,
+    private val cloudDriveRepository: CloudDriveRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(FileManagerUiState())
@@ -129,6 +169,7 @@ class FileManagerViewModel(
     private var cleanerJob: Job? = null
     private var analyzerJob: Job? = null
     private var analyzerOverviewJob: Job? = null
+    private var activeTransferJob: Job? = null
 
     init {
         observePreferences()
@@ -141,6 +182,7 @@ class FileManagerViewModel(
                 val previous = _uiState.value.preferences
                 _uiState.update { it.copy(preferences = prefs) }
                 refreshFavorites(prefs.favoritePaths)
+                refreshRecentFiles(prefs.recentFilePaths)
 
                 val sortingOrHiddenChanged = previous.sortOption != prefs.sortOption ||
                     previous.sortDirection != prefs.sortDirection ||
@@ -162,6 +204,31 @@ class FileManagerViewModel(
         viewModelScope.launch {
             preferencesRepository.videoPositionsFlow.collect { positions ->
                 _uiState.update { it.copy(videoPositions = positions) }
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepository.viewOnPcSettingsFlow.collect { pcSettings ->
+                _uiState.update { it.copy(viewOnPcSettings = pcSettings) }
+            }
+        }
+        viewModelScope.launch {
+            ViewOnPcServerController.state.collect { runtime ->
+                _uiState.update { it.copy(viewOnPcRuntime = runtime) }
+            }
+        }
+        viewModelScope.launch {
+            cloudDriveRepository.accounts.collect { accounts ->
+                _uiState.update { state ->
+                    val currentActive = state.cloudDriveState.activeAccountId
+                    val nextActive = currentActive?.takeIf { id -> accounts.any { it.id == id } }
+                        ?: accounts.firstOrNull()?.id
+                    state.copy(
+                        cloudDriveState = state.cloudDriveState.copy(
+                            accounts = accounts,
+                            activeAccountId = nextActive
+                        )
+                    )
+                }
             }
         }
     }
@@ -210,6 +277,7 @@ class FileManagerViewModel(
             refreshCategoryCounts()
             reloadTabById(_uiState.value.activeTab.id)
             refreshFavorites(_uiState.value.preferences.favoritePaths)
+            refreshRecentFiles(_uiState.value.preferences.recentFilePaths)
         }
     }
 
@@ -231,8 +299,16 @@ class FileManagerViewModel(
     fun selectTab(index: Int) {
         val state = _uiState.value
         if (index !in state.tabs.indices || index == state.activeTabIndex) return
-        _uiState.update {
-            it.withClearedSelection().copy(activeTabIndex = index)
+        _uiState.update { current ->
+            val nextSecondary = if (current.isDualPaneEnabled && current.secondaryTabIndex == index) {
+                current.activeTabIndex.takeIf { it in current.tabs.indices && it != index }
+            } else {
+                current.secondaryTabIndex
+            }
+            current.withClearedSelection().copy(
+                activeTabIndex = index,
+                secondaryTabIndex = nextSecondary
+            )
         }
     }
 
@@ -250,12 +326,132 @@ class FileManagerViewModel(
             else -> state.activeTabIndex
         }.coerceIn(0, newTabs.lastIndex)
 
+        val adjustedSecondary = state.secondaryTabIndex?.let { sec ->
+            when {
+                sec > index -> sec - 1
+                sec == index -> newTabs.indices.firstOrNull { it != newIndex }
+                else -> sec
+            }
+        }?.takeIf { it in newTabs.indices && it != newIndex }
+
         _uiState.update {
             it.withClearedSelection().copy(
                 tabs = newTabs,
-                activeTabIndex = newIndex
+                activeTabIndex = newIndex,
+                secondaryTabIndex = adjustedSecondary,
+                isDualPaneEnabled = it.isDualPaneEnabled && newTabs.size >= 2
             )
         }
+    }
+
+    fun toggleDualPane() {
+        val current = _uiState.value
+        if (current.isDualPaneEnabled) {
+            _uiState.update { it.copy(isDualPaneEnabled = false, secondaryTabIndex = null) }
+            return
+        }
+        val primaryRoot = fileRepository.getPrimaryRoot()
+        val rootLabel = fileRepository.getRootLabel(current.hasAllFilesPermission)
+        if (current.tabs.size < 2) {
+            val secondTab = WorkspaceTab(
+                id = "dir_${UUID.randomUUID()}",
+                kind = TabKind.DIRECTORY,
+                title = rootLabel,
+                rootPath = primaryRoot.absolutePath,
+                rootLabel = rootLabel,
+                currentPath = primaryRoot.absolutePath,
+                isLoading = true
+            )
+            val prevActive = current.activeTabIndex
+            val updatedTabs = current.tabs + secondTab
+            val newActiveIdx = if (current.activeTab.kind == TabKind.HOMEPAGE) {
+                updatedTabs.lastIndex
+            } else {
+                prevActive
+            }
+            val secIdx = updatedTabs.indices.firstOrNull { it != newActiveIdx }
+            _uiState.update {
+                it.withClearedSelection().copy(
+                    tabs = updatedTabs,
+                    activeTabIndex = newActiveIdx,
+                    secondaryTabIndex = secIdx,
+                    isDualPaneEnabled = true
+                )
+            }
+            loadTabContent(secondTab.id)
+        } else {
+            val secIdx = current.secondaryTabIndex
+                ?.takeIf { it in current.tabs.indices && it != current.activeTabIndex }
+                ?: current.tabs.indices.lastOrNull { it != current.activeTabIndex }
+            _uiState.update {
+                it.copy(
+                    isDualPaneEnabled = true,
+                    secondaryTabIndex = secIdx
+                )
+            }
+        }
+    }
+
+    fun selectSecondaryTab(index: Int) {
+        val state = _uiState.value
+        if (index !in state.tabs.indices) return
+        if (index == state.activeTabIndex) {
+            val swapped = state.resolvedSecondaryTabIndex ?: return
+            _uiState.update {
+                it.withClearedSelection().copy(
+                    activeTabIndex = swapped,
+                    secondaryTabIndex = index
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(secondaryTabIndex = index) }
+    }
+
+    fun navigateDirectoryInTab(tabId: String, path: String) {
+        val targetTab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (targetTab.kind != TabKind.DIRECTORY) {
+            openStorageInNewTab(path)
+            return
+        }
+        val dir = File(path)
+        if (!dir.exists() || !dir.isDirectory) {
+            emitMessage("Thư mục không còn tồn tại.")
+            return
+        }
+        val nextTitle = if (dir.absolutePath == targetTab.rootPath) targetTab.rootLabel else dir.name
+        updateTab(tabId) {
+            it.copy(
+                currentPath = dir.absolutePath,
+                title = nextTitle,
+                isSearchActive = false,
+                searchQuery = "",
+                searchFilter = SearchFilterConfig(),
+                errorMessage = null
+            )
+        }
+        if (_uiState.value.activeTab.id == tabId) {
+            _uiState.update { it.withClearedSelection() }
+        }
+        loadTabContent(tabId)
+    }
+
+    fun transferSelectionToTab(targetTabId: String, operation: ClipboardOperation) {
+        val selected = _uiState.value.selectedPaths
+        if (selected.isEmpty()) return
+        val targetTab = _uiState.value.tabs.firstOrNull { it.id == targetTabId } ?: return
+        if (targetTab.kind != TabKind.DIRECTORY || targetTab.currentPath.isBlank()) {
+            emitMessage("Khung đích phải là một thư mục để thực hiện thao tác.")
+            return
+        }
+        clearSelection()
+        initiatePaste(
+            sourcePaths = selected,
+            destinationDir = File(targetTab.currentPath),
+            destinationLabel = targetTab.title,
+            operation = operation,
+            clearClipboardOnFinish = false
+        )
     }
 
     fun openStorageInNewTab(path: String? = null, label: String? = null) {
@@ -386,6 +582,513 @@ class FileManagerViewModel(
         )
         appendAndFocusTab(newTab)
         scanJunkFiles()
+    }
+
+    fun openViewOnPcTab() {
+        val existingIndex = _uiState.value.tabs.indexOfFirst { it.kind == TabKind.VIEW_ON_PC }
+        if (existingIndex >= 0) {
+            selectTab(existingIndex)
+            return
+        }
+        val newTab = WorkspaceTab(
+            id = "view_on_pc_${UUID.randomUUID()}",
+            kind = TabKind.VIEW_ON_PC,
+            title = "Xem trên PC"
+        )
+        appendAndFocusTab(newTab)
+    }
+
+    fun openCloudDriveTab() {
+        val existingIndex = _uiState.value.tabs.indexOfFirst { it.kind == TabKind.CLOUD_DRIVE }
+        if (existingIndex >= 0) {
+            selectTab(existingIndex)
+            if (_uiState.value.cloudDriveState.activeAccount != null && _uiState.value.cloudDriveState.items.isEmpty()) {
+                refreshCloudDrive()
+            }
+            return
+        }
+        val newTab = WorkspaceTab(
+            id = "cloud_drive_${UUID.randomUUID()}",
+            kind = TabKind.CLOUD_DRIVE,
+            title = "Cloud Drive"
+        )
+        appendAndFocusTab(newTab)
+        if (_uiState.value.cloudDriveState.activeAccount != null) {
+            refreshCloudDrive()
+        }
+    }
+
+    fun toggleViewOnPcServer() {
+        val state = _uiState.value
+        if (state.viewOnPcRuntime.isRunning) {
+            ViewOnPcServerController.stopServer(appContext)
+            emitMessage("Đã tắt máy chủ Xem trên PC")
+            return
+        }
+        val fallbackRoot = File(state.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+        val result = ViewOnPcServerController.startServer(
+            context = appContext,
+            settings = state.viewOnPcSettings,
+            fallbackRootDir = fallbackRoot
+        )
+        result.fold(
+            onSuccess = { started ->
+                emitMessage("Đã bật máy chủ: ${started.ftpAddress ?: ""}")
+            },
+            onFailure = { err ->
+                emitMessage(err.message ?: "Không thể khởi chạy máy chủ Wi-Fi.")
+            }
+        )
+    }
+
+    fun updateViewOnPcSettings(settings: ViewOnPcSettings) {
+        viewModelScope.launch {
+            preferencesRepository.saveViewOnPcSettings(settings)
+        }
+    }
+
+    fun clearViewOnPcHistory() {
+        ViewOnPcServerController.clearHistory()
+    }
+
+    fun isCloudProviderConfigured(provider: CloudProvider): Boolean =
+        cloudDriveRepository.isProviderConfigured(provider)
+
+    fun connectCloudProvider(provider: CloudProvider, openAuthUrl: (String) -> Unit) {
+        if (!cloudDriveRepository.isProviderConfigured(provider)) {
+            _uiState.update { state ->
+                state.copy(
+                    cloudDriveState = state.cloudDriveState.copy(
+                        setupGuidanceProvider = provider,
+                        errorMessage = null
+                    )
+                )
+            }
+            return
+        }
+        cloudDriveRepository.startOAuth(provider).fold(
+            onSuccess = { pending ->
+                _uiState.update { state ->
+                    state.copy(
+                        cloudDriveState = state.cloudDriveState.copy(
+                            isAuthenticating = true,
+                            errorMessage = null,
+                            setupGuidanceProvider = null
+                        )
+                    )
+                }
+                openAuthUrl(pending.authorizationUrl)
+            },
+            onFailure = { err ->
+                _uiState.update { state ->
+                    state.copy(
+                        cloudDriveState = state.cloudDriveState.copy(
+                            isAuthenticating = false,
+                            errorMessage = err.message ?: "Không thể khởi tạo đăng nhập ${provider.displayName}."
+                        )
+                    )
+                }
+            }
+        )
+    }
+
+    fun setCloudAuthenticating(authenticating: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    isAuthenticating = authenticating,
+                    errorMessage = if (authenticating) null else state.cloudDriveState.errorMessage
+                )
+            )
+        }
+    }
+
+    fun completeNativeGoogleDriveSignIn(email: String, accessToken: String) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    cloudDriveState = state.cloudDriveState.copy(
+                        isAuthenticating = true,
+                        errorMessage = null,
+                        showGoogleSha1Dialog = false
+                    )
+                )
+            }
+            cloudDriveRepository.completeNativeGoogleDriveSignIn(email, accessToken).fold(
+                onSuccess = { account ->
+                    _uiState.update { state ->
+                        state.copy(
+                            cloudDriveState = state.cloudDriveState.copy(
+                                activeAccountId = account.id,
+                                breadcrumbs = listOf(CloudBreadcrumb(account.provider.rootFolderId, account.provider.displayName)),
+                                searchQuery = "",
+                                isAuthenticating = false,
+                                errorMessage = null,
+                                showGoogleSha1Dialog = false
+                            )
+                        )
+                    }
+                    emitMessage("Đã kết nối Google Drive (${account.email.ifBlank { account.displayName }})")
+                    refreshCloudDrive()
+                },
+                onFailure = { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            cloudDriveState = state.cloudDriveState.copy(
+                                isAuthenticating = false,
+                                errorMessage = err.message ?: "Không thể tải thông tin tài khoản Google Drive."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun onNativeGoogleSignInError(message: String, showSha1Guidance: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    isAuthenticating = false,
+                    errorMessage = message,
+                    showGoogleSha1Dialog = showSha1Guidance
+                )
+            )
+        }
+    }
+
+    fun dismissGoogleSha1Dialog() {
+        _uiState.update { state ->
+            state.copy(cloudDriveState = state.cloudDriveState.copy(showGoogleSha1Dialog = false))
+        }
+    }
+
+    fun dismissCloudSetupGuidance() {
+        _uiState.update { state ->
+            state.copy(cloudDriveState = state.cloudDriveState.copy(setupGuidanceProvider = null))
+        }
+    }
+
+    fun handleCloudOAuthRedirect(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    cloudDriveState = state.cloudDriveState.copy(
+                        isAuthenticating = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            cloudDriveRepository.completeOAuthRedirect(uri).fold(
+                onSuccess = { account ->
+                    _uiState.update { state ->
+                        state.copy(
+                            cloudDriveState = state.cloudDriveState.copy(
+                                activeAccountId = account.id,
+                                breadcrumbs = listOf(CloudBreadcrumb(account.provider.rootFolderId, account.provider.displayName)),
+                                searchQuery = "",
+                                isAuthenticating = false,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                    emitMessage("Đã kết nối ${account.provider.displayName} (${account.email.ifBlank { account.displayName }})")
+                    refreshCloudDrive()
+                },
+                onFailure = { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            cloudDriveState = state.cloudDriveState.copy(
+                                isAuthenticating = false,
+                                errorMessage = err.message ?: "Xác thực Cloud Drive thất bại."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun selectCloudAccount(accountId: String) {
+        val account = _uiState.value.cloudDriveState.accounts.firstOrNull { it.id == accountId } ?: return
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    activeAccountId = account.id,
+                    breadcrumbs = listOf(CloudBreadcrumb(account.provider.rootFolderId, account.provider.displayName)),
+                    searchQuery = "",
+                    items = emptyList(),
+                    errorMessage = null
+                )
+            )
+        }
+        refreshCloudDrive()
+    }
+
+    fun disconnectCloudAccount(accountId: String) {
+        cloudDriveRepository.disconnectAccount(accountId)
+        val remaining = cloudDriveRepository.accounts.value
+        val next = remaining.firstOrNull()
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    accounts = remaining,
+                    activeAccountId = next?.id,
+                    breadcrumbs = if (next != null) {
+                        listOf(CloudBreadcrumb(next.provider.rootFolderId, next.provider.displayName))
+                    } else {
+                        listOf(CloudBreadcrumb("root", "Thư mục gốc"))
+                    },
+                    items = emptyList(),
+                    searchQuery = "",
+                    errorMessage = null
+                )
+            )
+        }
+        emitMessage("Đã ngắt kết nối tài khoản Cloud Drive")
+        if (next != null) refreshCloudDrive()
+    }
+
+    fun refreshCloudDrive() {
+        val cloudState = _uiState.value.cloudDriveState
+        val account = cloudState.activeAccount ?: return
+        val folderId = cloudState.currentFolderId
+        val query = cloudState.searchQuery
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    cloudDriveState = state.cloudDriveState.copy(
+                        isLoading = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            cloudDriveRepository.listFiles(account, folderId, query).fold(
+                onSuccess = { list ->
+                    _uiState.update { state ->
+                        state.copy(
+                            cloudDriveState = state.cloudDriveState.copy(
+                                items = list,
+                                isLoading = false,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            cloudDriveState = state.cloudDriveState.copy(
+                                isLoading = false,
+                                errorMessage = err.message ?: "Không thể tải danh sách tệp đám mây."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun searchCloudDrive(query: String) {
+        _uiState.update { state ->
+            state.copy(cloudDriveState = state.cloudDriveState.copy(searchQuery = query))
+        }
+        refreshCloudDrive()
+    }
+
+    fun openCloudFolder(item: CloudFileItem) {
+        if (!item.isFolder) return
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    breadcrumbs = state.cloudDriveState.breadcrumbs + CloudBreadcrumb(item.id, item.name),
+                    searchQuery = ""
+                )
+            )
+        }
+        refreshCloudDrive()
+    }
+
+    fun navigateCloudBreadcrumb(index: Int) {
+        val crumbs = _uiState.value.cloudDriveState.breadcrumbs
+        if (index !in crumbs.indices) return
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    breadcrumbs = crumbs.take(index + 1),
+                    searchQuery = ""
+                )
+            )
+        }
+        refreshCloudDrive()
+    }
+
+    fun navigateCloudUp() {
+        val crumbs = _uiState.value.cloudDriveState.breadcrumbs
+        if (crumbs.size <= 1) return
+        navigateCloudBreadcrumb(crumbs.lastIndex - 1)
+    }
+
+    fun createCloudFolder(folderName: String) {
+        val cloudState = _uiState.value.cloudDriveState
+        val account = cloudState.activeAccount ?: return
+        val parentId = cloudState.currentFolderId
+        viewModelScope.launch {
+            _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = "Đang tạo thư mục...")) }
+            cloudDriveRepository.createFolder(account, parentId, folderName).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = null)) }
+                    emitMessage("Đã tạo thư mục \"$folderName\" trên ${account.provider.displayName}")
+                    refreshCloudDrive()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            cloudDriveState = it.cloudDriveState.copy(
+                                operationMessage = null,
+                                errorMessage = err.message ?: "Tạo thư mục thất bại."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun uploadUriToCloud(uri: Uri) {
+        val cloudState = _uiState.value.cloudDriveState
+        val account = cloudState.activeAccount ?: return
+        val parentId = cloudState.currentFolderId
+        viewModelScope.launch {
+            _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = "Đang tải tệp lên ${account.provider.displayName}...")) }
+            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching {
+                    val displayName = resolveDisplayName(uri) ?: "upload_${System.currentTimeMillis()}"
+                    val safeName = GoogleDriveClient.sanitizeRemoteFileName(displayName)
+                    val tempDir = File(appContext.cacheDir, "cloud_upload_tmp").apply { mkdirs() }
+                    val tempFile = File(tempDir, safeName)
+                    try {
+                        appContext.contentResolver.openInputStream(uri)?.use { input ->
+                            tempFile.outputStream().use { output -> input.copyTo(output) }
+                        } ?: throw IllegalStateException("Không thể đọc tệp đã chọn.")
+                        cloudDriveRepository.uploadFile(account, parentId, tempFile).getOrThrow()
+                    } finally {
+                        tempFile.delete()
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = { uploaded ->
+                    _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = null)) }
+                    emitMessage("Đã tải lên: ${uploaded.name}")
+                    refreshCloudDrive()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            cloudDriveState = it.cloudDriveState.copy(
+                                operationMessage = null,
+                                errorMessage = err.message ?: "Tải tệp lên thất bại."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun downloadCloudFile(item: CloudFileItem) {
+        val account = _uiState.value.cloudDriveState.activeAccount ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = "Đang tải xuống ${item.name}..."))
+            }
+            val primaryRoot = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+            val preferredDir = File(primaryRoot, "Download/PRO_Files_Cloud")
+            val destDir = if (preferredDir.exists() || preferredDir.mkdirs()) {
+                preferredDir
+            } else {
+                File(fileRepository.getPersonalSpaceRoot(), "CloudDownloads").apply { mkdirs() }
+            }
+            cloudDriveRepository.downloadFile(account, item, destDir).fold(
+                onSuccess = { saved ->
+                    _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = null)) }
+                    emitMessage("Đã tải xuống: ${saved.name} (${destDir.name})")
+                    refreshStorageAndCounts()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            cloudDriveState = it.cloudDriveState.copy(
+                                operationMessage = null,
+                                errorMessage = err.message ?: "Tải xuống thất bại."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun renameCloudFile(item: CloudFileItem, newName: String) {
+        val account = _uiState.value.cloudDriveState.activeAccount ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = "Đang đổi tên...")) }
+            cloudDriveRepository.renameFile(account, item.id, newName).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = null)) }
+                    emitMessage("Đã đổi tên thành \"$newName\"")
+                    refreshCloudDrive()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            cloudDriveState = it.cloudDriveState.copy(
+                                operationMessage = null,
+                                errorMessage = err.message ?: "Đổi tên thất bại."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteCloudFile(item: CloudFileItem) {
+        val account = _uiState.value.cloudDriveState.activeAccount ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = "Đang xóa ${item.name}...")) }
+            cloudDriveRepository.deleteFile(account, item.id).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = null)) }
+                    emitMessage("Đã xóa \"${item.name}\" trên ${account.provider.displayName}")
+                    refreshCloudDrive()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            cloudDriveState = it.cloudDriveState.copy(
+                                operationMessage = null,
+                                errorMessage = err.message ?: "Xóa tệp thất bại."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull() ?: uri.lastPathSegment
     }
 
     fun scanJunkFiles() {
@@ -710,7 +1413,12 @@ class FileManagerViewModel(
     fun openSearchInActiveTab() {
         val state = _uiState.value
         val active = state.activeTab
-        if (active.kind == TabKind.HOMEPAGE || active.kind == TabKind.ANALYZER || active.kind == TabKind.CLEANER) {
+        if (active.kind == TabKind.HOMEPAGE ||
+            active.kind == TabKind.ANALYZER ||
+            active.kind == TabKind.CLEANER ||
+            active.kind == TabKind.VIEW_ON_PC ||
+            active.kind == TabKind.CLOUD_DRIVE
+        ) {
             openStorageInNewTab()
             val newlyCreatedId = _uiState.value.activeTab.id
             updateTab(newlyCreatedId) { it.copy(isSearchActive = true) }
@@ -723,21 +1431,50 @@ class FileManagerViewModel(
     fun closeSearchInActiveTab() {
         searchJob?.cancel()
         val active = _uiState.value.activeTab
-        updateTab(active.id) { it.copy(isSearchActive = false, searchQuery = "") }
+        updateTab(active.id) {
+            it.copy(
+                isSearchActive = false,
+                searchQuery = "",
+                searchFilter = SearchFilterConfig()
+            )
+        }
         loadTabContent(active.id)
+    }
+
+    fun updateSearchFilter(filterConfig: SearchFilterConfig) {
+        val active = _uiState.value.activeTab
+        updateTab(active.id) { it.copy(searchFilter = filterConfig) }
+        runActiveTabSearch(active.id, active.searchQuery, filterConfig, debounceMs = 40L)
+    }
+
+    fun clearSearchFilters() {
+        val active = _uiState.value.activeTab
+        val empty = SearchFilterConfig()
+        updateTab(active.id) { it.copy(searchFilter = empty) }
+        runActiveTabSearch(active.id, active.searchQuery, empty, debounceMs = 40L)
     }
 
     fun onSearchQueryChanged(query: String) {
         val active = _uiState.value.activeTab
         updateTab(active.id) { it.copy(searchQuery = query) }
+        runActiveTabSearch(active.id, query, active.searchFilter, debounceMs = 220L)
+    }
+
+    private fun runActiveTabSearch(
+        tabId: String,
+        query: String,
+        filterConfig: SearchFilterConfig,
+        debounceMs: Long
+    ) {
         searchJob?.cancel()
-        if (query.isBlank()) {
-            loadTabContent(active.id)
+        if (query.isBlank() && !filterConfig.hasActiveFilter) {
+            loadTabContent(tabId)
             return
         }
+        val active = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         searchJob = viewModelScope.launch {
-            delay(220L)
-            updateTab(active.id) { it.copy(isLoading = true, errorMessage = null) }
+            if (debounceMs > 0L) delay(debounceMs)
+            updateTab(tabId) { it.copy(isLoading = true, errorMessage = null) }
             val prefs = _uiState.value.preferences
             val searchRoot = File(
                 active.currentPath.ifBlank {
@@ -749,13 +1486,14 @@ class FileManagerViewModel(
                 query = query,
                 showHidden = prefs.showHiddenFiles,
                 sortOption = prefs.sortOption,
-                sortDirection = prefs.sortDirection
+                sortDirection = prefs.sortDirection,
+                filterConfig = filterConfig
             ).fold(
                 onSuccess = { results ->
-                    updateTab(active.id) { it.copy(items = results, isLoading = false, errorMessage = null) }
+                    updateTab(tabId) { it.copy(items = results, isLoading = false, errorMessage = null) }
                 },
                 onFailure = { error ->
-                    updateTab(active.id) {
+                    updateTab(tabId) {
                         it.copy(
                             isLoading = false,
                             errorMessage = error.message ?: "Tìm kiếm thất bại."
@@ -958,11 +1696,35 @@ class FileManagerViewModel(
             navigateDirectoryInActiveTab(item.path)
             return
         }
+        recordOpenedFile(item.path)
         if (item.isAudioPreviewable) {
             AudioPlaybackController.pause()
         }
         viewModelScope.launch {
             _events.emit(FileManagerEvent.OpenExternal(File(item.path)))
+        }
+    }
+
+    fun openRecentOrFavoriteItem(item: FileItem) {
+        if (item.isDirectory) {
+            openStorageInNewTab(path = item.path, label = item.name)
+        } else if (item.isInAppPreviewable) {
+            openPreview(item)
+        } else {
+            openExternally(item)
+        }
+    }
+
+    fun clearRecentFilesHistory() {
+        viewModelScope.launch {
+            preferencesRepository.clearRecentFiles()
+            emitMessage("Đã xóa lịch sử tệp mở gần đây.")
+        }
+    }
+
+    private fun recordOpenedFile(path: String) {
+        viewModelScope.launch {
+            preferencesRepository.recordRecentFile(path)
         }
     }
 
@@ -978,6 +1740,9 @@ class FileManagerViewModel(
     }
 
     fun openPreview(item: FileItem) {
+        if (!item.isDirectory) {
+            recordOpenedFile(item.path)
+        }
         val currentItems = _uiState.value.activeTab.displayedItems
         val playlist = when {
             item.isImagePreviewable -> currentItems.filter { it.isImagePreviewable }
@@ -1472,7 +2237,11 @@ class FileManagerViewModel(
         }
     }
 
-    fun extractZipFile(item: FileItem, createSubfolder: Boolean) {
+    fun extractZipFile(
+        item: FileItem,
+        createSubfolder: Boolean,
+        selectedEntryNames: Set<String>? = null
+    ) {
         val zipFile = File(item.path)
         val parentDir = zipFile.parentFile ?: File(
             _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
@@ -1480,17 +2249,62 @@ class FileManagerViewModel(
         val baseName = item.name.substringBeforeLast('.').ifBlank { "Archive" }
         val destinationDir = if (createSubfolder) File(parentDir, baseName) else parentDir
 
+        activeTransferJob?.cancel()
+        activeTransferJob = viewModelScope.launch {
+            try {
+                fileRepository.extractZip(
+                    zipFile = zipFile,
+                    destinationDir = destinationDir,
+                    selectedEntryNames = selectedEntryNames,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(operationProgress = progress) }
+                    }
+                ).fold(
+                    onSuccess = { count ->
+                        _uiState.update { it.copy(operationProgress = null) }
+                        if (selectedEntryNames == null) {
+                            closePreview()
+                        }
+                        reloadAllContentTabs()
+                        refreshStorageAndCounts()
+                        val folderNote = if (createSubfolder) " vào thư mục \"${destinationDir.name}\"" else ""
+                        emitMessage("Đã giải nén $count tệp$folderNote.")
+                    },
+                    onFailure = { error ->
+                        _uiState.update { it.copy(operationProgress = null) }
+                        if (error is CancellationException) {
+                            reloadAllContentTabs()
+                            emitMessage("Đã hủy giải nén.")
+                        } else {
+                            emitMessage(error.message ?: "Giải nén ZIP thất bại.")
+                        }
+                    }
+                )
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(operationProgress = null) }
+                reloadAllContentTabs()
+                emitMessage("Đã hủy giải nén.")
+            }
+        }
+    }
+
+    fun previewZipEntry(zipItem: FileItem, entryName: String) {
         viewModelScope.launch {
-            fileRepository.extractZip(zipFile, destinationDir).fold(
-                onSuccess = { count ->
-                    closePreview()
-                    reloadAllContentTabs()
-                    refreshStorageAndCounts()
-                    val folderNote = if (createSubfolder) " vào thư mục \"${destinationDir.name}\"" else ""
-                    emitMessage("Đã giải nén $count tệp$folderNote.")
+            fileRepository.extractZipEntryForPreview(File(zipItem.path), entryName).fold(
+                onSuccess = { tempFile ->
+                    val tempItem = fileRepository.buildFileItem(tempFile.absolutePath)
+                    if (tempItem == null) {
+                        emitMessage("Không thể mở tệp tạm để xem trước.")
+                        return@fold
+                    }
+                    if (tempItem.isInAppPreviewable && !tempItem.isZipPreviewable) {
+                        openPreview(tempItem)
+                    } else {
+                        openExternally(tempItem)
+                    }
                 },
                 onFailure = { error ->
-                    emitMessage(error.message ?: "Giải nén ZIP thất bại.")
+                    emitMessage(error.message ?: "Không thể mở xem trước tệp trong ZIP.")
                 }
             )
         }
@@ -1505,19 +2319,49 @@ class FileManagerViewModel(
             firstParent != null && firstParent.exists() -> firstParent
             else -> File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
         }
-        viewModelScope.launch {
-            fileRepository.compressToZip(paths, zipName, destDir).fold(
-                onSuccess = { outZip ->
-                    clearSelection()
-                    reloadAllContentTabs()
-                    refreshStorageAndCounts()
-                    emitMessage("Đã nén thành \"${outZip.name}\".")
-                },
-                onFailure = { error ->
-                    emitMessage(error.message ?: "Nén ZIP thất bại.")
-                }
-            )
+        activeTransferJob?.cancel()
+        activeTransferJob = viewModelScope.launch {
+            try {
+                fileRepository.compressToZip(
+                    sourcePaths = paths,
+                    rawZipName = zipName,
+                    destinationDir = destDir,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(operationProgress = progress) }
+                    }
+                ).fold(
+                    onSuccess = { outZip ->
+                        _uiState.update { it.copy(operationProgress = null) }
+                        clearSelection()
+                        reloadAllContentTabs()
+                        refreshStorageAndCounts()
+                        emitMessage("Đã nén thành \"${outZip.name}\".")
+                    },
+                    onFailure = { error ->
+                        _uiState.update { it.copy(operationProgress = null) }
+                        if (error is CancellationException) {
+                            reloadAllContentTabs()
+                            emitMessage("Đã hủy nén tệp ZIP.")
+                        } else {
+                            emitMessage(error.message ?: "Nén ZIP thất bại.")
+                        }
+                    }
+                )
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(operationProgress = null) }
+                reloadAllContentTabs()
+                emitMessage("Đã hủy nén tệp ZIP.")
+            }
         }
+    }
+
+    fun cancelActiveOperation() {
+        val job = activeTransferJob ?: return
+        activeTransferJob = null
+        job.cancel()
+        _uiState.update { it.copy(operationProgress = null) }
+        reloadAllContentTabs()
+        emitMessage("Đã hủy thao tác đang chạy.")
     }
 
     fun unlockVault() {
@@ -1645,29 +2489,145 @@ class FileManagerViewModel(
             emitMessage("Hãy vuốt tới một tab thư mục để dán.")
             return
         }
-        val destPath = active.currentPath
+        initiatePaste(
+            sourcePaths = clipboard.sourcePaths,
+            destinationDir = File(active.currentPath),
+            destinationLabel = active.title,
+            operation = clipboard.operation,
+            clearClipboardOnFinish = true
+        )
+    }
+
+    private fun initiatePaste(
+        sourcePaths: Set<String>,
+        destinationDir: File,
+        destinationLabel: String,
+        operation: ClipboardOperation,
+        clearClipboardOnFinish: Boolean
+    ) {
         viewModelScope.launch {
-            updateTab(active.id) { it.copy(isLoading = true) }
-            fileRepository.pasteFiles(
-                sourcePaths = clipboard.sourcePaths,
-                destinationDir = File(destPath),
-                operation = clipboard.operation
-            ).fold(
-                onSuccess = { count ->
-                    if (clipboard.operation == ClipboardOperation.MOVE) {
-                        preferencesRepository.removeFavorites(clipboard.sourcePaths)
-                    }
-                    _uiState.update { it.copy(clipboard = null) }
-                    reloadAllContentTabs()
-                    refreshStorageAndCounts()
-                    val verb = if (clipboard.operation == ClipboardOperation.COPY) "sao chép" else "di chuyển"
-                    emitMessage("Đã $verb thành công $count mục vào ${active.title}.")
-                },
-                onFailure = { error ->
-                    updateTab(active.id) { it.copy(isLoading = false) }
-                    emitMessage(error.message ?: "Thao tác dán thất bại.")
+            val conflicts = fileRepository.detectPasteConflicts(sourcePaths, destinationDir, operation)
+            if (conflicts.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        pendingPasteConflict = PendingPasteConflict(
+                            sourcePaths = sourcePaths,
+                            destinationDirPath = destinationDir.absolutePath,
+                            destinationLabel = destinationLabel,
+                            operation = operation,
+                            conflicts = conflicts,
+                            resolvedOverrides = emptyMap(),
+                            currentConflictIndex = 0,
+                            clearClipboardOnFinish = clearClipboardOnFinish
+                        )
+                    )
                 }
+            } else {
+                executePasteOperation(
+                    sourcePaths = sourcePaths,
+                    destinationDir = destinationDir,
+                    destinationLabel = destinationLabel,
+                    operation = operation,
+                    conflictOverrides = emptyMap(),
+                    defaultResolution = ConflictResolution.KEEP_BOTH,
+                    clearClipboardOnFinish = clearClipboardOnFinish
+                )
+            }
+        }
+    }
+
+    fun resolvePasteConflict(resolution: ConflictResolution, applyToAll: Boolean) {
+        val pending = _uiState.value.pendingPasteConflict ?: return
+        val current = pending.currentConflict ?: run {
+            dismissPasteConflict()
+            return
+        }
+        if (applyToAll || pending.currentConflictIndex >= pending.conflicts.lastIndex) {
+            val overrides = pending.resolvedOverrides.toMutableMap()
+            for (i in pending.currentConflictIndex until pending.conflicts.size) {
+                overrides[pending.conflicts[i].sourcePath] = resolution
+            }
+            _uiState.update { it.copy(pendingPasteConflict = null) }
+            executePasteOperation(
+                sourcePaths = pending.sourcePaths,
+                destinationDir = File(pending.destinationDirPath),
+                destinationLabel = pending.destinationLabel,
+                operation = pending.operation,
+                conflictOverrides = overrides,
+                defaultResolution = resolution,
+                clearClipboardOnFinish = pending.clearClipboardOnFinish
             )
+        } else {
+            val updatedOverrides = pending.resolvedOverrides + (current.sourcePath to resolution)
+            _uiState.update {
+                it.copy(
+                    pendingPasteConflict = pending.copy(
+                        resolvedOverrides = updatedOverrides,
+                        currentConflictIndex = pending.currentConflictIndex + 1
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissPasteConflict() {
+        _uiState.update { it.copy(pendingPasteConflict = null) }
+    }
+
+    private fun executePasteOperation(
+        sourcePaths: Set<String>,
+        destinationDir: File,
+        destinationLabel: String,
+        operation: ClipboardOperation,
+        conflictOverrides: Map<String, ConflictResolution>,
+        defaultResolution: ConflictResolution,
+        clearClipboardOnFinish: Boolean
+    ) {
+        activeTransferJob?.cancel()
+        activeTransferJob = viewModelScope.launch {
+            try {
+                fileRepository.pasteFilesWithProgress(
+                    sourcePaths = sourcePaths,
+                    destinationDir = destinationDir,
+                    operation = operation,
+                    conflictOverrides = conflictOverrides,
+                    defaultConflictResolution = defaultResolution,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(operationProgress = progress) }
+                    }
+                ).fold(
+                    onSuccess = { result ->
+                        if (operation == ClipboardOperation.MOVE) {
+                            preferencesRepository.removeFavorites(sourcePaths)
+                            preferencesRepository.removeRecentFiles(sourcePaths)
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                operationProgress = null,
+                                clipboard = if (clearClipboardOnFinish) null else state.clipboard
+                            )
+                        }
+                        reloadAllContentTabs()
+                        refreshStorageAndCounts()
+                        val verb = if (operation == ClipboardOperation.COPY) "sao chép" else "di chuyển"
+                        val skippedNote = if (result.skippedCount > 0) " (bỏ qua ${result.skippedCount} mục trùng)" else ""
+                        emitMessage("Đã $verb ${result.processedCount} mục vào $destinationLabel$skippedNote.")
+                    },
+                    onFailure = { error ->
+                        _uiState.update { it.copy(operationProgress = null) }
+                        if (error is CancellationException) {
+                            reloadAllContentTabs()
+                            emitMessage("Đã hủy thao tác.")
+                        } else {
+                            emitMessage(error.message ?: "Thao tác dán thất bại.")
+                        }
+                    }
+                )
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(operationProgress = null) }
+                reloadAllContentTabs()
+                emitMessage("Đã hủy thao tác.")
+            }
         }
     }
 
@@ -1763,13 +2723,19 @@ class FileManagerViewModel(
             TabKind.HOMEPAGE -> refreshStorageState()
             TabKind.ANALYZER -> loadAnalyzerData()
             TabKind.CLEANER -> scanJunkFiles()
+            TabKind.CLOUD_DRIVE -> refreshCloudDrive()
+            TabKind.VIEW_ON_PC -> Unit
             else -> reloadTabById(active.id)
         }
     }
 
     private fun reloadAllContentTabs() {
         _uiState.value.tabs.forEach { tab ->
-            if (tab.kind != TabKind.HOMEPAGE && tab.kind != TabKind.CLEANER) {
+            if (tab.kind != TabKind.HOMEPAGE &&
+                tab.kind != TabKind.CLEANER &&
+                tab.kind != TabKind.VIEW_ON_PC &&
+                tab.kind != TabKind.CLOUD_DRIVE
+            ) {
                 reloadTabById(tab.id)
             }
         }
@@ -1778,7 +2744,7 @@ class FileManagerViewModel(
     private fun reloadTabById(tabId: String) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         when (tab.kind) {
-            TabKind.HOMEPAGE, TabKind.CLEANER -> Unit
+            TabKind.HOMEPAGE, TabKind.CLEANER, TabKind.VIEW_ON_PC, TabKind.CLOUD_DRIVE -> Unit
             TabKind.ANALYZER -> loadAnalyzerData()
             else -> {
                 if (tab.isSearchActive && tab.searchQuery.isNotBlank()) {
@@ -1792,7 +2758,11 @@ class FileManagerViewModel(
 
     private fun loadTabContent(tabId: String) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
-        if (tab.kind == TabKind.HOMEPAGE || tab.kind == TabKind.ANALYZER) return
+        if (tab.kind == TabKind.HOMEPAGE ||
+            tab.kind == TabKind.ANALYZER ||
+            tab.kind == TabKind.VIEW_ON_PC ||
+            tab.kind == TabKind.CLOUD_DRIVE
+        ) return
 
         tabJobs[tabId]?.cancel()
         tabJobs[tabId] = viewModelScope.launch {
@@ -1856,6 +2826,19 @@ class FileManagerViewModel(
         }
     }
 
+    private fun refreshRecentFiles(recordedPaths: List<String>) {
+        viewModelScope.launch {
+            val root = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
+            val resolved = fileRepository.resolveRecentFiles(
+                recordedPaths = recordedPaths,
+                fallbackRoot = root,
+                showHidden = _uiState.value.preferences.showHiddenFiles,
+                limit = 12
+            )
+            _uiState.update { it.copy(recentFiles = resolved) }
+        }
+    }
+
     private fun refreshStorageAndCounts() {
         viewModelScope.launch {
             val hasFull = fileRepository.hasAllFilesAccess()
@@ -1874,6 +2857,8 @@ class FileManagerViewModel(
         }
     }
 
+    fun showTransientMessage(message: String) = emitMessage(message)
+
     private fun emitMessage(message: String) {
         viewModelScope.launch {
             _events.emit(FileManagerEvent.ShowMessage(message))
@@ -1881,13 +2866,15 @@ class FileManagerViewModel(
     }
 
     class Factory(
+        private val appContext: Context,
         private val fileRepository: FileRepository,
-        private val preferencesRepository: PreferencesRepository
+        private val preferencesRepository: PreferencesRepository,
+        private val cloudDriveRepository: CloudDriveRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(FileManagerViewModel::class.java))
-            return FileManagerViewModel(fileRepository, preferencesRepository) as T
+            return FileManagerViewModel(appContext, fileRepository, preferencesRepository, cloudDriveRepository) as T
         }
     }
 }

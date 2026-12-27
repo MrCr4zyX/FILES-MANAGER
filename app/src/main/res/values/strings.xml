@@ -38,9 +38,14 @@
     <string name="audio_prev_track">Bài trước</string>
     <string name="audio_play_pause">Phát hoặc tạm dừng</string>
     <string name="audio_next_track">Bài tiếp</string>
-    <string name="audio_playback_mode">Chế độ phát nhạc</string>
     <string name="audio_stop_close">Tắt trình phát nhạc</string>
     <string name="audio_minimize_bg">Thu nhỏ phát dưới nền</string>
     <string name="audio_channel_name">Trình phát nhạc nền</string>
     <string name="audio_channel_desc">Hiển thị điều khiển nhạc khi phát dưới nền</string>
+    <string name="action_dual_pane">Chia đôi màn hình</string>
+    <string name="nav_view_on_pc">Xem trên PC</string>
+    <string name="nav_cloud_drive">Cloud Drive</string>
+    <string name="pc_server_channel_name">Máy chủ Xem trên PC</string>
+    <string name="pc_server_channel_desc">Duy trì kết nối Wi-Fi FTP và Web để truy cập tệp từ máy tính</string>
+    <string name="pc_server_stop">Tắt máy chủ</string>
 </resources>

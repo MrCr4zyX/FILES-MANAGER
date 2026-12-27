@@ -6,7 +6,8 @@
     android:background="@android:color/transparent"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:padding="0dp">
+    android:paddingStart="2dp"
+    android:paddingEnd="0dp">
 
     <ImageView
         android:id="@+id/notif_cd_art"
@@ -25,8 +26,8 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/notif_title"
-        android:textSize="14sp"
-        android:textStyle="bold" />
+        android:textSize="14.5sp"
+        android:textStyle="normal" />
 
     <ImageButton
         android:id="@+id/notif_btn_prev"
@@ -34,17 +35,17 @@
         android:layout_height="42dp"
         android:background="?android:attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/audio_prev_track"
-        android:padding="7dp"
+        android:padding="8dp"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_notif_prev" />
 
     <ImageButton
         android:id="@+id/notif_btn_play_pause"
-        android:layout_width="40dp"
+        android:layout_width="38dp"
         android:layout_height="42dp"
         android:background="?android:attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/audio_play_pause"
-        android:padding="6dp"
+        android:padding="7dp"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_notif_pause" />
 
@@ -54,7 +55,7 @@
         android:layout_height="42dp"
         android:background="?android:attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/audio_next_track"
-        android:padding="7dp"
+        android:padding="8dp"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_notif_next" />
 
@@ -64,7 +65,7 @@
         android:layout_height="42dp"
         android:background="?android:attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/audio_stop_close"
-        android:padding="8dp"
+        android:padding="9dp"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_notif_close" />
 

@@ -1,0 +1,349 @@
+package com.example.cloud
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+
+data class GoogleExportSpec(
+    val exportMimeType: String,
+    val fileExtension: String
+)
+
+/**
+ * Real Google Drive API v3 REST client built on OkHttp.
+ */
+class GoogleDriveClient(
+    private val httpClient: OkHttpClient = CloudOAuthManager.defaultOkHttpClient()
+) {
+    suspend fun fetchAccountProfile(accessToken: String): Result<CloudAccount> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "https://www.googleapis.com/drive/v3/about".toHttpUrl().newBuilder()
+                .addQueryParameter("fields", "user(displayName,emailAddress),storageQuota(limit,usage)")
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) throw IllegalStateException("Google Drive API lỗi HTTP ${res.code}")
+                parseAboutJson(body)
+            }
+        }
+    }
+
+    suspend fun listFiles(
+        accessToken: String,
+        folderId: String,
+        searchQuery: String = ""
+    ): Result<List<CloudFileItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val q = buildDriveQuery(folderId, searchQuery)
+            val url = "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+                .addQueryParameter("q", q)
+                .addQueryParameter("pageSize", "150")
+                .addQueryParameter("orderBy", "folder,modifiedTime desc,name")
+                .addQueryParameter("fields", "files(id,name,mimeType,size,modifiedTime,parents,webViewLink)")
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) throw IllegalStateException("Không thể tải danh sách Google Drive (HTTP ${res.code})")
+                parseFilesJson(body, fallbackParentId = folderId)
+            }
+        }
+    }
+
+    suspend fun createFolder(
+        accessToken: String,
+        parentId: String,
+        folderName: String
+    ): Result<CloudFileItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("name", folderName.trim())
+                .put("mimeType", FOLDER_MIME_TYPE)
+                .put("parents", org.json.JSONArray().put(parentId))
+                .toString()
+            val req = Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType,modifiedTime,parents")
+                .header("Authorization", "Bearer $accessToken")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) throw IllegalStateException("Không thể tạo thư mục trên Google Drive (HTTP ${res.code})")
+                parseSingleFile(JSONObject(body), parentId)
+            }
+        }
+    }
+
+    suspend fun uploadFile(
+        accessToken: String,
+        parentId: String,
+        localFile: File,
+        mimeType: String
+    ): Result<CloudFileItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(localFile.exists() && localFile.isFile) { "Tệp tải lên không tồn tại." }
+            val metadataJson = JSONObject()
+                .put("name", localFile.name)
+                .put("parents", org.json.JSONArray().put(parentId))
+                .toString()
+
+            val multipart = MultipartBody.Builder()
+                .setType("multipart/related".toMediaType())
+                .addPart(metadataJson.toRequestBody(JSON_MEDIA_TYPE))
+                .addPart(localFile.asRequestBody(mimeType.ifBlank { "application/octet-stream" }.toMediaType()))
+                .build()
+
+            val req = Request.Builder()
+                .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime,parents")
+                .header("Authorization", "Bearer $accessToken")
+                .post(multipart)
+                .build()
+
+            httpClient.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) throw IllegalStateException("Tải lên Google Drive thất bại (HTTP ${res.code})")
+                parseSingleFile(JSONObject(body), parentId)
+            }
+        }
+    }
+
+    suspend fun downloadFile(
+        accessToken: String,
+        item: CloudFileItem,
+        destinationDir: File,
+        onProgress: ((Float) -> Unit)? = null
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(destinationDir.exists() && destinationDir.isDirectory) { "Thư mục lưu không hợp lệ." }
+            val exportSpec = resolveExportSpec(item.mimeType)
+            val safeBaseName = sanitizeRemoteFileName(item.name)
+            val targetName = if (exportSpec != null && !safeBaseName.lowercase(Locale.ROOT).endsWith(exportSpec.fileExtension)) {
+                "$safeBaseName${exportSpec.fileExtension}"
+            } else {
+                safeBaseName
+            }
+            val targetFile = resolveUniqueLocalFile(destinationDir, targetName)
+
+            val url = if (exportSpec != null) {
+                "https://www.googleapis.com/drive/v3/files/${item.id}/export".toHttpUrl().newBuilder()
+                    .addQueryParameter("mimeType", exportSpec.exportMimeType)
+                    .build()
+            } else {
+                "https://www.googleapis.com/drive/v3/files/${item.id}".toHttpUrl().newBuilder()
+                    .addQueryParameter("alt", "media")
+                    .build()
+            }
+
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) throw IllegalStateException("Tải xuống Google Drive thất bại (HTTP ${res.code})")
+                val body = res.body ?: throw IllegalStateException("Không nhận được dữ liệu tệp.")
+                val total = body.contentLength().takeIf { it > 0L } ?: item.sizeBytes
+                var copied = 0L
+                try {
+                    body.byteStream().use { input ->
+                        BufferedOutputStream(FileOutputStream(targetFile), 64 * 1024).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                                copied += read
+                                if (total > 0L) {
+                                    onProgress?.invoke((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                                }
+                            }
+                            out.flush()
+                        }
+                    }
+                } catch (e: Throwable) {
+                    targetFile.delete()
+                    throw e
+                }
+            }
+            onProgress?.invoke(1f)
+            targetFile
+        }
+    }
+
+    suspend fun renameFile(accessToken: String, fileId: String, newName: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().put("name", newName.trim()).toString()
+                val req = Request.Builder()
+                    .url("https://www.googleapis.com/drive/v3/files/$fileId")
+                    .header("Authorization", "Bearer $accessToken")
+                    .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                httpClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) throw IllegalStateException("Đổi tên trên Google Drive thất bại (HTTP ${res.code})")
+                }
+            }
+        }
+
+    suspend fun deleteFile(accessToken: String, fileId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://www.googleapis.com/drive/v3/files/$fileId")
+                    .header("Authorization", "Bearer $accessToken")
+                    .delete()
+                    .build()
+                httpClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful && res.code != 204) {
+                        throw IllegalStateException("Xóa tệp trên Google Drive thất bại (HTTP ${res.code})")
+                    }
+                }
+            }
+        }
+
+    companion object {
+        const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun buildDriveQuery(folderId: String, searchQuery: String): String {
+            val escapedParent = folderId.replace("'", "\\'")
+            val cleanSearch = searchQuery.trim().replace("\\", "\\\\").replace("'", "\\'")
+            return if (cleanSearch.isBlank()) {
+                "'$escapedParent' in parents and trashed = false"
+            } else {
+                "name contains '$cleanSearch' and trashed = false"
+            }
+        }
+
+        fun resolveExportSpec(mimeType: String): GoogleExportSpec? = when (mimeType) {
+            "application/vnd.google-apps.document" -> GoogleExportSpec(
+                exportMimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                fileExtension = ".docx"
+            )
+            "application/vnd.google-apps.spreadsheet" -> GoogleExportSpec(
+                exportMimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                fileExtension = ".xlsx"
+            )
+            "application/vnd.google-apps.presentation" -> GoogleExportSpec(
+                exportMimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                fileExtension = ".pptx"
+            )
+            "application/vnd.google-apps.drawing" -> GoogleExportSpec(
+                exportMimeType = "application/pdf",
+                fileExtension = ".pdf"
+            )
+            else -> null
+        }
+
+        fun parseAboutJson(json: String): CloudAccount {
+            val root = JSONObject(json)
+            val user = root.optJSONObject("user")
+            val quota = root.optJSONObject("storageQuota")
+            val email = user?.optString("emailAddress").orEmpty()
+            val displayName = user?.optString("displayName").orEmpty().ifBlank { email.ifBlank { "Google Drive" } }
+            val used = quota?.optString("usage")?.toLongOrNull() ?: quota?.optLong("usage", 0L) ?: 0L
+            val total = quota?.optString("limit")?.toLongOrNull() ?: quota?.optLong("limit", 0L) ?: 0L
+            return CloudAccount(
+                id = "google_${email.lowercase(Locale.ROOT).ifBlank { "account" }}",
+                provider = CloudProvider.GOOGLE_DRIVE,
+                email = email,
+                displayName = displayName,
+                usedBytes = used,
+                totalBytes = total
+            )
+        }
+
+        fun parseFilesJson(json: String, fallbackParentId: String): List<CloudFileItem> {
+            val root = JSONObject(json)
+            val files = root.optJSONArray("files") ?: return emptyList()
+            return buildList {
+                for (i in 0 until files.length()) {
+                    val obj = files.optJSONObject(i) ?: continue
+                    add(parseSingleFile(obj, fallbackParentId))
+                }
+            }
+        }
+
+        private fun parseSingleFile(obj: JSONObject, fallbackParentId: String): CloudFileItem {
+            val mime = obj.optString("mimeType", "application/octet-stream")
+            val parents = obj.optJSONArray("parents")
+            val parentId = if (parents != null && parents.length() > 0) parents.optString(0) else fallbackParentId
+            return CloudFileItem(
+                id = obj.optString("id"),
+                name = obj.optString("name", "Không tên"),
+                isFolder = mime == FOLDER_MIME_TYPE,
+                sizeBytes = obj.optString("size").toLongOrNull() ?: obj.optLong("size", 0L),
+                lastModifiedMillis = parseIso8601Millis(obj.optString("modifiedTime")),
+                mimeType = mime,
+                parentId = parentId,
+                provider = CloudProvider.GOOGLE_DRIVE,
+                webUrl = obj.optString("webViewLink").takeIf { it.isNotBlank() }
+            )
+        }
+
+        fun parseIso8601Millis(raw: String?): Long {
+            if (raw.isNullOrBlank()) return 0L
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'"
+            )
+            for (pattern in patterns) {
+                val parsed = runCatching {
+                    SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }.parse(raw)?.time
+                }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            return 0L
+        }
+
+        fun sanitizeRemoteFileName(rawName: String): String {
+            val stripped = File(rawName.replace('\\', '/')).name
+                .replace(Regex("[\\\\/:*?\"<>|\\u0000]"), "_")
+                .trim()
+            return if (stripped.isBlank() || stripped == "." || stripped == "..") "cloud_file" else stripped
+        }
+
+        fun resolveUniqueLocalFile(dir: File, desiredName: String): File {
+            val base = File(dir, desiredName)
+            if (!base.exists()) return base
+            val dot = desiredName.lastIndexOf('.')
+            val stem = if (dot > 0) desiredName.substring(0, dot) else desiredName
+            val ext = if (dot > 0) desiredName.substring(dot) else ""
+            var idx = 1
+            while (idx < 10_000) {
+                val candidate = File(dir, "$stem ($idx)$ext")
+                if (!candidate.exists()) return candidate
+                idx++
+            }
+            return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+        }
+    }
+}

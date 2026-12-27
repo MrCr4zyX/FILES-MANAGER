@@ -13,13 +13,17 @@ import android.os.Build
 import android.util.Rational
 import android.view.WindowManager
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -102,11 +106,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -158,6 +166,7 @@ fun BuiltInVideoPlayerScreen(
     onToggleFavorite: () -> Unit = {},
     onDeleteFile: (FileItem) -> Unit = {},
     onRenameFile: (FileItem, String) -> Unit = { _, _ -> },
+    onLockChanged: (Boolean) -> Unit = {},
     onSavePosition: (path: String, positionMs: Int) -> Unit,
     onPlayAsBackgroundAudio: (item: FileItem, positionMs: Int) -> Unit,
     onDismiss: () -> Unit,
@@ -166,6 +175,7 @@ fun BuiltInVideoPlayerScreen(
     onShare: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val activity = remember(context) { context.findHostActivity() }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isInPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -195,7 +205,20 @@ fun BuiltInVideoPlayerScreen(
     var isMuted by remember { mutableStateOf(false) }
     var isLocked by remember { mutableStateOf(false) }
     var showUnlockPill by remember { mutableStateOf(false) }
+    var unlockPillPulse by remember { mutableIntStateOf(0) }
+    var unlockHoldProgress by remember { mutableFloatStateOf(0f) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+
+    LaunchedEffect(isLocked) {
+        onLockChanged(isLocked)
+        if (!isLocked) unlockHoldProgress = 0f
+    }
+
+    // Intercept Back press while touch-locked so accidental back gestures cannot exit the video
+    BackHandler(enabled = isLocked) {
+        showUnlockPill = true
+        unlockPillPulse++
+    }
     var durationMs by remember(item.path) { mutableIntStateOf(0) }
     var positionMs by remember(item.path) { mutableIntStateOf(0) }
     var isSeeking by remember(item.path) { mutableStateOf(false) }
@@ -320,9 +343,9 @@ fun BuiltInVideoPlayerScreen(
             seekHudLabel = null
         }
     }
-    LaunchedEffect(showUnlockPill, isLocked) {
-        if (showUnlockPill && isLocked) {
-            delay(2200L)
+    LaunchedEffect(showUnlockPill, unlockPillPulse, isLocked, unlockHoldProgress) {
+        if (showUnlockPill && isLocked && unlockHoldProgress == 0f) {
+            delay(2600L)
             showUnlockPill = false
         }
     }
@@ -447,6 +470,7 @@ fun BuiltInVideoPlayerScreen(
                 },
                 update = { view ->
                     videoViewRef = view
+                    view.keepScreenOn = isPlaying
                     if (view.tag != item.path) {
                         view.tag = item.path
                         playbackError = null
@@ -526,43 +550,41 @@ fun BuiltInVideoPlayerScreen(
                                         }
                                     }
 
-                                    when {
-                                        draggingSeek -> {
-                                            change.consume()
-                                            val maxScrubSpanMs = (durationMs.coerceAtMost(180_000)).coerceAtLeast(30_000)
-                                            val deltaMs = ((totalDx / size.width.coerceAtLeast(1)) * maxScrubSpanMs).toInt()
-                                            val target = (startSeekMs + deltaMs).coerceIn(0, durationMs)
-                                            scrubDeltaMs = target - startSeekMs
-                                            scrubPreviewTargetMs = target
-                                        }
-                                        draggingVolume -> {
-                                            change.consume()
-                                            val deltaVol = (-totalDy / dragRangePx) * maxVolume.toFloat()
-                                            val targetFloat = (startVol + deltaVol).coerceIn(0f, maxVolume.toFloat())
-                                            val targetInt = targetFloat.roundToInt().coerceIn(0, maxVolume)
-                                            volumeFraction = (targetFloat / maxVolume.toFloat()).coerceIn(0f, 1f)
-                                            if (targetInt != lastAppliedVol) {
-                                                lastAppliedVol = targetInt
-                                                runCatching {
-                                                    audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetInt, 0)
-                                                }
-                                                if (targetInt > 0 && isMuted) {
-                                                    isMuted = false
-                                                    runCatching { mediaPlayerRef?.setVolume(1f, 1f) }
-                                                }
+                                    if (draggingSeek) {
+                                        change.consume()
+                                        val maxScrubSpanMs = (durationMs.coerceAtMost(180_000)).coerceAtLeast(30_000)
+                                        val deltaMs = ((totalDx / size.width.coerceAtLeast(1)) * maxScrubSpanMs).toInt()
+                                        val target = (startSeekMs + deltaMs).coerceIn(0, durationMs)
+                                        scrubDeltaMs = target - startSeekMs
+                                        scrubPreviewTargetMs = target
+                                    } else if (draggingVolume) {
+                                        change.consume()
+                                        val deltaVol = (-totalDy / dragRangePx) * maxVolume.toFloat()
+                                        val targetFloat = (startVol + deltaVol).coerceIn(0f, maxVolume.toFloat())
+                                        val targetInt = targetFloat.roundToInt().coerceIn(0, maxVolume)
+                                        volumeFraction = (targetFloat / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                        if (targetInt != lastAppliedVol) {
+                                            lastAppliedVol = targetInt
+                                            runCatching {
+                                                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetInt, 0)
+                                            }
+                                            if (targetInt > 0 && isMuted) {
+                                                isMuted = false
+                                                runCatching { mediaPlayerRef?.setVolume(1f, 1f) }
                                             }
                                         }
-                                        draggingBrightness -> {
-                                            change.consume()
-                                            val deltaBright = -totalDy / dragRangePx
-                                            val targetBright = (startBrightness + deltaBright).coerceIn(0.02f, 1f)
-                                            brightnessFraction = targetBright
-                                            activity?.window?.let { win ->
-                                                val lp = win.attributes
-                                                lp.screenBrightness = targetBright
-                                                win.attributes = lp
-                                            }
+                                    } else if (draggingBrightness) {
+                                        change.consume()
+                                        val deltaBright = -totalDy / dragRangePx
+                                        val targetBright = (startBrightness + deltaBright).coerceIn(0.02f, 1f)
+                                        brightnessFraction = targetBright
+                                        activity?.window?.let { win ->
+                                            val lp = win.attributes
+                                            lp.screenBrightness = targetBright
+                                            win.attributes = lp
                                         }
+                                    } else if (isLocked) {
+                                        change.consume()
                                     }
                                 }
 
@@ -572,6 +594,7 @@ fun BuiltInVideoPlayerScreen(
                                 } else if (!movedBeyondSlop && !draggingVolume && !draggingBrightness) {
                                     if (isLocked) {
                                         showUnlockPill = !showUnlockPill
+                                        if (showUnlockPill) unlockPillPulse++
                                     } else {
                                         val now = System.currentTimeMillis()
                                         val isDoubleTap = (now - lastTapTimeMs) <= 270L &&
@@ -755,7 +778,8 @@ fun BuiltInVideoPlayerScreen(
             }
         }
 
-        // Unlock pill when locked
+        // Safe anti-accidental-touch Unlock overlay when locked (Hold 0.55s or Double-tap to unlock)
+        var lastUnlockTapMs by remember { mutableLongStateOf(0L) }
         AnimatedVisibility(
             visible = isLocked && showUnlockPill && !isInPip,
             enter = fadeIn(),
@@ -763,28 +787,102 @@ fun BuiltInVideoPlayerScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 32.dp)
+                .padding(horizontal = 16.dp, vertical = 28.dp)
         ) {
+            val unlockAction = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                isLocked = false
+                showUnlockPill = false
+                unlockHoldProgress = 0f
+                showControls = true
+                seekHudLabel = "Đã mở khóa cảm ứng"
+                seekHudPulse++
+            }
+            val accentCyan = Color(0xFF38BDF8)
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xE0141B29),
+                color = Color(0xE80F172A),
                 contentColor = Color.White,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable {
-                        isLocked = false
-                        showUnlockPill = false
-                        showControls = true
+                    .pointerInput(isLocked) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            unlockPillPulse++
+                            var unlockedByHold = false
+                            val holdJob = gestureScope.launch {
+                                val steps = 22
+                                val stepMs = 25L // 22 * 25ms = 550ms smooth hold-to-unlock
+                                for (step in 1..steps) {
+                                    delay(stepMs)
+                                    unlockHoldProgress = step.toFloat() / steps.toFloat()
+                                }
+                                unlockedByHold = true
+                                unlockAction()
+                            }
+                            val up = waitForUpOrCancellation()
+                            holdJob.cancel()
+                            unlockHoldProgress = 0f
+                            if (!unlockedByHold && up != null) {
+                                val now = System.currentTimeMillis()
+                                if (now - lastUnlockTapMs <= 340L) {
+                                    lastUnlockTapMs = 0L
+                                    unlockAction()
+                                } else {
+                                    lastUnlockTapMs = now
+                                    unlockPillPulse++
+                                }
+                            }
+                        }
                     }
+                    .testTag("video_unlock_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                    modifier = Modifier.padding(start = 10.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                    Text("Đã khóa màn hình • Chạm để mở", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    Box(
+                        modifier = Modifier.size(40.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val stroke = 3.dp.toPx()
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.22f),
+                                style = Stroke(width = stroke)
+                            )
+                            if (unlockHoldProgress > 0f) {
+                                drawArc(
+                                    color = accentCyan,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * unlockHoldProgress,
+                                    useCenter = false,
+                                    style = Stroke(width = stroke, cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (unlockHoldProgress > 0.75f) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                            contentDescription = "Nhấn giữ hoặc chạm 2 lần để mở khóa",
+                            tint = accentCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = if (unlockHoldProgress > 0f) "Đang mở khóa..." else "Đã khóa cảm ứng",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Nhấn giữ hoặc chạm 2 lần để mở",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.76f)
+                        )
+                    }
                 }
             }
         }
@@ -878,16 +976,6 @@ fun BuiltInVideoPlayerScreen(
                             tint = Color.White
                         )
                     }
-                }
-                IconButton(
-                    onClick = {
-                        isLocked = true
-                        showControls = false
-                        showUnlockPill = true
-                    },
-                    modifier = Modifier.testTag("video_lock_button")
-                ) {
-                    Icon(Icons.Filled.LockOpen, contentDescription = "Khóa cảm ứng màn hình", tint = Color.White)
                 }
                 IconButton(onClick = onShare) {
                     Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
@@ -1016,9 +1104,28 @@ fun BuiltInVideoPlayerScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Bottom-left Touch Lock button (ergonomic thumb reach, balances bottom-right "..." menu)
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            isLocked = true
+                            showControls = false
+                            showBottomMoreMenu = false
+                            showUnlockPill = true
+                            unlockPillPulse++
+                        },
+                        modifier = Modifier.testTag("video_lock_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.LockOpen,
+                            contentDescription = "Khóa cảm ứng màn hình",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                     IconButton(
                         onClick = { if (currentIndex > 0) onSelectItem(playlist[currentIndex - 1]) },
                         enabled = currentIndex > 0

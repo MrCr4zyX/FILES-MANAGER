@@ -87,6 +87,7 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -108,6 +109,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -160,26 +162,35 @@ import com.example.model.ClipboardState
 import com.example.model.DocumentSubFilter
 import com.example.model.FileItem
 import com.example.model.QuickFilter
+import com.example.model.SearchFilterConfig
 import com.example.model.TabKind
 import com.example.model.ThemeMode
 import com.example.model.ViewDensity
 import com.example.model.ViewPreset
 import com.example.model.ViewStyle
 import com.example.model.WorkspaceTab
+import com.example.ui.components.AdvancedSearchFilterBar
 import com.example.ui.components.AppearanceSettingsDialog
 import com.example.ui.components.ArchiveFilterBar
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Computer
+import com.example.cloud.CloudProvider
 import com.example.ui.components.BatchRenameDialog
 import com.example.ui.components.CleanerScreen
+import com.example.ui.components.CloudDriveScreen
 import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateTextFileDialog
 import com.example.ui.components.CreateZipDialog
+import com.example.ui.components.CrossPaneTransferBar
 import com.example.ui.components.DeleteConfirmDialog
 import com.example.ui.components.DocumentFilterHeader
+import com.example.ui.components.DualPaneHeaderBar
 import com.example.ui.components.EmptyDirectoryState
 import com.example.ui.components.FileDetailsDialog
 import com.example.ui.components.FileGalleryGridTile
 import com.example.ui.components.FileGridTileByPreset
 import com.example.ui.components.FileModernListRow
+import com.example.ui.components.FileOperationProgressDialog
 import com.example.ui.components.FileRowByPreset
 import com.example.ui.components.FileWaterfallCard
 import com.example.ui.components.InAppMediaViewerDialog
@@ -189,12 +200,14 @@ import com.example.ui.components.MediaFolderGroupsGrid
 import com.example.ui.components.MiniAudioPlayerBar
 import com.example.ui.components.MultiFilePropertiesDialog
 import com.example.ui.components.OverviewScreen
+import com.example.ui.components.PasteConflictDialog
 import com.example.ui.components.RenameDialog
 import com.example.ui.components.StorageAnalyzerScreen
 import com.example.ui.components.TabSwitcherBottomSheet
 import com.example.ui.components.VaultLockGateOverlay
 import com.example.ui.components.VaultSecurityDialog
 import com.example.ui.components.ViewAndSortDialog
+import com.example.ui.components.ViewOnPcScreen
 import com.example.ui.components.WallpaperCropDialog
 import com.example.ui.components.buildMediaFolderGroups
 import com.example.util.FileIntents
@@ -362,6 +375,14 @@ fun FileManagerApp(
                     scope.launch { drawerState.close() }
                     viewModel.openCleanerTab()
                 },
+                onOpenViewOnPc = {
+                    scope.launch { drawerState.close() }
+                    viewModel.openViewOnPcTab()
+                },
+                onOpenCloudDrive = {
+                    scope.launch { drawerState.close() }
+                    viewModel.openCloudDriveTab()
+                },
                 onOpenAppearance = {
                     scope.launch { drawerState.close() }
                     showAppearanceDialog = true
@@ -373,7 +394,10 @@ fun FileManagerApp(
             )
         }
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWideScreen = maxWidth >= 600.dp
+            val canUseDualPane = maxWidth >= 680.dp
+
             AtmosphericBackdrop(
                 isDark = isDarkEffective,
                 enableStars = state.preferences.atmosphericBackground,
@@ -390,13 +414,17 @@ fun FileManagerApp(
                 topBar = {
                     EsStyleTopWorkspaceHeader(
                         state = state,
+                        canUseDualPane = canUseDualPane,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onSelectTab = { viewModel.selectTab(it) },
                         onCloseCurrentTab = { viewModel.closeTab(state.activeTabIndex) },
                         onOpenTabSwitcher = { showTabSwitcherSheet = true },
+                        onToggleDualPane = { viewModel.toggleDualPane() },
                         onBreadcrumbClick = { viewModel.navigateDirectoryInActiveTab(it) },
                         onCloseSearch = { viewModel.closeSearchInActiveTab() },
                         onSearchQueryChange = { viewModel.onSearchQueryChanged(it) },
+                        onUpdateSearchFilter = { viewModel.updateSearchFilter(it) },
+                        onClearSearchFilters = { viewModel.clearSearchFilters() },
                         onClearSelection = { viewModel.clearSelection() },
                         onToggleSelectAll = { viewModel.toggleSelectAllVisible() },
                         onTriggerRangeSelect = { viewModel.triggerRangeSelect() }
@@ -535,144 +563,144 @@ fun FileManagerApp(
                     }
                 }
             ) { innerPadding ->
-                BoxWithConstraints(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    val isWide = maxWidth >= 600.dp
-
-                    HorizontalPager(
-                        state = pagerState,
-                        key = { page -> state.tabs.getOrNull(page)?.id ?: page },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("tabs_horizontal_pager")
-                    ) { pageIndex ->
-                        val tab = state.tabs.getOrNull(pageIndex) ?: return@HorizontalPager
-                        when (tab.kind) {
-                            TabKind.HOMEPAGE -> {
-                                OverviewScreen(
-                                    storageSummary = state.storageSummary,
-                                    categoryCounts = state.categoryCounts,
-                                    hasAllFilesPermission = state.hasAllFilesPermission,
-                                    primaryRootPath = state.primaryRootPath,
-                                    favorites = state.favorites,
-                                    onRequestAllFilesPermission = { launchManageAllFilesSettings() },
-                                    onOpenStorageTab = { viewModel.openStorageInNewTab() },
-                                    onOpenPersonalSpaceTab = { viewModel.openPersonalSpaceTab() },
-                                    onOpenCategoryTab = { viewModel.openCategoryInNewTab(it) },
-                                    onOpenDirectoryTab = { path, label ->
-                                        viewModel.openStorageInNewTab(path = path, label = label)
+                    val secondaryTab = state.secondaryTab
+                    val secondaryIndex = state.resolvedSecondaryTabIndex
+                    if (state.isDualPaneEnabled && canUseDualPane && secondaryTab != null && secondaryIndex != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("dual_pane_workspace")
+                        ) {
+                            if (state.isSelectionMode && state.selectedPaths.isNotEmpty() && secondaryTab.kind == TabKind.DIRECTORY) {
+                                CrossPaneTransferBar(
+                                    selectedCount = state.selectedPaths.size,
+                                    targetPaneTitle = secondaryTab.title,
+                                    onCopyToOtherPane = {
+                                        viewModel.transferSelectionToTab(secondaryTab.id, ClipboardOperation.COPY)
                                     },
-                                    onOpenRecycleBinTab = { viewModel.openRecycleBinTab() },
-                                    onOpenAnalyzerTab = { viewModel.openAnalyzerTab() },
-                                    onOpenCleanerTab = { viewModel.openCleanerTab() },
-                                    onCreateNoteClick = { showCreateTextFileDialog = true },
-                                    onOpenAppearanceSettings = { showAppearanceDialog = true }
-                                )
-                            }
-
-                            TabKind.CLEANER -> {
-                                CleanerScreen(
-                                    cleanerState = state.cleanerState,
-                                    onRescan = { viewModel.scanJunkFiles() },
-                                    onToggleGroup = { viewModel.toggleCleanerGroup(it) },
-                                    onToggleDuplicateCluster = { viewModel.toggleDuplicateCluster(it) },
-                                    onToggleItem = { viewModel.toggleCleanerItem(it) },
-                                    onSelectAll = { viewModel.selectAllCleanerItems() },
-                                    onClearSelection = { viewModel.clearCleanerSelection() },
-                                    onCleanConfirmed = { viewModel.cleanSelectedJunk() },
-                                    onOpenItemLocation = { item ->
-                                        viewModel.openStorageInNewTab(path = item.parentPath)
-                                    },
-                                    onViewCleanerItem = { item ->
-                                        viewModel.openCleanerItem(item)
-                                    },
-                                    onCleanerItemDetails = { item ->
-                                        viewModel.showCleanerItemDetails(item)
+                                    onMoveToOtherPane = {
+                                        viewModel.transferSelectionToTab(secondaryTab.id, ClipboardOperation.MOVE)
                                     }
                                 )
                             }
 
-                            TabKind.ANALYZER -> {
-                                StorageAnalyzerScreen(
-                                    analysis = state.comprehensiveAnalysis,
-                                    activeFilter = state.analyzeFilter,
-                                    isLoading = state.isAnalyzerLoading,
-                                    folderTint = folderTint,
-                                    onSelectFilter = { viewModel.setAnalyzeFilter(it) },
-                                    onFolderClick = { stat ->
-                                        val file = File(stat.path)
-                                        if (file.isDirectory) {
-                                            viewModel.openStorageInNewTab(stat.path, stat.name)
-                                        }
-                                    },
-                                    onFileClick = { fileItem -> viewModel.onItemClick(fileItem) },
-                                    onDeleteItems = { paths, permanent ->
-                                        viewModel.deletePaths(paths, permanent)
-                                    },
-                                    onOpenDuplicatePath = { path ->
-                                        val parent = File(path).parentFile
-                                        if (parent != null && parent.exists()) {
-                                            viewModel.openStorageInNewTab(parent.absolutePath, parent.name)
-                                        }
+                            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                                    DualPaneHeaderBar(
+                                        paneLabel = "left",
+                                        tab = activeTab,
+                                        allTabs = state.tabs,
+                                        isFocused = true,
+                                        onFocusPane = {},
+                                        onNavigateUp = { viewModel.navigateUp() },
+                                        onSelectTabForPane = { viewModel.selectTab(it) }
+                                    )
+                                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                        WorkspaceTabPageContent(
+                                            tab = activeTab,
+                                            pageIndex = state.activeTabIndex,
+                                            state = state,
+                                            folderTint = folderTint,
+                                            isWideScreen = false,
+                                            isInteractiveSelectionPane = true,
+                                            viewModel = viewModel,
+                                            onRequestAllFilesPermission = { launchManageAllFilesSettings() },
+                                            onShowCreateFolder = { showCreateFolderDialog = true },
+                                            onShowCreateTextFile = { showCreateTextFileDialog = true },
+                                            onShowAppearance = { showAppearanceDialog = true },
+                                            onPaneItemClick = { item -> viewModel.onItemClick(item) },
+                                            onPaneItemLongClick = { item -> viewModel.onItemLongClick(item) }
+                                        )
                                     }
+                                }
+
+                                VerticalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                                 )
-                            }
 
-                            TabKind.DIRECTORY, TabKind.CATEGORY, TabKind.RECYCLE_BIN -> {
-                                val isVaultLockedHere = isVaultDirectoryTab(tab, state.personalSpacePath) &&
-                                    state.preferences.isVaultLockedEnabled &&
-                                    !state.isVaultUnlocked
-
-                                if (isVaultLockedHere) {
-                                    VaultLockGateOverlay(
-                                        storedPinHash = state.preferences.vaultPinHash.orEmpty(),
-                                        biometricEnabled = state.preferences.vaultBiometricEnabled,
-                                        onUnlockSuccess = { viewModel.unlockVault() },
-                                        onExitTab = {
-                                            if (tab.isClosable) {
-                                                viewModel.closeTab(pageIndex)
+                                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                                    DualPaneHeaderBar(
+                                        paneLabel = "right",
+                                        tab = secondaryTab,
+                                        allTabs = state.tabs,
+                                        isFocused = false,
+                                        onFocusPane = { viewModel.selectTab(secondaryIndex) },
+                                        onNavigateUp = {
+                                            val parent = File(secondaryTab.currentPath).parentFile
+                                            val target = if (parent != null && parent.absolutePath.startsWith(secondaryTab.rootPath)) {
+                                                parent.absolutePath
                                             } else {
-                                                viewModel.selectTab(0)
+                                                secondaryTab.rootPath
                                             }
-                                        }
+                                            viewModel.navigateDirectoryInTab(secondaryTab.id, target)
+                                        },
+                                        onSelectTabForPane = { viewModel.selectSecondaryTab(it) }
                                     )
-                                } else {
-                                    val usedPercent = ((state.storageSummary?.usedFraction ?: 0f) * 100f)
-                                        .toInt()
-                                        .coerceIn(0, 100)
-                                    TabFileBrowserContent(
-                                        tab = tab,
-                                        viewPreset = state.preferences.viewPreset,
-                                        selectedPaths = state.selectedPaths,
-                                        favoritePaths = state.preferences.favoritePaths,
-                                        recentMediaFolderPaths = state.preferences.recentMediaFolderPaths,
-                                        folderTint = folderTint,
-                                        storageUsedPercent = usedPercent,
-                                        isSelectionMode = state.isSelectionMode,
-                                        isWideScreen = isWide,
-                                        onItemClick = { viewModel.onItemClick(it) },
-                                        onItemLongClick = { item ->
-                                            viewModel.onItemLongClick(item)
-                                        },
-                                        onCreateFolderClick = { showCreateFolderDialog = true },
-                                        onSelectFolderGroup = { folderPath ->
-                                            viewModel.selectMediaFolderGroup(tab.id, folderPath)
-                                        },
-                                        onSelectDocumentSubFilter = { docFilter ->
-                                            viewModel.selectDocumentSubFilter(tab.id, docFilter)
-                                        },
-                                        onSelectArchiveSubFilter = { archiveFilter ->
-                                            viewModel.selectArchiveSubFilter(tab.id, archiveFilter)
-                                        },
-                                        onOpenSourceFolder = { path, label ->
-                                            viewModel.openStorageInNewTab(path = path, label = label)
-                                        }
-                                    )
+                                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                        WorkspaceTabPageContent(
+                                            tab = secondaryTab,
+                                            pageIndex = secondaryIndex,
+                                            state = state,
+                                            folderTint = folderTint,
+                                            isWideScreen = false,
+                                            isInteractiveSelectionPane = false,
+                                            viewModel = viewModel,
+                                            onRequestAllFilesPermission = { launchManageAllFilesSettings() },
+                                            onShowCreateFolder = {
+                                                viewModel.selectTab(secondaryIndex)
+                                                showCreateFolderDialog = true
+                                            },
+                                            onShowCreateTextFile = {
+                                                viewModel.selectTab(secondaryIndex)
+                                                showCreateTextFileDialog = true
+                                            },
+                                            onShowAppearance = { showAppearanceDialog = true },
+                                            onPaneItemClick = { item ->
+                                                if (item.isDirectory && secondaryTab.kind == TabKind.DIRECTORY) {
+                                                    viewModel.navigateDirectoryInTab(secondaryTab.id, item.path)
+                                                } else {
+                                                    viewModel.selectTab(secondaryIndex)
+                                                    viewModel.onItemClick(item)
+                                                }
+                                            },
+                                            onPaneItemLongClick = { item ->
+                                                viewModel.selectTab(secondaryIndex)
+                                                viewModel.onItemLongClick(item)
+                                            }
+                                        )
+                                    }
                                 }
                             }
+                        }
+                    } else {
+                        HorizontalPager(
+                            state = pagerState,
+                            key = { page -> state.tabs.getOrNull(page)?.id ?: page },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("tabs_horizontal_pager")
+                        ) { pageIndex ->
+                            val tab = state.tabs.getOrNull(pageIndex) ?: return@HorizontalPager
+                            WorkspaceTabPageContent(
+                                tab = tab,
+                                pageIndex = pageIndex,
+                                state = state,
+                                folderTint = folderTint,
+                                isWideScreen = isWideScreen,
+                                isInteractiveSelectionPane = true,
+                                viewModel = viewModel,
+                                onRequestAllFilesPermission = { launchManageAllFilesSettings() },
+                                onShowCreateFolder = { showCreateFolderDialog = true },
+                                onShowCreateTextFile = { showCreateTextFileDialog = true },
+                                onShowAppearance = { showAppearanceDialog = true },
+                                onPaneItemClick = { item -> viewModel.onItemClick(item) },
+                                onPaneItemLongClick = { item -> viewModel.onItemLongClick(item) }
+                            )
                         }
                     }
                 }
@@ -877,8 +905,216 @@ fun FileManagerApp(
             onOpenExternal = { viewModel.openExternally(it) },
             onShare = { viewModel.shareItems(listOf(it.path)) },
             onSaveText = { updated -> viewModel.savePreviewText(updated) },
-            onExtractZip = { item, createSubfolder -> viewModel.extractZipFile(item, createSubfolder) }
+            onExtractZip = { item, createSubfolder -> viewModel.extractZipFile(item, createSubfolder) },
+            onExtractSelectedZipEntries = { item, selectedEntries, createSubfolder ->
+                viewModel.extractZipFile(item, createSubfolder, selectedEntries)
+            },
+            onPreviewZipEntry = { zipItem, entryName ->
+                viewModel.previewZipEntry(zipItem, entryName)
+            }
         )
+    }
+
+    state.pendingPasteConflict?.let { conflict ->
+        PasteConflictDialog(
+            conflictState = conflict,
+            onResolve = { resolution, applyToAll ->
+                viewModel.resolvePasteConflict(resolution, applyToAll)
+            },
+            onDismiss = { viewModel.dismissPasteConflict() }
+        )
+    }
+
+    state.operationProgress?.let { progress ->
+        FileOperationProgressDialog(
+            progress = progress,
+            onCancel = { viewModel.cancelActiveOperation() }
+        )
+    }
+}
+
+@Composable
+private fun WorkspaceTabPageContent(
+    tab: WorkspaceTab,
+    pageIndex: Int,
+    state: FileManagerUiState,
+    folderTint: Color,
+    isWideScreen: Boolean,
+    isInteractiveSelectionPane: Boolean,
+    viewModel: FileManagerViewModel,
+    onRequestAllFilesPermission: () -> Unit,
+    onShowCreateFolder: () -> Unit,
+    onShowCreateTextFile: () -> Unit,
+    onShowAppearance: () -> Unit,
+    onPaneItemClick: (FileItem) -> Unit,
+    onPaneItemLongClick: (FileItem) -> Unit
+) {
+    when (tab.kind) {
+        TabKind.HOMEPAGE -> {
+            OverviewScreen(
+                storageSummary = state.storageSummary,
+                categoryCounts = state.categoryCounts,
+                hasAllFilesPermission = state.hasAllFilesPermission,
+                primaryRootPath = state.primaryRootPath,
+                favorites = state.favorites,
+                recentFiles = state.recentFiles,
+                hasRecordedRecentHistory = state.preferences.recentFilePaths.isNotEmpty(),
+                onRequestAllFilesPermission = onRequestAllFilesPermission,
+                onOpenStorageTab = { viewModel.openStorageInNewTab() },
+                onOpenPersonalSpaceTab = { viewModel.openPersonalSpaceTab() },
+                onOpenCategoryTab = { viewModel.openCategoryInNewTab(it) },
+                onOpenDirectoryTab = { path, label ->
+                    viewModel.openStorageInNewTab(path = path, label = label)
+                },
+                onOpenFileOrFolder = { viewModel.openRecentOrFavoriteItem(it) },
+                onRemoveBookmark = { viewModel.toggleFavorite(it) },
+                onClearRecentHistory = { viewModel.clearRecentFilesHistory() },
+                onOpenRecycleBinTab = { viewModel.openRecycleBinTab() },
+                onOpenAnalyzerTab = { viewModel.openAnalyzerTab() },
+                onOpenCleanerTab = { viewModel.openCleanerTab() },
+                onOpenViewOnPcTab = { viewModel.openViewOnPcTab() },
+                onOpenCloudDriveTab = { viewModel.openCloudDriveTab() },
+                onCreateNoteClick = onShowCreateTextFile,
+                onOpenAppearanceSettings = onShowAppearance
+            )
+        }
+
+        TabKind.VIEW_ON_PC -> {
+            ViewOnPcScreen(
+                settings = state.viewOnPcSettings,
+                runtimeState = state.viewOnPcRuntime,
+                defaultRootPath = state.primaryRootPath,
+                onToggleServer = { viewModel.toggleViewOnPcServer() },
+                onUpdateSettings = { viewModel.updateViewOnPcSettings(it) },
+                onClearHistory = { viewModel.clearViewOnPcHistory() },
+                onShowMessage = { msg -> viewModel.showTransientMessage(msg) }
+            )
+        }
+
+        TabKind.CLOUD_DRIVE -> {
+            CloudDriveScreen(
+                state = state.cloudDriveState,
+                isGoogleConfigured = viewModel.isCloudProviderConfigured(CloudProvider.GOOGLE_DRIVE),
+                isOneDriveConfigured = viewModel.isCloudProviderConfigured(CloudProvider.ONEDRIVE),
+                onConnectProvider = { provider, openUrl -> viewModel.connectCloudProvider(provider, openUrl) },
+                onSelectAccount = { viewModel.selectCloudAccount(it) },
+                onDisconnectAccount = { viewModel.disconnectCloudAccount(it) },
+                onRefresh = { viewModel.refreshCloudDrive() },
+                onSearchQueryChange = { viewModel.searchCloudDrive(it) },
+                onOpenFolder = { viewModel.openCloudFolder(it) },
+                onNavigateBreadcrumb = { viewModel.navigateCloudBreadcrumb(it) },
+                onNavigateUp = { viewModel.navigateCloudUp() },
+                onCreateFolder = { viewModel.createCloudFolder(it) },
+                onUploadUri = { viewModel.uploadUriToCloud(it) },
+                onDownloadFile = { viewModel.downloadCloudFile(it) },
+                onRenameFile = { item, newName -> viewModel.renameCloudFile(item, newName) },
+                onDeleteFile = { viewModel.deleteCloudFile(it) },
+                onNativeGoogleSignInSuccess = { email, token -> viewModel.completeNativeGoogleDriveSignIn(email, token) },
+                onNativeGoogleSignInError = { msg, showSha1 -> viewModel.onNativeGoogleSignInError(msg, showSha1) },
+                onSetAuthenticating = { viewModel.setCloudAuthenticating(it) },
+                onDismissGoogleSha1Dialog = { viewModel.dismissGoogleSha1Dialog() },
+                onDismissSetupGuidance = { viewModel.dismissCloudSetupGuidance() }
+            )
+        }
+
+        TabKind.CLEANER -> {
+            CleanerScreen(
+                cleanerState = state.cleanerState,
+                onRescan = { viewModel.scanJunkFiles() },
+                onToggleGroup = { viewModel.toggleCleanerGroup(it) },
+                onToggleDuplicateCluster = { viewModel.toggleDuplicateCluster(it) },
+                onToggleItem = { viewModel.toggleCleanerItem(it) },
+                onSelectAll = { viewModel.selectAllCleanerItems() },
+                onClearSelection = { viewModel.clearCleanerSelection() },
+                onCleanConfirmed = { viewModel.cleanSelectedJunk() },
+                onOpenItemLocation = { item ->
+                    viewModel.openStorageInNewTab(path = item.parentPath)
+                },
+                onViewCleanerItem = { item ->
+                    viewModel.openCleanerItem(item)
+                },
+                onCleanerItemDetails = { item ->
+                    viewModel.showCleanerItemDetails(item)
+                }
+            )
+        }
+
+        TabKind.ANALYZER -> {
+            StorageAnalyzerScreen(
+                analysis = state.comprehensiveAnalysis,
+                activeFilter = state.analyzeFilter,
+                isLoading = state.isAnalyzerLoading,
+                folderTint = folderTint,
+                onSelectFilter = { viewModel.setAnalyzeFilter(it) },
+                onFolderClick = { stat ->
+                    val file = File(stat.path)
+                    if (file.isDirectory) {
+                        viewModel.openStorageInNewTab(stat.path, stat.name)
+                    }
+                },
+                onFileClick = { fileItem -> viewModel.onItemClick(fileItem) },
+                onDeleteItems = { paths, permanent ->
+                    viewModel.deletePaths(paths, permanent)
+                },
+                onOpenDuplicatePath = { path ->
+                    val parent = File(path).parentFile
+                    if (parent != null && parent.exists()) {
+                        viewModel.openStorageInNewTab(parent.absolutePath, parent.name)
+                    }
+                }
+            )
+        }
+
+        TabKind.DIRECTORY, TabKind.CATEGORY, TabKind.RECYCLE_BIN -> {
+            val isVaultLockedHere = isVaultDirectoryTab(tab, state.personalSpacePath) &&
+                state.preferences.isVaultLockedEnabled &&
+                !state.isVaultUnlocked
+
+            if (isVaultLockedHere) {
+                VaultLockGateOverlay(
+                    storedPinHash = state.preferences.vaultPinHash.orEmpty(),
+                    biometricEnabled = state.preferences.vaultBiometricEnabled,
+                    onUnlockSuccess = { viewModel.unlockVault() },
+                    onExitTab = {
+                        if (tab.isClosable) {
+                            viewModel.closeTab(pageIndex)
+                        } else {
+                            viewModel.selectTab(0)
+                        }
+                    }
+                )
+            } else {
+                val usedPercent = ((state.storageSummary?.usedFraction ?: 0f) * 100f)
+                    .toInt()
+                    .coerceIn(0, 100)
+                TabFileBrowserContent(
+                    tab = tab,
+                    viewPreset = state.preferences.viewPreset,
+                    selectedPaths = if (isInteractiveSelectionPane) state.selectedPaths else emptySet(),
+                    favoritePaths = state.preferences.favoritePaths,
+                    recentMediaFolderPaths = state.preferences.recentMediaFolderPaths,
+                    folderTint = folderTint,
+                    storageUsedPercent = usedPercent,
+                    isSelectionMode = isInteractiveSelectionPane && state.isSelectionMode,
+                    isWideScreen = isWideScreen,
+                    onItemClick = onPaneItemClick,
+                    onItemLongClick = onPaneItemLongClick,
+                    onCreateFolderClick = onShowCreateFolder,
+                    onSelectFolderGroup = { folderPath ->
+                        viewModel.selectMediaFolderGroup(tab.id, folderPath)
+                    },
+                    onSelectDocumentSubFilter = { docFilter ->
+                        viewModel.selectDocumentSubFilter(tab.id, docFilter)
+                    },
+                    onSelectArchiveSubFilter = { archiveFilter ->
+                        viewModel.selectArchiveSubFilter(tab.id, archiveFilter)
+                    },
+                    onOpenSourceFolder = { path, label ->
+                        viewModel.openStorageInNewTab(path = path, label = label)
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -991,13 +1227,17 @@ private fun AtmosphericBackdrop(
 @Composable
 private fun EsStyleTopWorkspaceHeader(
     state: FileManagerUiState,
+    canUseDualPane: Boolean,
     onOpenDrawer: () -> Unit,
     onSelectTab: (Int) -> Unit,
     onCloseCurrentTab: () -> Unit,
     onOpenTabSwitcher: () -> Unit,
+    onToggleDualPane: () -> Unit,
     onBreadcrumbClick: (String) -> Unit,
     onCloseSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onUpdateSearchFilter: (SearchFilterConfig) -> Unit,
+    onClearSearchFilters: () -> Unit,
     onClearSelection: () -> Unit,
     onToggleSelectAll: () -> Unit,
     onTriggerRangeSelect: () -> Unit
@@ -1163,52 +1403,63 @@ private fun EsStyleTopWorkspaceHeader(
             }
 
             activeTab.isSearchActive -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onCloseSearch) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    TextField(
-                        value = activeTab.searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        placeholder = {
-                            Text(
-                                text = "Tìm kiếm trong ${activeTab.title}...",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        singleLine = true,
-                        colors = TextFieldDefaults.colors(
-                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            cursorColor = MaterialTheme.colorScheme.primary,
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent
-                        ),
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("search_text_field")
-                    )
-                    if (activeTab.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onCloseSearch) {
                             Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.action_close),
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back),
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
+                        TextField(
+                            value = activeTab.searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            placeholder = {
+                                Text(
+                                    text = if (activeTab.searchFilter.searchInContent) {
+                                        "Tìm tên hoặc nội dung tệp..."
+                                    } else {
+                                        "Tìm kiếm trong ${activeTab.title}..."
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            singleLine = true,
+                            colors = TextFieldDefaults.colors(
+                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                cursorColor = MaterialTheme.colorScheme.primary,
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("search_text_field")
+                        )
+                        if (activeTab.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.action_close),
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                     }
+                    AdvancedSearchFilterBar(
+                        config = activeTab.searchFilter,
+                        onUpdateConfig = onUpdateSearchFilter,
+                        onClearFilters = onClearSearchFilters
+                    )
                 }
             }
 
@@ -1286,6 +1537,23 @@ private fun EsStyleTopWorkspaceHeader(
                         }
                     }
 
+                    if (canUseDualPane) {
+                        IconButton(
+                            onClick = onToggleDualPane,
+                            modifier = Modifier.testTag("dual_pane_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ViewColumn,
+                                contentDescription = stringResource(R.string.action_dual_pane),
+                                tint = if (state.isDualPaneEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        }
+                    }
+
                     if (activeTab.isClosable) {
                         IconButton(
                             onClick = onCloseCurrentTab,
@@ -1323,6 +1591,8 @@ private fun tabSmallIcon(tab: WorkspaceTab): ImageVector = when (tab.kind) {
     TabKind.RECYCLE_BIN -> Icons.Filled.Delete
     TabKind.ANALYZER -> Icons.Filled.Analytics
     TabKind.CLEANER -> Icons.Filled.CleaningServices
+    TabKind.VIEW_ON_PC -> Icons.Filled.Computer
+    TabKind.CLOUD_DRIVE -> Icons.Filled.Cloud
     TabKind.CATEGORY -> when (tab.quickFilter) {
         QuickFilter.IMAGES -> Icons.Filled.Image
         QuickFilter.AUDIO -> Icons.Filled.MusicNote
@@ -2184,6 +2454,8 @@ private fun AppNavigationDrawerContent(
     onOpenRecycleBin: () -> Unit,
     onOpenAnalyzer: () -> Unit,
     onOpenCleaner: () -> Unit,
+    onOpenViewOnPc: () -> Unit,
+    onOpenCloudDrive: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenVaultSecurity: () -> Unit
 ) {
@@ -2267,6 +2539,20 @@ private fun AppNavigationDrawerContent(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
+            NavigationDrawerItem(
+                label = { Text("Xem trên PC (Wi-Fi)") },
+                selected = state.activeTab.kind == TabKind.VIEW_ON_PC,
+                onClick = onOpenViewOnPc,
+                icon = { Icon(Icons.Filled.Computer, contentDescription = null) },
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+            NavigationDrawerItem(
+                label = { Text("Cloud Drive (Google / OneDrive)") },
+                selected = state.activeTab.kind == TabKind.CLOUD_DRIVE,
+                onClick = onOpenCloudDrive,
+                icon = { Icon(Icons.Filled.Cloud, contentDescription = null) },
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
             NavigationDrawerItem(
                 label = { Text("Cleaner (Dọn rác)") },
                 selected = state.activeTab.kind == TabKind.CLEANER,

@@ -12,23 +12,32 @@ import com.example.model.CategoryCounts
 import com.example.model.CleanerGroup
 import com.example.model.ClipboardOperation
 import com.example.model.ComprehensiveStorageAnalysis
+import com.example.model.ConflictResolution
 import com.example.model.DuplicateCluster
 import com.example.model.FileCategory
+import com.example.model.FileConflictPreview
 import com.example.model.FileItem
+import com.example.model.FileOperationProgress
+import com.example.model.PasteExecutionResult
 import com.example.model.QuickFilter
+import com.example.model.SearchFilterConfig
 import com.example.model.SortDirection
 import com.example.model.SortOption
 import com.example.model.StorageFolderStat
 import com.example.model.StorageSummary
 import com.example.model.ZipEntryNode
+import com.example.util.AdvancedSearchUtils
 import com.example.util.EmulatorSampleFilesSeeder
 import com.example.util.FileIntents
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -615,25 +624,32 @@ class FileRepository(private val context: Context) {
         showHidden: Boolean,
         sortOption: SortOption,
         sortDirection: SortDirection,
-        maxResults: Int = 250
+        maxResults: Int = 250,
+        filterConfig: SearchFilterConfig = SearchFilterConfig()
     ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanQuery = query.trim().lowercase(Locale.ROOT)
-            if (cleanQuery.isBlank()) return@runCatching emptyList()
+            if (cleanQuery.isBlank() && !filterConfig.hasActiveFilter) return@runCatching emptyList()
 
+            val nowMillis = System.currentTimeMillis()
             val results = mutableListOf<FileItem>()
             val queue = ArrayDeque<File>()
             queue.add(rootDirectory)
+            var visitedDirs = 0
+            val maxDirsToScan = 2_400
 
-            while (queue.isNotEmpty() && results.size < maxResults) {
+            while (queue.isNotEmpty() && results.size < maxResults && visitedDirs < maxDirsToScan) {
                 currentCoroutineContext().ensureActive()
                 val current = queue.removeFirst()
+                visitedDirs++
                 val children = current.listFiles() ?: continue
                 for (child in children) {
+                    currentCoroutineContext().ensureActive()
                     if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
                     if (isRestrictedAndroidSubdir(child)) continue
-                    if (child.name.lowercase(Locale.ROOT).contains(cleanQuery)) {
-                        results.add(child.toFileItem())
+                    val item = child.toFileItem()
+                    if (AdvancedSearchUtils.matchesItem(child, item, cleanQuery, filterConfig, nowMillis)) {
+                        results.add(item)
                         if (results.size >= maxResults) break
                     }
                     if (child.isDirectory && child.canRead()) {
@@ -881,6 +897,48 @@ class FileRepository(private val context: Context) {
         }.sortedWith(compareBy<FileItem> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
     }
 
+    suspend fun resolveRecentFiles(
+        recordedPaths: List<String>,
+        fallbackRoot: File,
+        showHidden: Boolean,
+        limit: Int = 12
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        val result = LinkedHashMap<String, FileItem>()
+        for (path in recordedPaths) {
+            if (result.size >= limit) break
+            val file = File(path)
+            if (file.exists() && file.isFile && file.canRead()) {
+                result[file.absolutePath] = file.toFileItem()
+            }
+        }
+        if (result.size < limit && fallbackRoot.exists() && fallbackRoot.canRead()) {
+            val candidates = mutableListOf<FileItem>()
+            val queue = ArrayDeque<File>()
+            queue.add(fallbackRoot)
+            var visitedDirs = 0
+            while (queue.isNotEmpty() && visitedDirs < 160) {
+                currentCoroutineContext().ensureActive()
+                val current = queue.removeFirst()
+                visitedDirs++
+                val children = current.listFiles() ?: continue
+                for (child in children) {
+                    if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                    if (isRestrictedAndroidSubdir(child)) continue
+                    if (child.isDirectory) {
+                        if (child.canRead()) queue.add(child)
+                    } else if (child.length() > 0L && child.absolutePath !in result) {
+                        candidates.add(child.toFileItem())
+                    }
+                }
+            }
+            candidates
+                .sortedByDescending { it.lastModified }
+                .take((limit - result.size).coerceAtLeast(0))
+                .forEach { result[it.path] = it }
+        }
+        result.values.toList()
+    }
+
     suspend fun createFolder(parent: File, rawName: String): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val name = validateFileName(rawName)
@@ -990,20 +1048,146 @@ class FileRepository(private val context: Context) {
         }
     }
 
+    suspend fun detectPasteConflicts(
+        sourcePaths: Collection<String>,
+        destinationDir: File,
+        operation: ClipboardOperation
+    ): List<FileConflictPreview> = withContext(Dispatchers.IO) {
+        if (!destinationDir.exists() || !destinationDir.isDirectory) return@withContext emptyList()
+        val destCanonical = runCatching { destinationDir.canonicalPath }.getOrDefault(destinationDir.absolutePath)
+        buildList {
+            for (path in sourcePaths) {
+                val source = File(path)
+                if (!source.exists()) continue
+                if (operation == ClipboardOperation.MOVE && source.parentFile?.canonicalPath == destCanonical) {
+                    continue
+                }
+                val candidate = File(destinationDir, source.name)
+                if (candidate.exists()) {
+                    add(
+                        FileConflictPreview(
+                            sourcePath = source.absolutePath,
+                            fileName = source.name,
+                            isDirectory = source.isDirectory || candidate.isDirectory,
+                            sourceSizeBytes = if (source.isDirectory) 0L else source.length(),
+                            sourceModified = source.lastModified(),
+                            existingSizeBytes = if (candidate.isDirectory) 0L else candidate.length(),
+                            existingModified = candidate.lastModified()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     suspend fun pasteFiles(
         sourcePaths: Collection<String>,
         destinationDir: File,
         operation: ClipboardOperation
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<Int> = pasteFilesWithProgress(
+        sourcePaths = sourcePaths,
+        destinationDir = destinationDir,
+        operation = operation,
+        defaultConflictResolution = ConflictResolution.KEEP_BOTH
+    ).map { it.processedCount }
+
+    suspend fun pasteFilesWithProgress(
+        sourcePaths: Collection<String>,
+        destinationDir: File,
+        operation: ClipboardOperation,
+        conflictOverrides: Map<String, ConflictResolution> = emptyMap(),
+        defaultConflictResolution: ConflictResolution = ConflictResolution.KEEP_BOTH,
+        onProgress: ((FileOperationProgress) -> Unit)? = null
+    ): Result<PasteExecutionResult> = withContext(Dispatchers.IO) {
         runCatching {
             require(destinationDir.exists() && destinationDir.isDirectory) {
                 "Thư mục đích không hợp lệ."
             }
-            var processedCount = 0
             val destCanonical = destinationDir.canonicalPath
+            val actionTitle = if (operation == ClipboardOperation.COPY) "Đang sao chép..." else "Đang di chuyển..."
+
+            var totalBytes = 0L
+            var totalItems = 0
+            fun measureSource(file: File) {
+                if (!file.exists()) return
+                if (file.isDirectory) {
+                    file.listFiles()?.forEach { measureSource(it) }
+                } else {
+                    totalBytes += file.length().coerceAtLeast(0L)
+                }
+            }
+            sourcePaths.forEach { path ->
+                val f = File(path)
+                if (f.exists()) {
+                    totalItems++
+                    measureSource(f)
+                }
+            }
+
+            val startTimeMs = System.currentTimeMillis()
+            var bytesProcessed = 0L
+            var processedCount = 0
+            var skippedCount = 0
+            var lastReportMs = 0L
+            val buffer = ByteArray(64 * 1024)
+            val ctx = currentCoroutineContext()
+
+            fun reportProgress(currentName: String, force: Boolean = false) {
+                if (onProgress == null) return
+                val now = System.currentTimeMillis()
+                if (!force && now - lastReportMs < 80L) return
+                lastReportMs = now
+                val elapsedMs = (now - startTimeMs).coerceAtLeast(1L)
+                val speed = (bytesProcessed * 1000L) / elapsedMs
+                onProgress(
+                    FileOperationProgress(
+                        title = actionTitle,
+                        currentItemName = currentName,
+                        processedItems = processedCount,
+                        totalItems = totalItems,
+                        bytesProcessed = bytesProcessed,
+                        totalBytes = totalBytes,
+                        speedBytesPerSec = speed
+                    )
+                )
+            }
+
+            fun copySingleFileStreaming(srcFile: File, dstFile: File) {
+                dstFile.parentFile?.mkdirs()
+                try {
+                    BufferedInputStream(srcFile.inputStream(), buffer.size).use { input ->
+                        BufferedOutputStream(dstFile.outputStream(), buffer.size).use { output ->
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                ctx.ensureActive()
+                                output.write(buffer, 0, read)
+                                bytesProcessed += read
+                                reportProgress(srcFile.name)
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    runCatching { dstFile.delete() }
+                    throw ce
+                }
+            }
+
+            fun copyRecursivelyStreaming(src: File, dst: File) {
+                ctx.ensureActive()
+                if (src.isDirectory) {
+                    if (!dst.exists()) dst.mkdirs()
+                    src.listFiles()?.forEach { child ->
+                        copyRecursivelyStreaming(child, File(dst, child.name))
+                    }
+                } else {
+                    copySingleFileStreaming(src, dst)
+                }
+            }
+
+            reportProgress(sourcePaths.firstOrNull()?.let { File(it).name }.orEmpty(), force = true)
 
             for (path in sourcePaths) {
-                currentCoroutineContext().ensureActive()
+                ctx.ensureActive()
                 val source = File(path)
                 if (!source.exists()) continue
 
@@ -1013,30 +1197,47 @@ class FileRepository(private val context: Context) {
                 }
 
                 if (operation == ClipboardOperation.MOVE && source.parentFile?.canonicalPath == destCanonical) {
+                    skippedCount++
                     continue
                 }
 
-                val targetFile = resolveUniqueTarget(destinationDir, source.name)
+                val directTarget = File(destinationDir, source.name)
+                val resolution = conflictOverrides[source.absolutePath] ?: defaultConflictResolution
+
+                val targetFile: File = if (directTarget.exists()) {
+                    val isSameFile = runCatching { directTarget.canonicalPath == sourceCanonical }.getOrDefault(false)
+                    when {
+                        resolution == ConflictResolution.SKIP -> {
+                            skippedCount++
+                            continue
+                        }
+                        resolution == ConflictResolution.OVERWRITE && !isSameFile -> {
+                            if (!directTarget.deleteRecursively()) {
+                                throw IllegalStateException("Không thể ghi đè \"${directTarget.name}\".")
+                            }
+                            directTarget
+                        }
+                        else -> resolveUniqueTarget(destinationDir, source.name)
+                    }
+                } else {
+                    directTarget
+                }
+
+                reportProgress(source.name, force = true)
                 when (operation) {
                     ClipboardOperation.COPY -> {
-                        if (source.isDirectory) {
-                            source.copyRecursively(targetFile, overwrite = false)
-                        } else {
-                            source.copyTo(targetFile, overwrite = false)
-                        }
+                        copyRecursivelyStreaming(source, targetFile)
                         processedCount++
                     }
 
                     ClipboardOperation.MOVE -> {
                         val movedDirectly = source.renameTo(targetFile)
                         if (movedDirectly) {
+                            bytesProcessed += if (targetFile.isDirectory) 0L else targetFile.length()
                             processedCount++
+                            reportProgress(source.name, force = true)
                         } else {
-                            if (source.isDirectory) {
-                                source.copyRecursively(targetFile, overwrite = false)
-                            } else {
-                                source.copyTo(targetFile, overwrite = false)
-                            }
+                            copyRecursivelyStreaming(source, targetFile)
                             if (source.deleteRecursively()) {
                                 processedCount++
                             }
@@ -1044,7 +1245,12 @@ class FileRepository(private val context: Context) {
                     }
                 }
             }
-            processedCount
+
+            PasteExecutionResult(
+                processedCount = processedCount,
+                skippedCount = skippedCount,
+                destinationPath = destinationDir.absolutePath
+            )
         }
     }
 
@@ -1170,21 +1376,44 @@ class FileRepository(private val context: Context) {
     suspend fun listZipEntries(zipFile: File): Result<List<ZipEntryNode>> =
         ZipArchiveHelper.listZipEntries(zipFile)
 
-    suspend fun extractZip(zipFile: File, destinationDir: File): Result<Int> =
+    suspend fun extractZip(
+        zipFile: File,
+        destinationDir: File,
+        selectedEntryNames: Set<String>? = null,
+        onProgress: ((FileOperationProgress) -> Unit)? = null
+    ): Result<Int> =
         ZipArchiveHelper.extractZip(
             zipFile = zipFile,
             destinationDir = destinationDir,
             verifyInsideDirectory = ::verifyInsideDirectory,
-            resolveUniqueTarget = ::resolveUniqueTarget
+            resolveUniqueTarget = ::resolveUniqueTarget,
+            selectedEntryNames = selectedEntryNames,
+            onProgress = onProgress
         )
 
-    suspend fun compressToZip(sourcePaths: Collection<String>, rawZipName: String, destinationDir: File): Result<File> =
+    suspend fun extractZipEntryForPreview(
+        zipFile: File,
+        entryName: String
+    ): Result<File> = ZipArchiveHelper.extractEntryToTempFile(
+        zipFile = zipFile,
+        entryName = entryName,
+        cacheRootDir = context.cacheDir,
+        verifyInsideDirectory = ::verifyInsideDirectory
+    )
+
+    suspend fun compressToZip(
+        sourcePaths: Collection<String>,
+        rawZipName: String,
+        destinationDir: File,
+        onProgress: ((FileOperationProgress) -> Unit)? = null
+    ): Result<File> =
         ZipArchiveHelper.compressToZip(
             sourcePaths = sourcePaths,
             rawZipName = rawZipName,
             destinationDir = destinationDir,
             validateFileName = ::validateFileName,
-            resolveUniqueTarget = ::resolveUniqueTarget
+            resolveUniqueTarget = ::resolveUniqueTarget,
+            onProgress = onProgress
         )
 
     suspend fun batchRenameFiles(renamePairs: List<Pair<String, String>>): Result<Int> =
