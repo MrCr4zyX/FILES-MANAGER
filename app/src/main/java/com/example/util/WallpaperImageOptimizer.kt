@@ -268,6 +268,25 @@ object WallpaperImageOptimizer {
         return blurred
     }
 
+    /**
+     * Downscales and blurs an in-memory [Bitmap] (such as album artwork) on a background thread
+     * so full-screen backdrops avoid expensive real-time GPU blur shaders.
+     */
+    fun blurBitmapInMemory(source: Bitmap, blurDp: Float, maxDim: Int = 180): Bitmap? {
+        if (source.isRecycled || source.width <= 2 || source.height <= 2) return null
+        val target = computeOptimizedResolution(source.width, source.height, maxDim, maxDim)
+        val scaled = if (target.width < source.width || target.height < source.height) {
+            runCatching { Bitmap.createScaledBitmap(source, target.width, target.height, true) }.getOrNull()
+                ?: return null
+        } else {
+            source
+        }
+        val radius = ((blurDp / 2.6f).toInt()).coerceIn(2, 12)
+        val blurred = runCatching { fastSeparableBoxBlur(scaled, radius, passes = 2) }.getOrNull()
+        if (scaled !== source && scaled !== blurred) scaled.recycle()
+        return blurred
+    }
+
     private fun fastSeparableBoxBlur(source: Bitmap, radius: Int, passes: Int): Bitmap {
         val w = source.width
         val h = source.height

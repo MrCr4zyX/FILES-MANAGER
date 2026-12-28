@@ -2,9 +2,18 @@ package com.example.cloud
 
 import android.accounts.Account
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Base64
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.ClearTokenRequest
@@ -13,17 +22,21 @@ import com.google.android.gms.common.AccountPicker
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.security.MessageDigest
+import java.security.SecureRandom
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Helper for native on-device Google account selection and OAuth 2.0 Drive scope
- * authorization via Google Play services (AccountPicker + Identity AuthorizationClient).
+ * Helper for native on-device Google sign-in and OAuth 2.0 Drive scope authorization.
  *
- * Uses the app's registered Android OAuth 2.0 Client ID (package name + SHA-1)
- * in Google Cloud Console — no manual client secret or browser redirect required.
+ * Uses Credential Manager (`GetSignInWithGoogleOption`) when a valid Web OAuth 2.0 Client ID
+ * is configured so users get the modern Google Play services account chooser + consent dialog
+ * with avatars, names, and emails. Falls back cleanly to `AccountPicker` + `AuthorizationClient`
+ * on older devices or when a Web Client ID is not yet set in Secrets.
  */
 object NativeGoogleAuthHelper {
 
@@ -31,14 +44,82 @@ object NativeGoogleAuthHelper {
 
     private val DRIVE_SCOPES: List<Scope> = listOf(
         Scope(CloudProvider.GOOGLE_DRIVE.scope),
-        Scope("email"),
-        Scope("profile"),
-        Scope("openid")
+        Scope("https://www.googleapis.com/auth/userinfo.email"),
+        Scope("https://www.googleapis.com/auth/userinfo.profile")
     )
 
     /**
-     * Builds the system Google account picker intent so the user can pick any
-     * Google account already signed in on the device (or add a new one).
+     * Validates that the configured Google Client ID is a real Web OAuth 2.0 Client ID
+     * (not a blank value, placeholder, or redirect URI pasted by mistake).
+     */
+    fun isValidGoogleWebClientId(clientId: String): Boolean {
+        val trimmed = clientId.trim()
+        return trimmed.length >= 30 &&
+            !trimmed.contains("://") &&
+            !trimmed.contains("/") &&
+            !trimmed.contains(" ") &&
+            trimmed.endsWith(".apps.googleusercontent.com", ignoreCase = true)
+    }
+
+    /**
+     * Shows the modern Google Play services "Choose an account to continue to PRO Files"
+     * bottom/modal dialog via Credential Manager (`GetSignInWithGoogleOption`).
+     */
+    suspend fun signInWithGoogleCredentialManager(
+        context: Context,
+        serverClientId: String
+    ): Result<GoogleIdTokenCredential> = runCatching {
+        val activityContext = findActivityContext(context) ?: context
+        val nonceBytes = ByteArray(24)
+        SecureRandom().nextBytes(nonceBytes)
+        val nonce = Base64.encodeToString(nonceBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+        val googleOption = GetSignInWithGoogleOption.Builder(serverClientId.trim())
+            .setNonce(nonce)
+            .build()
+
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleOption)
+            .build()
+
+        val credentialManager = CredentialManager.create(activityContext)
+        val response = credentialManager.getCredential(
+            context = activityContext,
+            request = request
+        )
+        val credential = response.credential
+        if (credential is CustomCredential &&
+            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        ) {
+            GoogleIdTokenCredential.createFrom(credential.data)
+        } else {
+            throw IllegalStateException("Không nhận được thông tin tài khoản Google hợp lệ.")
+        }
+    }
+
+    /**
+     * Clears cached Credential Manager state on disconnect so the user can choose a different
+     * Google account next time.
+     */
+    suspend fun clearCredentialState(context: Context) {
+        runCatching {
+            CredentialManager.create(context.applicationContext)
+                .clearCredentialState(ClearCredentialStateRequest())
+        }
+    }
+
+    private fun findActivityContext(context: Context): Context? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is android.app.Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
+
+    /**
+     * Builds the system Google account picker intent as a fallback when Credential Manager
+     * is unavailable or a Web OAuth Client ID has not been configured yet.
      */
     fun createChooseAccountIntent(): Intent {
         val options = AccountPicker.AccountChooserOptions.Builder()
@@ -106,14 +187,31 @@ object NativeGoogleAuthHelper {
         val apiEx = throwable as? ApiException ?: return false
         return apiEx.statusCode == CommonStatusCodes.DEVELOPER_ERROR ||
             apiEx.statusCode == 10 ||
-            apiEx.statusCode == 12500
+            apiEx.statusCode == 12500 ||
+            apiEx.statusCode == 28444
+    }
+
+    fun isUserCancellation(throwable: Throwable?): Boolean {
+        if (throwable is GetCredentialCancellationException) return true
+        val apiEx = throwable as? ApiException ?: return false
+        return apiEx.statusCode == 12501 || apiEx.statusCode == CommonStatusCodes.CANCELED
+    }
+
+    fun shouldFallbackFromCredentialManager(throwable: Throwable?): Boolean {
+        if (throwable == null || isUserCancellation(throwable)) return false
+        return throwable is NoCredentialException || throwable is GetCredentialException
     }
 
     fun formatAuthErrorMessage(throwable: Throwable?): String {
+        if (throwable is GetCredentialCancellationException) {
+            return "Bạn đã hủy đăng nhập Google."
+        }
         val apiEx = throwable as? ApiException
         return when (apiEx?.statusCode) {
-            CommonStatusCodes.DEVELOPER_ERROR, 10 ->
+            CommonStatusCodes.DEVELOPER_ERROR, 10, 28444 ->
                 "Google Cloud chưa nhận diện APK này (thiếu OAuth Client ID loại Android với Package Name + SHA-1)."
+            12500 ->
+                "Đăng nhập Google thất bại (mã 12500). Vui lòng kiểm tra SHA-1, Package Name và màn hình đồng ý OAuth trên Google Cloud Console."
             12501, CommonStatusCodes.CANCELED ->
                 "Bạn đã hủy cấp quyền Google Drive."
             CommonStatusCodes.NETWORK_ERROR ->

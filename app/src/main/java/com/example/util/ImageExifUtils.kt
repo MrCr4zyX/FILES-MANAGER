@@ -134,8 +134,27 @@ object ImageExifUtils {
             exif.setAttribute(ExifInterface.TAG_ORIENTATION, next.toString())
             exif.saveAttributes()
         } else {
-            val decoded = BitmapFactory.decodeFile(file.absolutePath)
-                ?: throw IllegalStateException("Không thể giải mã tệp ảnh.")
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val sampleSize = WallpaperImageOptimizer.calculateInSampleSize(
+                bounds.outWidth,
+                bounds.outHeight,
+                maxTargetDimension = 4096
+            )
+            val decoded = try {
+                BitmapFactory.decodeFile(
+                    file.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                )
+            } catch (_: OutOfMemoryError) {
+                BitmapFactory.decodeFile(
+                    file.absolutePath,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = (sampleSize * 2).coerceAtLeast(2)
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                )
+            } ?: throw IllegalStateException("Không thể giải mã tệp ảnh.")
             val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
             val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
             if (rotated !== decoded) decoded.recycle()

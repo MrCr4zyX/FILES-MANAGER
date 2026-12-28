@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -49,7 +50,6 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -153,50 +153,50 @@ fun CloudDriveScreen(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { activityResult ->
         val email = pendingGoogleEmail.orEmpty()
-        if (activityResult.resultCode != Activity.RESULT_OK || activityResult.data == null) {
-            onNativeGoogleSignInError("Bạn đã hủy cấp quyền Google Drive.", false)
+        val data = activityResult.data
+        // Always attempt to parse AuthorizationResult when data is present, because Google Play
+        // services may return ApiException error details (e.g., DEVELOPER_ERROR / 12500) even when
+        // resultCode != Activity.RESULT_OK.
+        if (data != null) {
+            runCatching {
+                Identity.getAuthorizationClient(context)
+                    .getAuthorizationResultFromIntent(data)
+            }.fold(
+                onSuccess = { authResult ->
+                    val token = authResult.accessToken
+                    when {
+                        token.isNullOrBlank() ->
+                            onNativeGoogleSignInError(
+                                if (activityResult.resultCode != Activity.RESULT_OK) {
+                                    "Bạn đã hủy cấp quyền Google Drive."
+                                } else {
+                                    "Không nhận được mã truy cập Google Drive."
+                                },
+                                false
+                            )
+                        !NativeGoogleAuthHelper.hasDriveScope(authResult) -> {
+                            scope.launch { NativeGoogleAuthHelper.clearCachedToken(context, token) }
+                            onNativeGoogleSignInError(
+                                "Bạn chưa cấp quyền truy cập Google Drive. Vui lòng đăng nhập lại và giữ tích chọn quyền Google Drive.",
+                                false
+                            )
+                        }
+                        else -> onNativeGoogleSignInSuccess(email, token)
+                    }
+                },
+                onFailure = { err ->
+                    onNativeGoogleSignInError(
+                        NativeGoogleAuthHelper.formatAuthErrorMessage(err),
+                        NativeGoogleAuthHelper.isConfigurationError(err)
+                    )
+                }
+            )
             return@rememberLauncherForActivityResult
         }
-        runCatching {
-            Identity.getAuthorizationClient(context)
-                .getAuthorizationResultFromIntent(activityResult.data)
-        }.fold(
-            onSuccess = { authResult ->
-                val token = authResult.accessToken
-                when {
-                    token.isNullOrBlank() ->
-                        onNativeGoogleSignInError("Không nhận được mã truy cập Google Drive.", false)
-                    !NativeGoogleAuthHelper.hasDriveScope(authResult) -> {
-                        scope.launch { NativeGoogleAuthHelper.clearCachedToken(context, token) }
-                        onNativeGoogleSignInError(
-                            "Bạn chưa cấp quyền truy cập Google Drive. Vui lòng đăng nhập lại và giữ tích chọn quyền Google Drive.",
-                            false
-                        )
-                    }
-                    else -> onNativeGoogleSignInSuccess(email, token)
-                }
-            },
-            onFailure = { err ->
-                onNativeGoogleSignInError(
-                    NativeGoogleAuthHelper.formatAuthErrorMessage(err),
-                    NativeGoogleAuthHelper.isConfigurationError(err)
-                )
-            }
-        )
+        onNativeGoogleSignInError("Bạn đã hủy cấp quyền Google Drive.", false)
     }
 
-    val googleAccountPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
-            onSetAuthenticating(false)
-            return@rememberLauncherForActivityResult
-        }
-        val email = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-        if (email.isNullOrBlank()) {
-            onNativeGoogleSignInError("Không thể đọc email tài khoản Google đã chọn.", false)
-            return@rememberLauncherForActivityResult
-        }
+    val authorizeSelectedGoogleAccount: (String) -> Unit = { email ->
         pendingGoogleEmail = email
         onSetAuthenticating(true)
         scope.launch {
@@ -241,6 +241,32 @@ fun CloudDriveScreen(
         }
     }
 
+    val googleAccountPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            onSetAuthenticating(false)
+            return@rememberLauncherForActivityResult
+        }
+        val email = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+        if (email.isNullOrBlank()) {
+            onNativeGoogleSignInError("Không thể đọc email tài khoản Google đã chọn.", false)
+            return@rememberLauncherForActivityResult
+        }
+        authorizeSelectedGoogleAccount(email)
+    }
+
+    val launchLegacyGoogleAccountPicker: () -> Unit = {
+        runCatching {
+            googleAccountPickerLauncher.launch(NativeGoogleAuthHelper.createChooseAccountIntent())
+        }.onFailure { err ->
+            onNativeGoogleSignInError(
+                err.message ?: "Không thể mở danh sách tài khoản Google trên thiết bị.",
+                false
+            )
+        }
+    }
+
     val openBrowserForOAuth: (String) -> Unit = { authUrl ->
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
@@ -256,13 +282,45 @@ fun CloudDriveScreen(
 
     val triggerProviderLogin: (CloudProvider) -> Unit = { provider ->
         if (provider == CloudProvider.GOOGLE_DRIVE) {
-            runCatching {
-                googleAccountPickerLauncher.launch(NativeGoogleAuthHelper.createChooseAccountIntent())
-            }.onFailure { err ->
-                onNativeGoogleSignInError(
-                    err.message ?: "Không thể mở danh sách tài khoản Google trên thiết bị.",
-                    false
-                )
+            val webClientId = BuildConfig.GOOGLE_DRIVE_CLIENT_ID
+            if (NativeGoogleAuthHelper.isValidGoogleWebClientId(webClientId)) {
+                onSetAuthenticating(true)
+                scope.launch {
+                    try {
+                        NativeGoogleAuthHelper.signInWithGoogleCredentialManager(context, webClientId).fold(
+                            onSuccess = { credential ->
+                                val email = credential.id.trim()
+                                if (email.isBlank()) {
+                                    onNativeGoogleSignInError("Không thể đọc email tài khoản Google đã chọn.", false)
+                                } else {
+                                    authorizeSelectedGoogleAccount(email)
+                                }
+                            },
+                            onFailure = { err ->
+                                when {
+                                    NativeGoogleAuthHelper.isUserCancellation(err) -> {
+                                        onSetAuthenticating(false)
+                                    }
+                                    NativeGoogleAuthHelper.shouldFallbackFromCredentialManager(err) -> {
+                                        onSetAuthenticating(false)
+                                        launchLegacyGoogleAccountPicker()
+                                    }
+                                    else -> {
+                                        onNativeGoogleSignInError(
+                                            NativeGoogleAuthHelper.formatAuthErrorMessage(err),
+                                            NativeGoogleAuthHelper.isConfigurationError(err)
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        onSetAuthenticating(false)
+                        throw ce
+                    }
+                }
+            } else {
+                launchLegacyGoogleAccountPicker()
             }
         } else {
             onConnectProvider(provider) { authUrl ->
@@ -612,7 +670,7 @@ fun CloudDriveScreen(
                     )
                     CloudProviderDialogRow(
                         provider = CloudProvider.ONEDRIVE,
-                        subtitle = if (isOneDriveConfigured) null else "Cần ONEDRIVE_CLIENT_ID trong Secrets",
+                        subtitle = if (isOneDriveConfigured) null else "Chưa cấu hình Client ID",
                         onClick = {
                             showAddProviderDialog = false
                             triggerProviderLogin(CloudProvider.ONEDRIVE)
@@ -1099,7 +1157,7 @@ private fun CloudAccountHeaderBar(
                         Icon(Icons.Filled.Refresh, contentDescription = "Làm mới Cloud")
                     }
                     IconButton(onClick = onDisconnect, modifier = Modifier.testTag("cloud_disconnect_button")) {
-                        Icon(Icons.Filled.Logout, contentDescription = "Đăng xuất Cloud")
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Đăng xuất Cloud")
                     }
                 }
             }

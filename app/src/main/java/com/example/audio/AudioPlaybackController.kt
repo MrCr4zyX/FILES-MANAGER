@@ -168,11 +168,15 @@ object AudioPlaybackController {
                         albumArt = loaded.albumArt,
                         cdDiscBitmap = loaded.cdDiscBitmap,
                         lyricsLines = loaded.lyrics,
-                        trackMetadataCache = it.trackMetadataCache + (item.path to AudioTrackMeta(
-                            title = loaded.title,
-                            artist = loaded.artist,
-                            durationMs = loaded.durationMs
-                        ))
+                        trackMetadataCache = mergeBoundedMetadata(
+                            it.trackMetadataCache,
+                            item.path,
+                            AudioTrackMeta(
+                                title = loaded.title,
+                                artist = loaded.artist,
+                                durationMs = loaded.durationMs
+                            )
+                        )
                     )
                 }
                 AudioPlaybackService.startOrUpdate(ctx)
@@ -639,10 +643,78 @@ object AudioPlaybackController {
                 }
             }
             if (loaded.isNotEmpty()) {
-                _state.update { it.copy(trackMetadataCache = it.trackMetadataCache + loaded) }
+                _state.update { it.copy(trackMetadataCache = mergeBoundedMetadata(it.trackMetadataCache, loaded)) }
             }
         }
     }
+
+    private fun mergeBoundedMetadata(
+        existing: Map<String, AudioTrackMeta>,
+        key: String,
+        value: AudioTrackMeta
+    ): Map<String, AudioTrackMeta> {
+        val next = LinkedHashMap<String, AudioTrackMeta>(existing.size + 1)
+        next.putAll(existing)
+        next.remove(key)
+        next[key] = value
+        return trimMetadataMap(next)
+    }
+
+    private fun mergeBoundedMetadata(
+        existing: Map<String, AudioTrackMeta>,
+        updates: Map<String, AudioTrackMeta>
+    ): Map<String, AudioTrackMeta> {
+        val next = LinkedHashMap<String, AudioTrackMeta>(existing.size + updates.size)
+        next.putAll(existing)
+        for ((k, v) in updates) {
+            next.remove(k)
+            next[k] = v
+        }
+        return trimMetadataMap(next)
+    }
+
+    private fun trimMetadataMap(map: LinkedHashMap<String, AudioTrackMeta>): Map<String, AudioTrackMeta> {
+        while (map.size > MAX_METADATA_CACHE_ENTRIES) {
+            val iterator = map.entries.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            } else {
+                break
+            }
+        }
+        return map
+    }
+
+    /**
+     * Releases cached artwork/metadata when Android reports memory pressure.
+     */
+    fun trimMemory(aggressive: Boolean) {
+        if (aggressive) {
+            // Only drop cached reference; do not recycle directly in case Compose still holds a draw reference.
+            cachedDefaultNoteArt = null
+            _state.update { state ->
+                val keepCurrent = state.currentItem?.path?.let { path ->
+                    state.trackMetadataCache[path]?.let { mapOf(path to it) }
+                }.orEmpty()
+                state.copy(trackMetadataCache = keepCurrent)
+            }
+        } else if (_state.value.trackMetadataCache.size > MAX_METADATA_CACHE_ENTRIES / 2) {
+            _state.update { state ->
+                val trimmed = LinkedHashMap(state.trackMetadataCache)
+                while (trimmed.size > MAX_METADATA_CACHE_ENTRIES / 2) {
+                    val it = trimmed.entries.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    } else break
+                }
+                state.copy(trackMetadataCache = trimmed)
+            }
+        }
+    }
+
+    private const val MAX_METADATA_CACHE_ENTRIES = 250
 
     private fun pauseInternal(notifyService: Boolean) {
         val mp = mediaPlayer

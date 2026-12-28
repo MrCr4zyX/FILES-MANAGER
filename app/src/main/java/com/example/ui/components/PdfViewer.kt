@@ -102,7 +102,9 @@ private class PdfRenderSession(
     val pageAspects: List<Float>
 ) {
     val mutex = Mutex()
-    val cache = LruCache<Int, Bitmap>(8)
+    val cache = object : LruCache<Int, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
 
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
         cache.get(pageIndex)?.takeIf { !it.isRecycled }?.let { return@withContext it }

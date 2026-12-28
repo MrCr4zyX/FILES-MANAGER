@@ -88,14 +88,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import com.example.util.WallpaperImageOptimizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -257,22 +260,29 @@ fun BuiltInAudioPlayerScreen(
             .fillMaxSize()
             .background(Color(0xFF070B12))
     ) {
-        // Full-bleed soft blurred cover art backdrop (matching reference screenshot 1)
+        // Full-bleed soft blurred cover art backdrop (pre-blurred once off the UI thread)
         val bgArt = audioState.albumArt
-        if (bgArt != null && !bgArt.isRecycled && pagerState.currentPage == 0) {
+        val blurredBackdrop by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+            initialValue = null,
+            key1 = bgArt,
+            key2 = pagerState.currentPage == 0
+        ) {
+            value = if (bgArt != null && !bgArt.isRecycled && pagerState.currentPage == 0) {
+                withContext(Dispatchers.IO) {
+                    WallpaperImageOptimizer.blurBitmapInMemory(bgArt, blurDp = 54f, maxDim = 160)
+                        ?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+        }
+        val renderedBackdrop = blurredBackdrop
+        if (renderedBackdrop != null && pagerState.currentPage == 0) {
             Image(
-                bitmap = bgArt.asImageBitmap(),
+                bitmap = renderedBackdrop,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            Modifier.blur(54.dp)
-                        } else {
-                            Modifier
-                        }
-                    )
+                modifier = Modifier.fillMaxSize()
             )
             Box(
                 modifier = Modifier

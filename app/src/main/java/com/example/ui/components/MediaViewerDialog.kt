@@ -1036,6 +1036,8 @@ private fun ZoomableGalleryImagePage(
     val imageRequest = remember(item.path, cacheBustVersion) {
         ImageRequest.Builder(context)
             .data(File(item.path))
+            .size(2048)
+            .allowRgb565(false)
             .memoryCacheKey("${item.path}_$cacheBustVersion")
             .diskCacheKey("${item.path}_$cacheBustVersion")
             .crossfade(false)

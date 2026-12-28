@@ -99,12 +99,19 @@ import java.io.File
 import java.util.Locale
 
 internal object VideoThumbnailCache {
+    private const val MAX_KB = 12 * 1024
     private val decodeSemaphore = Semaphore(permits = 3)
-    private val cache = object : LruCache<String, Bitmap>(16 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(MAX_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
     fun get(key: String): Bitmap? = synchronized(cache) { cache.get(key) }
+
+    fun trimMemory(aggressive: Boolean) {
+        synchronized(cache) {
+            if (aggressive) cache.evictAll() else cache.trimToSize(MAX_KB / 2)
+        }
+    }
 
     suspend fun loadOrExtract(path: String, lastModified: Long): Bitmap? {
         val key = "${path}_$lastModified"
@@ -170,14 +177,24 @@ internal object VideoThumbnailCache {
     }
 }
 
-private object ApkIconCache {
+internal object ApkIconCache {
+    private const val MAX_KB = 8 * 1024
     private val decodeSemaphore = Semaphore(permits = 3)
-    private val cache = object : LruCache<String, Bitmap>(12 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(MAX_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
     private val failedKeys = linkedSetOf<String>()
 
     fun get(key: String): Bitmap? = synchronized(cache) { cache.get(key) }
+
+    fun trimMemory(aggressive: Boolean) {
+        synchronized(cache) {
+            if (aggressive) cache.evictAll() else cache.trimToSize(MAX_KB / 2)
+        }
+        if (aggressive) {
+            synchronized(failedKeys) { failedKeys.clear() }
+        }
+    }
 
     suspend fun loadOrExtract(context: Context, path: String, lastModified: Long): Bitmap? {
         val key = "${path}_$lastModified"
@@ -265,14 +282,24 @@ private object ApkIconCache {
     }
 }
 
-private object PdfThumbnailCache {
+internal object PdfThumbnailCache {
+    private const val MAX_KB = 6 * 1024
     private val renderSemaphore = Semaphore(permits = 2)
-    private val cache = object : LruCache<String, Bitmap>(10 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(MAX_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
     private val failedKeys = linkedSetOf<String>()
 
     fun get(key: String): Bitmap? = synchronized(cache) { cache.get(key) }
+
+    fun trimMemory(aggressive: Boolean) {
+        synchronized(cache) {
+            if (aggressive) cache.evictAll() else cache.trimToSize(MAX_KB / 2)
+        }
+        if (aggressive) {
+            synchronized(failedKeys) { failedKeys.clear() }
+        }
+    }
 
     suspend fun loadOrRender(path: String, lastModified: Long): Bitmap? {
         val key = "${path}_$lastModified"

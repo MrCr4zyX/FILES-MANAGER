@@ -83,8 +83,11 @@ class CloudDriveRepository(context: Context) {
         val storedToken = oauthManager.loadTokens(accountId)?.accessToken
         oauthManager.removeAccount(accountId)
         _accounts.value = oauthManager.loadAccounts()
-        if (account?.isNativeGoogleAuth == true && !storedToken.isNullOrBlank()) {
-            NativeGoogleAuthHelper.clearCachedToken(appContext, storedToken)
+        if (account?.isNativeGoogleAuth == true) {
+            if (!storedToken.isNullOrBlank()) {
+                NativeGoogleAuthHelper.clearCachedToken(appContext, storedToken)
+            }
+            NativeGoogleAuthHelper.clearCredentialState(appContext)
         }
     }
 
