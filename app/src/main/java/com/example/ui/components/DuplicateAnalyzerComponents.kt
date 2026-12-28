@@ -1,6 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -32,16 +35,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -119,6 +122,7 @@ fun DuplicateAnalyzerPane(
 
     var showRuleMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showSearchField by remember { mutableStateOf(false) }
     var showConfirmDelete by remember { mutableStateOf(false) }
     var deletePermanently by remember { mutableStateOf(false) }
     var compareCluster by remember { mutableStateOf<DuplicateCluster?>(null) }
@@ -143,7 +147,7 @@ fun DuplicateAnalyzerPane(
     val accentGreen = readableAccentText(CategoryApkColor, isLightSurface)
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Controls card
+        // Compact Controls Header (maximizes vertical space for duplicate cards)
         Surface(
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -152,8 +156,8 @@ fun DuplicateAnalyzerPane(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -161,11 +165,34 @@ fun DuplicateAnalyzerPane(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${filteredClusters.size} nhóm trùng • Dư ${Formatters.formatFileSize(totalReclaimable)}",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        text = "${filteredClusters.size} nhóm • Dư ${Formatters.formatFileSize(totalReclaimable)}",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    IconButton(
+                        onClick = {
+                            if (showSearchField) {
+                                searchQuery = ""
+                                showSearchField = false
+                            } else {
+                                showSearchField = true
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (showSearchField) Icons.Filled.Close else Icons.Filled.Search,
+                            contentDescription = if (showSearchField) "Đóng tìm kiếm" else "Tìm kiếm tệp trùng",
+                            tint = if (showSearchField || searchQuery.isNotEmpty()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     TextButton(
                         onClick = {
                             selectedPaths = if (selectedPaths.isNotEmpty()) {
@@ -177,77 +204,117 @@ fun DuplicateAnalyzerPane(
                                     protectedPaths = protectedPaths
                                 )
                             }
-                        }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
-                        Text(if (selectedPaths.isNotEmpty()) "Bỏ chọn" else "Chọn tự động")
+                        Text(
+                            text = if (selectedPaths.isNotEmpty()) "Bỏ chọn" else "Chọn tự động",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1
+                        )
                     }
                 }
 
-                // Media Filter Chips
+                // Compact Media Filter Chips
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     DuplicateMediaFilter.entries.forEach { filter ->
-                        FilterChip(
-                            selected = mediaFilter == filter,
-                            onClick = { mediaFilter = filter },
-                            label = { Text(filter.labelVi, maxLines = 1) },
-                            modifier = Modifier.testTag("dup_filter_${filter.name.lowercase(Locale.ROOT)}")
-                        )
+                        val isSelected = mediaFilter == filter
+                        val chipShape = RoundedCornerShape(8.dp)
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(chipShape)
+                                .background(
+                                    if (isSelected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    }
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = chipShape
+                                )
+                                .clickable { mediaFilter = filter }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("dup_filter_${filter.name.lowercase(Locale.ROOT)}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = filter.labelVi,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
-                // Search bar
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Tìm theo tên tệp, thư mục hoặc SHA-256...") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Xóa tìm kiếm")
+                AnimatedVisibility(visible = showSearchField || searchQuery.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Tìm tên tệp, thư mục, SHA-256...") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Xóa tìm kiếm")
+                                }
                             }
-                        }
-                    } else {
-                        null
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dup_search_input")
-                )
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dup_search_input")
+                    )
+                }
 
-                // Rule & Sort Row
+                // Slim Rule & Sort Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(modifier = Modifier.weight(1.25f)) {
-                        OutlinedButton(
-                            onClick = { showRuleMenu = true },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    Box(modifier = Modifier.weight(1.2f)) {
+                        val ruleShape = RoundedCornerShape(8.dp)
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("dup_keep_rule_button")
+                                .minimumInteractiveComponentSize()
+                                .clip(ruleShape)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, ruleShape)
+                                .clickable { showRuleMenu = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("dup_keep_rule_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.AutoAwesome,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = activeRule.labelVi,
                                 maxLines = 1,
@@ -296,20 +363,26 @@ fun DuplicateAnalyzerPane(
                     }
 
                     Box(modifier = Modifier.weight(1f)) {
-                        OutlinedButton(
-                            onClick = { showSortMenu = true },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        val sortShape = RoundedCornerShape(8.dp)
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("dup_sort_button")
+                                .minimumInteractiveComponentSize()
+                                .clip(sortShape)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, sortShape)
+                                .clickable { showSortMenu = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("dup_sort_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Sort,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = sortOption.labelVi,
                                 maxLines = 1,
@@ -412,7 +485,7 @@ fun DuplicateAnalyzerPane(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {

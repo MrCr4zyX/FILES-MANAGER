@@ -11,11 +11,14 @@ import com.example.audio.AudioPlaybackController
 import com.example.audio.PLAYLIST_ID_UNSAVED
 import com.example.audio.PLAYLIST_LABEL_UNSAVED
 import com.example.audio.SavedAudioPlaylist
+import com.example.cloud.CloudAccount
 import com.example.cloud.CloudBreadcrumb
 import com.example.cloud.CloudDriveRepository
 import com.example.cloud.CloudDriveUiState
 import com.example.cloud.CloudFileItem
 import com.example.cloud.CloudProvider
+import com.example.cloud.CloudUploadStatus
+import com.example.cloud.CloudUploadTask
 import com.example.cloud.GoogleDriveClient
 import com.example.data.FileRepository
 import com.example.data.PreferencesRepository
@@ -60,9 +63,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -159,6 +166,71 @@ class FileManagerViewModel(
 
     private val _uiState = MutableStateFlow(FileManagerUiState())
     val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
+
+    val overviewState: StateFlow<OverviewUiState> = _uiState
+        .map { it.toOverviewUiState() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.toOverviewUiState())
+
+    val workspaceState: StateFlow<WorkspaceUiState> = _uiState
+        .map { it.toWorkspaceUiState() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.toWorkspaceUiState())
+
+    val selectionState: StateFlow<SelectionUiState> = _uiState
+        .map { it.toSelectionUiState() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.toSelectionUiState())
+
+    val fileOpsState: StateFlow<FileOpsUiState> = _uiState
+        .map { it.toFileOpsUiState() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.toFileOpsUiState())
+
+    val previewState: StateFlow<PreviewUiState> = _uiState
+        .map { it.toPreviewUiState() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.toPreviewUiState())
+
+    val analyzerState: StateFlow<AnalyzerUiState> = _uiState
+        .map { it.toAnalyzerUiState() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.toAnalyzerUiState())
+
+    val cleanerState: StateFlow<CleanerState> = _uiState
+        .map { it.cleanerState }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.cleanerState)
+
+    val viewOnPcState: StateFlow<ViewOnPcUiState> = _uiState
+        .map { it.toViewOnPcUiState() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.toViewOnPcUiState())
+
+    val settingsState: StateFlow<SettingsUiState> = _uiState
+        .map { it.toSettingsUiState() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.toSettingsUiState())
+
+    val cloudDriveState: StateFlow<CloudDriveUiState> = _uiState
+        .map { it.cloudDriveState }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.cloudDriveState)
+
+    val backgroundUploadSummaryState: StateFlow<BackgroundUploadSummary?> = cloudDriveState
+        .map { it.toBackgroundUploadSummary() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.cloudDriveState.toBackgroundUploadSummary())
+
+    val themeModeState: StateFlow<ThemeMode> = _uiState
+        .map { it.preferences.themeMode }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.preferences.themeMode)
+
+    val closeViewOnPcOnExitState: StateFlow<Boolean> = _uiState
+        .map { it.viewOnPcSettings.closeOnExit }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.viewOnPcSettings.closeOnExit)
 
     private val _events = MutableSharedFlow<FileManagerEvent>()
     val events: SharedFlow<FileManagerEvent> = _events.asSharedFlow()
@@ -902,19 +974,29 @@ class FileManagerViewModel(
                 state.copy(
                     cloudDriveState = state.cloudDriveState.copy(
                         isLoading = true,
+                        isLoadingMore = false,
+                        nextPageToken = null,
                         errorMessage = null
                     )
                 )
             }
-            cloudDriveRepository.listFiles(account, folderId, query).fold(
-                onSuccess = { list ->
+            cloudDriveRepository.listFilesPage(account, folderId, query, pageToken = null).fold(
+                onSuccess = { page ->
                     val token = cloudDriveRepository.getValidAccessToken(account).getOrNull()
                     _uiState.update { state ->
+                        if (state.cloudDriveState.activeAccount?.id != account.id ||
+                            state.cloudDriveState.currentFolderId != folderId ||
+                            state.cloudDriveState.searchQuery != query
+                        ) {
+                            return@update state
+                        }
                         state.copy(
                             cloudDriveState = state.cloudDriveState.copy(
-                                items = list,
+                                items = page.items,
+                                nextPageToken = page.nextPageToken,
                                 activeAccessToken = token,
                                 isLoading = false,
+                                isLoadingMore = false,
                                 errorMessage = null
                             )
                         )
@@ -925,6 +1007,7 @@ class FileManagerViewModel(
                         state.copy(
                             cloudDriveState = state.cloudDriveState.copy(
                                 isLoading = false,
+                                isLoadingMore = false,
                                 errorMessage = err.message ?: "Không thể tải danh sách tệp đám mây."
                             )
                         )
@@ -934,9 +1017,50 @@ class FileManagerViewModel(
         }
     }
 
+    fun loadMoreCloudFiles() {
+        val cloudState = _uiState.value.cloudDriveState
+        val account = cloudState.activeAccount ?: return
+        val pageToken = cloudState.nextPageToken?.takeIf { it.isNotBlank() } ?: return
+        if (cloudState.isLoading || cloudState.isLoadingMore) return
+        val folderId = cloudState.currentFolderId
+        val query = cloudState.searchQuery
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(cloudDriveState = state.cloudDriveState.copy(isLoadingMore = true))
+            }
+            cloudDriveRepository.listFilesPage(account, folderId, query, pageToken = pageToken).fold(
+                onSuccess = { page ->
+                    _uiState.update { state ->
+                        val cur = state.cloudDriveState
+                        if (cur.activeAccount?.id != account.id ||
+                            cur.currentFolderId != folderId ||
+                            cur.searchQuery != query
+                        ) {
+                            return@update state.copy(cloudDriveState = cur.copy(isLoadingMore = false))
+                        }
+                        val merged = (cur.items + page.items).distinctBy { it.id }
+                        state.copy(
+                            cloudDriveState = cur.copy(
+                                items = merged,
+                                nextPageToken = page.nextPageToken,
+                                isLoadingMore = false
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { state ->
+                        state.copy(cloudDriveState = state.cloudDriveState.copy(isLoadingMore = false))
+                    }
+                    emitMessage(err.message ?: "Không thể tải thêm tệp.")
+                }
+            )
+        }
+    }
+
     fun searchCloudDrive(query: String) {
         _uiState.update { state ->
-            state.copy(cloudDriveState = state.cloudDriveState.copy(searchQuery = query))
+            state.copy(cloudDriveState = state.cloudDriveState.copy(searchQuery = query, nextPageToken = null))
         }
         refreshCloudDrive()
     }
@@ -948,7 +1072,8 @@ class FileManagerViewModel(
             state.copy(
                 cloudDriveState = state.cloudDriveState.copy(
                     breadcrumbs = state.cloudDriveState.breadcrumbs + CloudBreadcrumb(targetFolderId, item.name),
-                    searchQuery = ""
+                    searchQuery = "",
+                    nextPageToken = null
                 )
             )
         }
@@ -968,7 +1093,8 @@ class FileManagerViewModel(
             state.copy(
                 cloudDriveState = state.cloudDriveState.copy(
                     breadcrumbs = crumbs.take(index + 1),
-                    searchQuery = ""
+                    searchQuery = "",
+                    nextPageToken = null
                 )
             )
         }
@@ -1007,46 +1133,213 @@ class FileManagerViewModel(
         }
     }
 
+    private data class CloudUploadControl(
+        val uri: Uri,
+        val account: CloudAccount,
+        val folderId: String,
+        val fileName: String,
+        val mimeType: String,
+        val totalBytes: Long,
+        var sessionUrl: String? = null,
+        var job: Job? = null
+    )
+
+    private val cloudUploadControls = mutableMapOf<String, CloudUploadControl>()
+
     fun uploadUriToCloud(uri: Uri) {
         val cloudState = _uiState.value.cloudDriveState
         val account = cloudState.activeAccount ?: return
         val parentId = cloudState.currentFolderId
-        viewModelScope.launch {
-            _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = "Đang tải tệp lên ${account.provider.displayName}...")) }
-            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                runCatching {
-                    val displayName = resolveDisplayName(uri) ?: "upload_${System.currentTimeMillis()}"
-                    val safeName = GoogleDriveClient.sanitizeRemoteFileName(displayName)
-                    val tempDir = File(appContext.cacheDir, "cloud_upload_tmp").apply { mkdirs() }
-                    val tempFile = File(tempDir, safeName)
-                    try {
-                        appContext.contentResolver.openInputStream(uri)?.use { input ->
-                            tempFile.outputStream().use { output -> input.copyTo(output) }
-                        } ?: throw IllegalStateException("Không thể đọc tệp đã chọn.")
-                        cloudDriveRepository.uploadFile(account, parentId, tempFile).getOrThrow()
-                    } finally {
-                        tempFile.delete()
-                    }
-                }
+        val meta = resolveUploadMetadata(uri)
+        val taskId = "up_${java.util.UUID.randomUUID()}"
+        val task = CloudUploadTask(
+            id = taskId,
+            accountId = account.id,
+            folderId = parentId,
+            fileName = meta.fileName,
+            totalBytes = meta.sizeBytes,
+            uploadedBytes = 0L,
+            status = CloudUploadStatus.RUNNING
+        )
+        val control = CloudUploadControl(
+            uri = uri,
+            account = account,
+            folderId = parentId,
+            fileName = meta.fileName,
+            mimeType = meta.mimeType,
+            totalBytes = meta.sizeBytes
+        )
+        cloudUploadControls[taskId] = control
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    uploadTasks = state.cloudDriveState.uploadTasks + task
+                )
+            )
+        }
+        launchCloudUploadTask(taskId, control)
+    }
+
+    fun pauseCloudUpload(taskId: String) {
+        val control = cloudUploadControls[taskId] ?: return
+        control.job?.cancel()
+        control.job = null
+        updateCloudUploadTask(taskId) { task ->
+            if (task.status == CloudUploadStatus.RUNNING) {
+                task.copy(status = CloudUploadStatus.PAUSED, errorMessage = null)
+            } else {
+                task
             }
-            result.fold(
-                onSuccess = { uploaded ->
-                    _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = null)) }
-                    emitMessage("Đã tải lên: ${uploaded.name}")
-                    refreshCloudDrive()
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            cloudDriveState = it.cloudDriveState.copy(
-                                operationMessage = null,
-                                errorMessage = err.message ?: "Tải tệp lên thất bại."
-                            )
+        }
+    }
+
+    fun resumeCloudUpload(taskId: String) {
+        val control = cloudUploadControls[taskId] ?: return
+        val current = _uiState.value.cloudDriveState.uploadTasks.firstOrNull { it.id == taskId } ?: return
+        if (current.status != CloudUploadStatus.PAUSED && current.status != CloudUploadStatus.FAILED) return
+        updateCloudUploadTask(taskId) {
+            it.copy(status = CloudUploadStatus.RUNNING, errorMessage = null)
+        }
+        launchCloudUploadTask(taskId, control)
+    }
+
+    fun cancelCloudUpload(taskId: String) {
+        cloudUploadControls.remove(taskId)?.job?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    uploadTasks = state.cloudDriveState.uploadTasks.filterNot { it.id == taskId }
+                )
+            )
+        }
+    }
+
+    fun dismissCloudUploadTask(taskId: String) {
+        val task = _uiState.value.cloudDriveState.uploadTasks.firstOrNull { it.id == taskId } ?: return
+        if (task.status == CloudUploadStatus.RUNNING) return
+        cloudUploadControls.remove(taskId)
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    uploadTasks = state.cloudDriveState.uploadTasks.filterNot { it.id == taskId }
+                )
+            )
+        }
+    }
+
+    fun setCloudUploadMinimized(minimized: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(isUploadPanelMinimized = minimized)
+            )
+        }
+    }
+
+    private fun launchCloudUploadTask(taskId: String, control: CloudUploadControl) {
+        control.job?.cancel()
+        control.job = viewModelScope.launch {
+            val result = cloudDriveRepository.uploadUriStream(
+                account = control.account,
+                parentId = control.folderId,
+                uri = control.uri,
+                fileName = control.fileName,
+                mimeType = control.mimeType,
+                totalBytes = control.totalBytes,
+                existingSessionUrl = control.sessionUrl,
+                onSessionCreated = { session -> control.sessionUrl = session },
+                onProgress = { uploaded, total ->
+                    updateCloudUploadTask(taskId) { task ->
+                        task.copy(
+                            uploadedBytes = uploaded,
+                            totalBytes = if (total > 0L) total else task.totalBytes
                         )
                     }
                 }
             )
+            result.fold(
+                onSuccess = { uploadedItem ->
+                    cloudUploadControls.remove(taskId)
+                    updateCloudUploadTask(taskId) { task ->
+                        task.copy(
+                            uploadedBytes = task.totalBytes.coerceAtLeast(uploadedItem.sizeBytes),
+                            totalBytes = task.totalBytes.coerceAtLeast(uploadedItem.sizeBytes),
+                            status = CloudUploadStatus.COMPLETED,
+                            errorMessage = null
+                        )
+                    }
+                    emitMessage("Đã tải lên Cloud: ${uploadedItem.name}")
+                    val cur = _uiState.value.cloudDriveState
+                    if (cur.activeAccount?.id == control.account.id &&
+                        cur.currentFolderId == control.folderId
+                    ) {
+                        refreshCloudDrive()
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) return@fold
+                    updateCloudUploadTask(taskId) { task ->
+                        task.copy(
+                            status = CloudUploadStatus.FAILED,
+                            errorMessage = err.message ?: "Tải tệp lên thất bại."
+                        )
+                    }
+                    emitMessage("Tải lên thất bại: ${control.fileName}")
+                }
+            )
         }
+    }
+
+    private fun updateCloudUploadTask(taskId: String, transform: (CloudUploadTask) -> CloudUploadTask) {
+        _uiState.update { state ->
+            state.copy(
+                cloudDriveState = state.cloudDriveState.copy(
+                    uploadTasks = state.cloudDriveState.uploadTasks.map {
+                        if (it.id == taskId) transform(it) else it
+                    }
+                )
+            )
+        }
+    }
+
+    private data class UploadUriMetadata(
+        val fileName: String,
+        val sizeBytes: Long,
+        val mimeType: String
+    )
+
+    private fun resolveUploadMetadata(uri: Uri): UploadUriMetadata {
+        var name: String? = null
+        var size = -1L
+        runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) name = cursor.getString(nameIdx)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        val safeName = GoogleDriveClient.sanitizeRemoteFileName(
+            name?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment
+                ?: "upload_${System.currentTimeMillis()}"
+        )
+        val mime = appContext.contentResolver.getType(uri)
+            ?: android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(safeName.substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
+        return UploadUriMetadata(
+            fileName = safeName,
+            sizeBytes = size,
+            mimeType = mime
+        )
     }
 
     fun downloadCloudFile(item: CloudFileItem) {

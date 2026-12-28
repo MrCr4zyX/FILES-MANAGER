@@ -69,11 +69,25 @@ data class SpreadsheetWorkbook(
     val warningMessage: String? = null
 )
 
+class LegacyFileTooLargeException(message: String) : IllegalStateException(message)
+
 object DocumentParsers {
 
+    const val MAX_LEGACY_FILE_BYTES = 20L * 1024L * 1024L
     private const val MAX_EXCEL_ROWS = 4000
     private const val MAX_EXCEL_COLS = 80
     private const val MAX_WORD_IMAGE_DIM = 1080
+
+    internal fun ensureLegacyFileWithinLimit(file: File, fallbackExt: String) {
+        val sizeBytes = file.length()
+        if (sizeBytes > MAX_LEGACY_FILE_BYTES) {
+            val extLabel = file.extension.lowercase(Locale.ROOT).ifBlank { fallbackExt }
+            val sizeLabel = Formatters.formatFileSize(sizeBytes)
+            throw LegacyFileTooLargeException(
+                "Tệp .$extLabel có dung lượng $sizeLabel, vượt quá giới hạn xem trực tiếp 20 MB. Vui lòng mở bằng ứng dụng khác."
+            )
+        }
+    }
 
     fun parseWordDocument(file: File): WordDocumentContent {
         val ext = file.extension.lowercase(Locale.ROOT)
@@ -523,6 +537,7 @@ object DocumentParsers {
     // ------------------------------------------------------------------------
 
     private fun parseLegacyDoc(file: File): WordDocumentContent {
+        ensureLegacyFileWithinLimit(file, "doc")
         val bytes = file.readBytes()
         val utf16Matches = Regex("[\\p{L}\\p{N}\\p{P}\\p{Zs}\\r\\n]{8,}")
             .findAll(extractUtf16LeText(bytes))
@@ -566,19 +581,19 @@ object DocumentParsers {
 
         ZipFile(file).use { zip ->
             val sharedStrings = zip.getEntry("xl/sharedStrings.xml")?.let { entry ->
-                zip.getInputStream(entry).use { parseSharedStrings(it) }
+                zip.getInputStream(entry).buffered(64 * 1024).use { parseSharedStrings(it) }
             } ?: emptyList()
 
             val dateStyleIndices = zip.getEntry("xl/styles.xml")?.let { entry ->
-                zip.getInputStream(entry).use { parseXlsxDateStyleIndices(it) }
+                zip.getInputStream(entry).buffered(64 * 1024).use { parseXlsxDateStyleIndices(it) }
             } ?: emptySet()
 
             val rels = zip.getEntry("xl/_rels/workbook.xml.rels")?.let { entry ->
-                zip.getInputStream(entry).use { parseRelationships(it) }
+                zip.getInputStream(entry).buffered(32 * 1024).use { parseRelationships(it) }
             } ?: emptyMap()
 
             val sheetMetaList = zip.getEntry("xl/workbook.xml")?.let { entry ->
-                zip.getInputStream(entry).use { parseWorkbookSheets(it, rels) }
+                zip.getInputStream(entry).buffered(32 * 1024).use { parseWorkbookSheets(it, rels) }
             } ?: emptyList()
 
             val targets = if (sheetMetaList.isNotEmpty()) {
@@ -593,7 +608,7 @@ object DocumentParsers {
 
             for ((sheetName, targetPath) in targets) {
                 val entry = zip.getEntry(targetPath) ?: continue
-                val (rows, maxCols, wasTruncated) = zip.getInputStream(entry).use { stream ->
+                val (rows, maxCols, wasTruncated) = zip.getInputStream(entry).buffered(64 * 1024).use { stream ->
                     parseXlsxSheet(stream, sharedStrings, dateStyleIndices)
                 }
                 if (wasTruncated) {
@@ -617,10 +632,9 @@ object DocumentParsers {
         val sb = StringBuilder()
 
         while (event != XmlPullParser.END_DOCUMENT) {
-            val tag = localName(parser.name)
             when (event) {
                 XmlPullParser.START_TAG -> {
-                    when (tag) {
+                    when (localName(parser.name)) {
                         "si" -> {
                             inSi = true
                             sb.clear()
@@ -631,7 +645,7 @@ object DocumentParsers {
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    if (tag == "si" && inSi) {
+                    if (localName(parser.name) == "si" && inSi) {
                         list.add(sb.toString())
                         inSi = false
                     }
@@ -719,7 +733,7 @@ object DocumentParsers {
     ): Triple<List<List<String>>, Int, Boolean> {
         val parser = newXmlParser(stream)
         var event = parser.eventType
-        val rowsMap = sortedMapOf<Int, MutableMap<Int, String>>()
+        val rowArrays = arrayOfNulls<Array<String?>?>(MAX_EXCEL_ROWS)
         var maxRowSeen = -1
         var maxColSeen = -1
         var truncated = false
@@ -734,15 +748,15 @@ object DocumentParsers {
         var inInlineStr = false
 
         while (event != XmlPullParser.END_DOCUMENT) {
-            val tag = localName(parser.name)
             when (event) {
                 XmlPullParser.START_TAG -> {
-                    when (tag) {
+                    when (localName(parser.name)) {
                         "row" -> {
                             val r = attrValue(parser, "r")?.toIntOrNull()
                             currentRowIdx = if (r != null) r - 1 else (maxRowSeen + 1)
                             if (currentRowIdx >= MAX_EXCEL_ROWS) {
                                 truncated = true
+                                break
                             }
                             currentColIdx = -1
                         }
@@ -773,7 +787,7 @@ object DocumentParsers {
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    when (tag) {
+                    when (localName(parser.name)) {
                         "is" -> inInlineStr = false
                         "c" -> {
                             if (currentRowIdx in 0 until MAX_EXCEL_ROWS && currentColIdx in 0 until MAX_EXCEL_COLS) {
@@ -787,9 +801,12 @@ object DocumentParsers {
                                     dateStyleIndices = dateStyleIndices
                                 )
                                 if (resolved.isNotEmpty()) {
-                                    rowsMap.getOrPut(currentRowIdx) { mutableMapOf() }[currentColIdx] = resolved
-                                    maxRowSeen = max(maxRowSeen, currentRowIdx)
-                                    maxColSeen = max(maxColSeen, currentColIdx)
+                                    val arr = rowArrays[currentRowIdx] ?: arrayOfNulls<String?>(MAX_EXCEL_COLS).also {
+                                        rowArrays[currentRowIdx] = it
+                                    }
+                                    arr[currentColIdx] = resolved
+                                    if (currentRowIdx > maxRowSeen) maxRowSeen = currentRowIdx
+                                    if (currentColIdx > maxColSeen) maxColSeen = currentColIdx
                                 }
                             }
                         }
@@ -804,13 +821,14 @@ object DocumentParsers {
         }
 
         val colCount = (maxColSeen + 1).coerceAtMost(MAX_EXCEL_COLS)
+        val emptyRow = List(colCount) { "" }
         val denseRows = ArrayList<List<String>>(maxRowSeen + 1)
         for (r in 0..maxRowSeen) {
-            val map = rowsMap[r]
-            if (map == null) {
-                denseRows.add(List(colCount) { "" })
+            val arr = rowArrays[r]
+            if (arr == null) {
+                denseRows.add(emptyRow)
             } else {
-                denseRows.add(List(colCount) { c -> map[c].orEmpty() })
+                denseRows.add(List(colCount) { c -> arr[c].orEmpty() })
             }
         }
         return Triple(denseRows, colCount, truncated)
@@ -998,6 +1016,7 @@ object DocumentParsers {
     }
 
     private fun parseLegacyXls(file: File): SpreadsheetWorkbook {
+        ensureLegacyFileWithinLimit(file, "xls")
         val bytes = file.readBytes()
         val textRuns = Regex("[\\p{L}\\p{N}\\p{P}\\p{Zs}]{2,}")
             .findAll(extractUtf16LeText(bytes))

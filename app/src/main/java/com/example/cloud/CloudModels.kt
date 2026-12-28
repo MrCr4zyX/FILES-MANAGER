@@ -75,19 +75,50 @@ data class CloudBreadcrumb(
     val title: String
 )
 
+data class CloudDrivePage(
+    val items: List<CloudFileItem>,
+    val nextPageToken: String? = null
+)
+
+enum class CloudUploadStatus {
+    RUNNING,
+    PAUSED,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+data class CloudUploadTask(
+    val id: String,
+    val accountId: String,
+    val folderId: String,
+    val fileName: String,
+    val totalBytes: Long,
+    val uploadedBytes: Long = 0L,
+    val status: CloudUploadStatus = CloudUploadStatus.RUNNING,
+    val errorMessage: String? = null
+) {
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) (uploadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
 data class CloudDriveUiState(
     val accounts: List<CloudAccount> = emptyList(),
     val activeAccountId: String? = null,
     val activeAccessToken: String? = null,
     val breadcrumbs: List<CloudBreadcrumb> = listOf(CloudBreadcrumb("root", "Thư mục gốc")),
     val items: List<CloudFileItem> = emptyList(),
+    val nextPageToken: String? = null,
+    val isLoadingMore: Boolean = false,
     val searchQuery: String = "",
     val isLoading: Boolean = false,
     val isAuthenticating: Boolean = false,
     val operationMessage: String? = null,
     val errorMessage: String? = null,
     val setupGuidanceProvider: CloudProvider? = null,
-    val showGoogleSha1Dialog: Boolean = false
+    val showGoogleSha1Dialog: Boolean = false,
+    val uploadTasks: List<CloudUploadTask> = emptyList(),
+    val isUploadPanelMinimized: Boolean = false
 ) {
     val activeAccount: CloudAccount?
         get() = accounts.firstOrNull { it.id == activeAccountId } ?: accounts.firstOrNull()

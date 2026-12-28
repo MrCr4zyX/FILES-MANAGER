@@ -313,6 +313,7 @@ object PresentationAndEpubParsers {
     }
 
     private fun parseLegacyPpt(file: File): PresentationContent {
+        DocumentParsers.ensureLegacyFileWithinLimit(file, "ppt")
         val bytes = file.readBytes()
         val lines = Regex("[\\p{L}\\p{N}\\p{P}\\p{Zs}]{4,}")
             .findAll(extractUtf16LeText(bytes))

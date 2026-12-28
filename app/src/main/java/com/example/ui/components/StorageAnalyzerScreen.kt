@@ -117,7 +117,7 @@ fun StorageAnalyzerScreen(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
-        // Top Multi-Function Analyze Filter Selector
+        // Top Multi-Function Analyze Filter Selector (compact bar to maximize content space)
         Surface(
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -126,42 +126,36 @@ fun StorageAnalyzerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                Row(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                         .clickable { showFilterMenu = true }
-                        .testTag("analyzer_filter_dropdown_trigger")
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("analyzer_filter_dropdown_trigger"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = analyzeFilterIcon(activeFilter),
-                            contentDescription = null,
-                            tint = analyzeFilterColor(activeFilter),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = activeFilter.labelVi,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = "Chọn bộ lọc phân tích",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = analyzeFilterIcon(activeFilter),
+                        contentDescription = null,
+                        tint = analyzeFilterColor(activeFilter),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = activeFilter.labelVi,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "Chọn bộ lọc phân tích",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
 
                 DropdownMenu(
@@ -346,11 +340,10 @@ fun StorageAnalyzerScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Folder,
-                                        contentDescription = null,
+                                    Folder3DIcon(
                                         tint = folderTint,
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(32.dp),
+                                        contentDescription = stat.name
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -977,11 +970,10 @@ private fun AnalyzerInspectSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Folder,
-                                contentDescription = null,
+                            Folder3DIcon(
                                 tint = folderTint,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(32.dp),
+                                contentDescription = stat.name
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

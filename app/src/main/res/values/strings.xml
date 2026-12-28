@@ -21,6 +21,7 @@
     <string name="action_move">Di chuyển</string>
     <string name="action_share">Chia sẻ</string>
     <string name="action_open_external">Mở bằng app ngoài</string>
+    <string name="action_open_with_other_app">Mở bằng ứng dụng khác</string>
     <string name="action_open_new_tab">Mở trong tab mới</string>
     <string name="action_details">Thuộc tính</string>
     <string name="action_favorite">Thêm dấu trang</string>

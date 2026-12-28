@@ -96,6 +96,16 @@ class CloudDriveRepository(context: Context) {
         googleDriveClient.listFiles(token, folderId, searchQuery)
     }
 
+    suspend fun listFilesPage(
+        account: CloudAccount,
+        folderId: String,
+        searchQuery: String = "",
+        pageToken: String? = null,
+        pageSize: Int = 100
+    ): Result<CloudDrivePage> = withValidToken(account) { token ->
+        googleDriveClient.listFilesPage(token, folderId, searchQuery, pageToken, pageSize)
+    }
+
     suspend fun createFolder(
         account: CloudAccount,
         parentId: String,
@@ -107,11 +117,40 @@ class CloudDriveRepository(context: Context) {
     suspend fun uploadFile(
         account: CloudAccount,
         parentId: String,
-        localFile: File
+        localFile: File,
+        onProgress: ((uploadedBytes: Long, totalBytes: Long) -> Unit)? = null
     ): Result<CloudFileItem> = withValidToken(account) { token ->
         val ext = localFile.extension.lowercase(Locale.ROOT)
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
-        googleDriveClient.uploadFile(token, parentId, localFile, mime)
+        googleDriveClient.uploadFile(token, parentId, localFile, mime, onProgress)
+    }
+
+    suspend fun uploadUriStream(
+        account: CloudAccount,
+        parentId: String,
+        uri: Uri,
+        fileName: String,
+        mimeType: String,
+        totalBytes: Long,
+        existingSessionUrl: String? = null,
+        onSessionCreated: ((String) -> Unit)? = null,
+        onProgress: ((uploadedBytes: Long, totalBytes: Long) -> Unit)? = null
+    ): Result<CloudFileItem> = withValidToken(account) { token ->
+        val stream = appContext.contentResolver.openInputStream(uri)
+            ?: return@withValidToken Result.failure(IllegalStateException("Không thể đọc tệp đã chọn."))
+        stream.use { input ->
+            googleDriveClient.uploadStreamResumable(
+                accessToken = token,
+                parentId = parentId,
+                fileName = fileName,
+                mimeType = mimeType,
+                totalBytes = totalBytes,
+                inputStream = input,
+                existingSessionUrl = existingSessionUrl,
+                onSessionCreated = onSessionCreated,
+                onProgress = onProgress
+            )
+        }
     }
 
     suspend fun downloadFile(

@@ -69,12 +69,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.SuppressForceDarkForReader
 import com.example.util.DocumentParsers
 import com.example.util.ExcelColumnFilterConfig
 import com.example.util.ExcelColumnStats
@@ -349,12 +351,14 @@ fun ExcelFilterBottomSheet(
     }
     val isAllSelected = draftSelected.size >= allDistinctSet.size && allDistinctSet.all { it in draftSelected }
 
+    val isDarkSheet = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
+        SuppressForceDarkForReader(isDarkSheet)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -741,6 +745,7 @@ fun ExcelAllToolsBottomSheet(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
+        SuppressForceDarkForReader(isDarkReader)
         Column(
             modifier = Modifier
                 .fillMaxWidth()

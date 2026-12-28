@@ -35,11 +35,14 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.automirrored.filled.ViewQuilt
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
@@ -59,10 +63,12 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.ViewQuilt
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -82,10 +88,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -102,32 +112,47 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.BuildConfig
 import com.example.cloud.CloudAccount
 import com.example.cloud.CloudDriveUiState
 import com.example.cloud.CloudFileItem
 import com.example.cloud.CloudProvider
+import com.example.cloud.CloudUploadStatus
+import com.example.cloud.CloudUploadTask
 import com.example.cloud.NativeGoogleAuthHelper
+import com.example.model.SortDirection
+import com.example.model.SortOption
+import com.example.model.ViewPreset
 import com.example.util.Formatters
 import com.google.android.gms.auth.api.identity.Identity
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun CloudDriveScreen(
     state: CloudDriveUiState,
     isGoogleConfigured: Boolean,
+    viewPreset: ViewPreset = ViewPreset.MODERN_LIST,
+    sortOption: SortOption = SortOption.NAME,
+    sortDirection: SortDirection = SortDirection.ASCENDING,
+    onSelectViewPreset: (ViewPreset) -> Unit = {},
     onConnectProvider: (CloudProvider, (String) -> Unit) -> Unit,
     onSelectAccount: (String) -> Unit,
     onDisconnectAccount: (String) -> Unit,
     onRefresh: () -> Unit,
+    onLoadMore: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onOpenFolder: (CloudFileItem) -> Unit,
     onNavigateBreadcrumb: (Int) -> Unit,
     onNavigateUp: () -> Unit,
     onCreateFolder: (String) -> Unit,
     onUploadUri: (Uri) -> Unit,
+    onPauseUpload: (String) -> Unit = {},
+    onResumeUpload: (String) -> Unit = {},
+    onCancelUpload: (String) -> Unit = {},
+    onDismissUploadTask: (String) -> Unit = {},
+    onSetUploadMinimized: (Boolean) -> Unit = {},
     onDownloadFile: (CloudFileItem) -> Unit,
     onRenameFile: (CloudFileItem, String) -> Unit,
     onDeleteFile: (CloudFileItem) -> Unit,
@@ -150,15 +175,33 @@ fun CloudDriveScreen(
     var itemToRename by remember { mutableStateOf<CloudFileItem?>(null) }
     var itemToDelete by remember { mutableStateOf<CloudFileItem?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
-    var viewMode by rememberSaveable { mutableStateOf(CloudViewMode.LIST) }
     var pendingGoogleEmail by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val uploadPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onUploadUri(uri)
+    val viewMode = remember(viewPreset) {
+        when (viewPreset) {
+            ViewPreset.WATERFALL -> CloudViewMode.WATERFALL
+            ViewPreset.GALLERY_GRID,
+            ViewPreset.ICON_LARGE,
+            ViewPreset.ICON_MEDIUM,
+            ViewPreset.ICON_SMALL -> CloudViewMode.GRID
+            else -> CloudViewMode.LIST
         }
+    }
+    val gridMinCellSize = remember(viewPreset) {
+        when (viewPreset) {
+            ViewPreset.ICON_LARGE -> 148.dp
+            ViewPreset.ICON_SMALL -> 88.dp
+            else -> 112.dp
+        }
+    }
+    val sortedItems = remember(state.items, sortOption, sortDirection) {
+        sortCloudItems(state.items, sortOption, sortDirection)
+    }
+
+    val uploadPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        uris.forEach { uri -> onUploadUri(uri) }
     }
 
     val googleAuthResolutionLauncher = rememberLauncherForActivityResult(
@@ -452,11 +495,29 @@ fun CloudDriveScreen(
                 }
 
                 // Quota + Actions Header Card
+                val activeUploads = state.uploadTasks.filter {
+                    it.status == CloudUploadStatus.RUNNING || it.status == CloudUploadStatus.PAUSED
+                }
                 if (activeAccount != null) {
                     CloudAccountHeaderBar(
                         account = activeAccount,
                         viewMode = viewMode,
-                        onViewModeChange = { viewMode = it },
+                        activeUploadCount = activeUploads.size,
+                        activeUploadProgressPercent = if (activeUploads.isNotEmpty()) {
+                            (activeUploads.map { it.progressFraction }.average() * 100.0).toInt().coerceIn(0, 100)
+                        } else {
+                            0
+                        },
+                        isUploadPanelMinimized = state.isUploadPanelMinimized,
+                        onExpandUploads = { onSetUploadMinimized(false) },
+                        onViewModeChange = { chosen ->
+                            val targetPreset = when (chosen) {
+                                CloudViewMode.LIST -> ViewPreset.MODERN_LIST
+                                CloudViewMode.GRID -> ViewPreset.GALLERY_GRID
+                                CloudViewMode.WATERFALL -> ViewPreset.WATERFALL
+                            }
+                            onSelectViewPreset(targetPreset)
+                        },
                         onUpload = { uploadPickerLauncher.launch(arrayOf("*/*")) },
                         onNewFolder = { showCreateFolderDialog = true },
                         onToggleSearch = {
@@ -467,6 +528,17 @@ fun CloudDriveScreen(
                         },
                         onRefresh = onRefresh,
                         onDisconnect = { onDisconnectAccount(activeAccount.id) }
+                    )
+                }
+
+                if (state.uploadTasks.isNotEmpty() && !state.isUploadPanelMinimized) {
+                    CloudUploadQueuePanel(
+                        tasks = state.uploadTasks,
+                        onPause = onPauseUpload,
+                        onResume = onResumeUpload,
+                        onCancel = onCancelUpload,
+                        onDismissTask = onDismissUploadTask,
+                        onMinimize = { onSetUploadMinimized(true) }
                     )
                 }
 
@@ -628,15 +700,31 @@ fun CloudDriveScreen(
                             }
                         }
                     }
+                    val hasMore = !state.nextPageToken.isNullOrBlank()
+                    val loadMoreTrigger: (Int, Int) -> Unit = { lastVisibleIndex, totalCount ->
+                        if (hasMore && !state.isLoadingMore && totalCount > 0 && lastVisibleIndex >= totalCount - 8) {
+                            onLoadMore()
+                        }
+                    }
+
                     when (viewMode) {
                         CloudViewMode.LIST -> {
+                            val listState = rememberLazyListState()
+                            LaunchedEffect(listState, sortedItems.size, hasMore, state.isLoadingMore) {
+                                snapshotFlow {
+                                    listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                                }.distinctUntilChanged().collect { lastVisible ->
+                                    loadMoreTrigger(lastVisible, sortedItems.size)
+                                }
+                            }
                             LazyColumn(
+                                state = listState,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("cloud_list_view"),
                                 contentPadding = PaddingValues(bottom = 84.dp)
                             ) {
-                                items(state.items, key = { it.id }) { item ->
+                                items(sortedItems, key = { it.id }) { item ->
                                     CloudFileRow(
                                         item = item,
                                         accessToken = state.activeAccessToken,
@@ -654,13 +742,30 @@ fun CloudDriveScreen(
                                         modifier = Modifier.padding(start = 70.dp)
                                     )
                                 }
+                                if (hasMore || state.isLoadingMore) {
+                                    item(key = "cloud_list_load_more") {
+                                        CloudLoadMoreFooter(
+                                            isLoadingMore = state.isLoadingMore,
+                                            onLoadMore = onLoadMore
+                                        )
+                                    }
+                                }
                             }
                         }
                         CloudViewMode.GRID -> {
-                            val folders = state.items.filter { it.effectiveIsFolder }
-                            val files = state.items.filterNot { it.effectiveIsFolder }
+                            val folders = remember(sortedItems) { sortedItems.filter { it.effectiveIsFolder } }
+                            val files = remember(sortedItems) { sortedItems.filterNot { it.effectiveIsFolder } }
+                            val gridState = rememberLazyGridState()
+                            LaunchedEffect(gridState, sortedItems.size, hasMore, state.isLoadingMore) {
+                                snapshotFlow {
+                                    gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                                }.distinctUntilChanged().collect { lastVisible ->
+                                    loadMoreTrigger(lastVisible, gridState.layoutInfo.totalItemsCount)
+                                }
+                            }
                             LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 112.dp),
+                                state = gridState,
+                                columns = GridCells.Adaptive(minSize = gridMinCellSize),
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
@@ -700,12 +805,29 @@ fun CloudDriveScreen(
                                         onDelete = { itemToDelete = file }
                                     )
                                 }
+                                if (hasMore || state.isLoadingMore) {
+                                    item(span = { GridItemSpan(maxLineSpan) }, key = "cloud_grid_load_more") {
+                                        CloudLoadMoreFooter(
+                                            isLoadingMore = state.isLoadingMore,
+                                            onLoadMore = onLoadMore
+                                        )
+                                    }
+                                }
                             }
                         }
                         CloudViewMode.WATERFALL -> {
-                            val folders = state.items.filter { it.effectiveIsFolder }
-                            val files = state.items.filterNot { it.effectiveIsFolder }
+                            val folders = remember(sortedItems) { sortedItems.filter { it.effectiveIsFolder } }
+                            val files = remember(sortedItems) { sortedItems.filterNot { it.effectiveIsFolder } }
+                            val staggeredState = rememberLazyStaggeredGridState()
+                            LaunchedEffect(staggeredState, sortedItems.size, hasMore, state.isLoadingMore) {
+                                snapshotFlow {
+                                    staggeredState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                                }.distinctUntilChanged().collect { lastVisible ->
+                                    loadMoreTrigger(lastVisible, staggeredState.layoutInfo.totalItemsCount)
+                                }
+                            }
                             LazyVerticalStaggeredGrid(
+                                state = staggeredState,
                                 columns = StaggeredGridCells.Adaptive(minSize = 148.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -745,6 +867,14 @@ fun CloudDriveScreen(
                                         onRename = { itemToRename = file },
                                         onDelete = { itemToDelete = file }
                                     )
+                                }
+                                if (hasMore || state.isLoadingMore) {
+                                    item(span = StaggeredGridItemSpan.FullLine, key = "cloud_waterfall_load_more") {
+                                        CloudLoadMoreFooter(
+                                            isLoadingMore = state.isLoadingMore,
+                                            onLoadMore = onLoadMore
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -935,8 +1065,8 @@ fun CloudDriveScreen(
 
     // Online File Preview Dialog (swipeable pager + progressive streaming + pinch-to-zoom)
     itemToPreview?.let { target ->
-        val previewableItems = remember(state.items, target.id) {
-            val nonFolders = state.items.filterNot { it.effectiveIsFolder }
+        val previewableItems = remember(sortedItems, target.id) {
+            val nonFolders = sortedItems.filterNot { it.effectiveIsFolder }
             if (nonFolders.any { it.id == target.id }) nonFolders else listOf(target)
         }
         val startIndex = remember(previewableItems, target.id) {
@@ -946,12 +1076,242 @@ fun CloudDriveScreen(
             items = previewableItems,
             initialIndex = startIndex,
             accessToken = state.activeAccessToken,
+            hasMorePages = !state.nextPageToken.isNullOrBlank(),
+            isLoadingMore = state.isLoadingMore,
+            onRequestMoreItems = onLoadMore,
             onLoadTextPreview = onLoadTextPreview,
             onDownload = {
                 onDownloadFile(it)
             },
             onDismiss = { itemToPreview = null }
         )
+    }
+}
+
+private fun sortCloudItems(
+    items: List<CloudFileItem>,
+    sortOption: SortOption,
+    sortDirection: SortDirection
+): List<CloudFileItem> {
+    if (items.size <= 1) return items
+    val dir = if (sortDirection == SortDirection.ASCENDING) 1 else -1
+    val comparator = Comparator<CloudFileItem> { a, b ->
+        if (a.effectiveIsFolder != b.effectiveIsFolder) {
+            return@Comparator if (a.effectiveIsFolder) -1 else 1
+        }
+        val cmp = when (sortOption) {
+            SortOption.NAME -> a.name.lowercase(Locale.getDefault())
+                .compareTo(b.name.lowercase(Locale.getDefault()))
+            SortOption.SIZE -> a.sizeBytes.compareTo(b.sizeBytes)
+            SortOption.DATE -> a.lastModifiedMillis.compareTo(b.lastModifiedMillis)
+            SortOption.TYPE -> {
+                val extA = a.name.substringAfterLast('.', "").lowercase(Locale.getDefault())
+                val extB = b.name.substringAfterLast('.', "").lowercase(Locale.getDefault())
+                val extCmp = extA.compareTo(extB)
+                if (extCmp != 0) extCmp else a.name.lowercase(Locale.getDefault())
+                    .compareTo(b.name.lowercase(Locale.getDefault()))
+            }
+        }
+        cmp * dir
+    }
+    return items.sortedWith(comparator)
+}
+
+@Composable
+private fun CloudLoadMoreFooter(
+    isLoadingMore: Boolean,
+    onLoadMore: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isLoadingMore) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text(
+                    text = "Đang tải thêm...",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            OutlinedButton(onClick = onLoadMore) {
+                Text("Tải thêm tệp")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudUploadQueuePanel(
+    tasks: List<CloudUploadTask>,
+    onPause: (String) -> Unit,
+    onResume: (String) -> Unit,
+    onCancel: (String) -> Unit,
+    onDismissTask: (String) -> Unit,
+    onMinimize: () -> Unit
+) {
+    val activeCount = tasks.count {
+        it.status == CloudUploadStatus.RUNNING || it.status == CloudUploadStatus.PAUSED
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("cloud_upload_queue_panel")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CloudUpload,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (activeCount > 0) "Tiến trình tải lên ($activeCount)" else "Hoàn tất tải lên",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onMinimize,
+                    modifier = Modifier.testTag("cloud_upload_hide_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Ẩn chạy ngầm")
+                }
+            }
+
+            tasks.forEach { task ->
+                val pct = (task.progressFraction * 100f).toInt().coerceIn(0, 100)
+                val sizeInfo = if (task.totalBytes > 0L) {
+                    "${Formatters.formatFileSize(task.uploadedBytes)} / ${Formatters.formatFileSize(task.totalBytes)}"
+                } else {
+                    Formatters.formatFileSize(task.uploadedBytes)
+                }
+                val statusLabel = when (task.status) {
+                    CloudUploadStatus.RUNNING -> "Đang tải lên • $pct%"
+                    CloudUploadStatus.PAUSED -> "Đã tạm dừng • $pct%"
+                    CloudUploadStatus.COMPLETED -> "Hoàn tất"
+                    CloudUploadStatus.FAILED -> task.errorMessage ?: "Thất bại"
+                    CloudUploadStatus.CANCELLED -> "Đã hủy"
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = task.fileName,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$statusLabel • $sizeInfo",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (task.status == CloudUploadStatus.FAILED) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        when (task.status) {
+                            CloudUploadStatus.RUNNING -> {
+                                IconButton(
+                                    onClick = { onPause(task.id) },
+                                    modifier = Modifier.testTag("cloud_upload_pause_${task.id}")
+                                ) {
+                                    Icon(Icons.Filled.Pause, contentDescription = "Tạm dừng tải lên")
+                                }
+                                IconButton(
+                                    onClick = { onCancel(task.id) },
+                                    modifier = Modifier.testTag("cloud_upload_cancel_${task.id}")
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Hủy tải lên")
+                                }
+                            }
+                            CloudUploadStatus.PAUSED -> {
+                                IconButton(
+                                    onClick = { onResume(task.id) },
+                                    modifier = Modifier.testTag("cloud_upload_resume_${task.id}")
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = "Tiếp tục tải lên")
+                                }
+                                IconButton(
+                                    onClick = { onCancel(task.id) },
+                                    modifier = Modifier.testTag("cloud_upload_cancel_${task.id}")
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Hủy tải lên")
+                                }
+                            }
+                            CloudUploadStatus.FAILED -> {
+                                IconButton(
+                                    onClick = { onResume(task.id) },
+                                    modifier = Modifier.testTag("cloud_upload_retry_${task.id}")
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = "Thử lại tải lên")
+                                }
+                                IconButton(
+                                    onClick = { onDismissTask(task.id) },
+                                    modifier = Modifier.testTag("cloud_upload_dismiss_${task.id}")
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Đóng")
+                                }
+                            }
+                            CloudUploadStatus.COMPLETED,
+                            CloudUploadStatus.CANCELLED -> {
+                                IconButton(
+                                    onClick = { onDismissTask(task.id) },
+                                    modifier = Modifier.testTag("cloud_upload_dismiss_${task.id}")
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Đóng")
+                                }
+                            }
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { task.progressFraction.coerceIn(0f, 1f) },
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1058,6 +1418,10 @@ private fun CloudLobbyIllustration(modifier: Modifier = Modifier) {
 private fun CloudAccountHeaderBar(
     account: CloudAccount,
     viewMode: CloudViewMode,
+    activeUploadCount: Int,
+    activeUploadProgressPercent: Int,
+    isUploadPanelMinimized: Boolean,
+    onExpandUploads: () -> Unit,
     onViewModeChange: (CloudViewMode) -> Unit,
     onUpload: () -> Unit,
     onNewFolder: () -> Unit,
@@ -1080,20 +1444,43 @@ private fun CloudAccountHeaderBar(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = account.displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (account.totalBytes > 0L) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "${Formatters.formatFileSize(account.usedBytes)} / ${Formatters.formatFileSize(account.totalBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = account.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    if (account.totalBytes > 0L) {
+                        Text(
+                            text = "${Formatters.formatFileSize(account.usedBytes)} / ${Formatters.formatFileSize(account.totalBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (activeUploadCount > 0 && isUploadPanelMinimized) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .clickable(onClick = onExpandUploads)
+                            .testTag("cloud_upload_minimized_pill")
+                    ) {
+                        Text(
+                            text = "↑ $activeUploadCount • $activeUploadProgressPercent%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
             if (account.totalBytes > 0L) {
@@ -1120,7 +1507,7 @@ private fun CloudAccountHeaderBar(
                             imageVector = when (viewMode) {
                                 CloudViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
                                 CloudViewMode.GRID -> Icons.Filled.GridView
-                                CloudViewMode.WATERFALL -> Icons.Filled.ViewQuilt
+                                CloudViewMode.WATERFALL -> Icons.AutoMirrored.Filled.ViewQuilt
                             },
                             contentDescription = "Đổi kiểu xem Cloud"
                         )
@@ -1137,7 +1524,7 @@ private fun CloudAccountHeaderBar(
                                         imageVector = when (mode) {
                                             CloudViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
                                             CloudViewMode.GRID -> Icons.Filled.GridView
-                                            CloudViewMode.WATERFALL -> Icons.Filled.ViewQuilt
+                                            CloudViewMode.WATERFALL -> Icons.AutoMirrored.Filled.ViewQuilt
                                         },
                                         contentDescription = null
                                     )

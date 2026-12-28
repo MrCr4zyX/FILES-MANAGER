@@ -79,10 +79,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.FileItem
+import com.example.ui.theme.AppTypography
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.SuppressForceDarkForReader
 import com.example.ui.theme.readerColorScheme
 import com.example.util.DocumentParsers
 import com.example.util.Formatters
+import com.example.util.LegacyFileTooLargeException
 import com.example.util.WordBlock
 import com.example.util.WordDocumentContent
 import com.example.util.WordSpanStyle
@@ -102,6 +105,7 @@ fun BuiltInWordViewer(
     var content by remember(item.path) { mutableStateOf<WordDocumentContent?>(null) }
     var isLoading by remember(item.path) { mutableStateOf(true) }
     var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
+    var isFileTooLarge by remember(item.path) { mutableStateOf(false) }
     var fontSizeSp by remember { mutableFloatStateOf(16f) }
     var isSearchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -115,6 +119,7 @@ fun BuiltInWordViewer(
     LaunchedEffect(item.path) {
         isLoading = true
         errorMessage = null
+        isFileTooLarge = false
         val parsed = withContext(Dispatchers.IO) {
             runCatching { DocumentParsers.parseWordDocument(File(item.path)) }
         }
@@ -124,6 +129,7 @@ fun BuiltInWordViewer(
                 isLoading = false
             },
             onFailure = { err ->
+                isFileTooLarge = err is LegacyFileTooLargeException
                 errorMessage = err.message ?: "Không thể đọc tài liệu Word này."
                 isLoading = false
             }
@@ -177,7 +183,8 @@ fun BuiltInWordViewer(
     }
 
     val activeColorScheme = readerColorScheme(isDarkReader)
-    MaterialTheme(colorScheme = activeColorScheme) {
+    MaterialTheme(colorScheme = activeColorScheme, typography = AppTypography) {
+        SuppressForceDarkForReader(isDarkReader)
         CompositionLocalProvider(LocalContentColor provides activeColorScheme.onSurface) {
             Surface(
                 modifier = Modifier
@@ -329,7 +336,12 @@ fun BuiltInWordViewer(
                             OutlinedButton(onClick = onOpenExternal) {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.action_open_external))
+                                Text(
+                                    stringResource(
+                                        if (isFileTooLarge) R.string.action_open_with_other_app
+                                        else R.string.action_open_external
+                                    )
+                                )
                             }
                         }
                     }

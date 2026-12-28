@@ -715,29 +715,13 @@ fun FolderOrFileIcon(
                 }
             }
         } else if (item.isDirectory) {
-            Icon(
-                imageVector = Icons.Filled.Folder,
-                contentDescription = stringResource(R.string.cd_folder_icon),
+            Folder3DBadgedIcon(
                 tint = tint,
-                modifier = Modifier.fillMaxSize()
+                iconSize = size,
+                badge = folderBadgeIcon(item.name),
+                alpha = if (item.isHidden) 0.58f else 1f,
+                contentDescription = stringResource(R.string.cd_folder_icon)
             )
-            folderBadgeIcon(item.name)?.let { badge ->
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 1.dp, bottom = 3.dp)
-                        .size(size * 0.36f)
-                ) {
-                    Icon(
-                        imageVector = badge,
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.padding(2.dp)
-                    )
-                }
-            }
         } else {
             Box(
                 modifier = Modifier

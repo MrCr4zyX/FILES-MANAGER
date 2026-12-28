@@ -465,11 +465,10 @@ private fun MediaCoverThumbnail(
             modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Filled.Folder,
-                contentDescription = null,
+            Folder3DIcon(
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(40.dp),
+                contentDescription = item.name
             )
         }
     }
@@ -549,11 +548,9 @@ fun MediaActiveGroupHeader(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Folder,
-                            contentDescription = null,
+                        Folder3DIcon(
                             tint = folderTint,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = "Mở thư mục",

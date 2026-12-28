@@ -15,6 +15,7 @@ import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -52,29 +53,40 @@ class GoogleDriveClient(
         accessToken: String,
         folderId: String,
         searchQuery: String = ""
-    ): Result<List<CloudFileItem>> = withContext(Dispatchers.IO) {
+    ): Result<List<CloudFileItem>> = listFilesPage(accessToken, folderId, searchQuery, pageToken = null)
+        .map { it.items }
+
+    suspend fun listFilesPage(
+        accessToken: String,
+        folderId: String,
+        searchQuery: String = "",
+        pageToken: String? = null,
+        pageSize: Int = 100
+    ): Result<CloudDrivePage> = withContext(Dispatchers.IO) {
         runCatching {
             val q = buildDriveQuery(folderId, searchQuery)
-            val url = "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+            val urlBuilder = "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
                 .addQueryParameter("q", q)
-                .addQueryParameter("pageSize", "150")
+                .addQueryParameter("pageSize", pageSize.coerceIn(20, 200).toString())
                 .addQueryParameter("orderBy", "folder,modifiedTime desc,name")
                 .addQueryParameter("supportsAllDrives", "true")
                 .addQueryParameter("includeItemsFromAllDrives", "true")
                 .addQueryParameter(
                     "fields",
-                    "files(id,name,mimeType,size,modifiedTime,parents,webViewLink,thumbnailLink,shortcutDetails(targetId,targetMimeType))"
+                    "nextPageToken,files(id,name,mimeType,size,modifiedTime,parents,webViewLink,thumbnailLink,shortcutDetails(targetId,targetMimeType))"
                 )
-                .build()
+            if (!pageToken.isNullOrBlank()) {
+                urlBuilder.addQueryParameter("pageToken", pageToken)
+            }
             val req = Request.Builder()
-                .url(url)
+                .url(urlBuilder.build())
                 .header("Authorization", "Bearer $accessToken")
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
                 if (!res.isSuccessful) throwForHttpError(res.code, body, "Không thể tải danh sách Google Drive")
-                parseFilesJson(body, fallbackParentId = folderId)
+                parseFilesPageJson(body, fallbackParentId = folderId)
             }
         }
     }
@@ -107,31 +119,224 @@ class GoogleDriveClient(
         accessToken: String,
         parentId: String,
         localFile: File,
-        mimeType: String
+        mimeType: String,
+        onProgress: ((uploadedBytes: Long, totalBytes: Long) -> Unit)? = null
     ): Result<CloudFileItem> = withContext(Dispatchers.IO) {
         runCatching {
             require(localFile.exists() && localFile.isFile) { "Tệp tải lên không tồn tại." }
-            val metadataJson = JSONObject()
-                .put("name", localFile.name)
-                .put("parents", org.json.JSONArray().put(parentId))
-                .toString()
+            localFile.inputStream().use { stream ->
+                uploadStreamResumable(
+                    accessToken = accessToken,
+                    parentId = parentId,
+                    fileName = localFile.name,
+                    mimeType = mimeType,
+                    totalBytes = localFile.length(),
+                    inputStream = stream,
+                    onProgress = onProgress
+                ).getOrThrow()
+            }
+        }
+    }
 
-            val multipart = MultipartBody.Builder()
-                .setType("multipart/related".toMediaType())
-                .addPart(metadataJson.toRequestBody(JSON_MEDIA_TYPE))
-                .addPart(localFile.asRequestBody(mimeType.ifBlank { "application/octet-stream" }.toMediaType()))
-                .build()
+    /**
+     * Uploads a stream directly to Google Drive in aligned 1 MB chunks using the Resumable Upload API.
+     * Supports resuming an existing [existingSessionUrl] from its committed byte offset on Drive.
+     */
+    suspend fun uploadStreamResumable(
+        accessToken: String,
+        parentId: String,
+        fileName: String,
+        mimeType: String,
+        totalBytes: Long,
+        inputStream: InputStream,
+        existingSessionUrl: String? = null,
+        onSessionCreated: ((String) -> Unit)? = null,
+        onProgress: ((uploadedBytes: Long, totalBytes: Long) -> Unit)? = null
+    ): Result<CloudFileItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
+            val safeName = sanitizeRemoteFileName(fileName)
 
-            val req = Request.Builder()
-                .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime,parents")
-                .header("Authorization", "Bearer $accessToken")
-                .post(multipart)
-                .build()
+            var sessionUrl = existingSessionUrl
+            var startOffset = 0L
 
-            httpClient.newCall(req).execute().use { res ->
+            if (!sessionUrl.isNullOrBlank() && totalBytes > 0L) {
+                val queried = queryResumableOffset(sessionUrl, totalBytes)
+                when {
+                    queried.completedItem != null -> {
+                        onProgress?.invoke(totalBytes, totalBytes)
+                        return@runCatching queried.completedItem
+                    }
+                    queried.nextOffset >= 0L -> {
+                        startOffset = queried.nextOffset
+                    }
+                    else -> {
+                        // Session expired or invalid -> start a clean session
+                        sessionUrl = null
+                        startOffset = 0L
+                    }
+                }
+            }
+
+            if (sessionUrl.isNullOrBlank()) {
+                val metadataJson = JSONObject()
+                    .put("name", safeName)
+                    .put("parents", org.json.JSONArray().put(parentId))
+                    .toString()
+
+                val initReqBuilder = Request.Builder()
+                    .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime,parents,webViewLink,thumbnailLink")
+                    .header("Authorization", "Bearer $accessToken")
+                    .header("X-Upload-Content-Type", resolvedMime)
+                    .post(metadataJson.toRequestBody(JSON_MEDIA_TYPE))
+                if (totalBytes >= 0L) {
+                    initReqBuilder.header("X-Upload-Content-Length", totalBytes.toString())
+                }
+
+                sessionUrl = httpClient.newCall(initReqBuilder.build()).execute().use { initRes ->
+                    val initBody = initRes.body?.string().orEmpty()
+                    if (!initRes.isSuccessful) {
+                        throwForHttpError(initRes.code, initBody, "Không thể khởi tạo phiên tải lên Google Drive")
+                    }
+                    initRes.header("Location")
+                        ?: throw IllegalStateException("Google Drive không trả về URL phiên tải lên.")
+                }
+                startOffset = 0L
+            }
+            onSessionCreated?.invoke(sessionUrl)
+
+            // Empty 0-byte file fast path
+            if (totalBytes == 0L) {
+                val emptyReq = Request.Builder()
+                    .url(sessionUrl)
+                    .header("Content-Range", "bytes */0")
+                    .put(ByteArray(0).toRequestBody(resolvedMime.toMediaType()))
+                    .build()
+                return@runCatching httpClient.newCall(emptyReq).execute().use { res ->
+                    val body = res.body?.string().orEmpty()
+                    if (!res.isSuccessful) throwForHttpError(res.code, body, "Tải lên Google Drive thất bại")
+                    onProgress?.invoke(0L, 0L)
+                    parseSingleFile(JSONObject(body), parentId)
+                }
+            }
+
+            // Skip already-uploaded bytes when resuming a paused session
+            if (startOffset > 0L) {
+                skipFully(inputStream, startOffset)
+                onProgress?.invoke(startOffset, totalBytes.coerceAtLeast(startOffset))
+            }
+
+            // Chunk size must be a multiple of 256 KiB per Google Drive Resumable Upload spec
+            val chunkSize = 1024 * 1024 // 1 MiB
+            val buffer = ByteArray(chunkSize)
+            var offset = startOffset
+            val knownTotal = totalBytes.takeIf { it > 0L } ?: -1L
+
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                var bytesInChunk = 0
+                while (bytesInChunk < chunkSize) {
+                    val read = inputStream.read(buffer, bytesInChunk, chunkSize - bytesInChunk)
+                    if (read <= 0) break
+                    bytesInChunk += read
+                }
+
+                if (bytesInChunk == 0) {
+                    val finalTotal = knownTotal.takeIf { it >= 0L } ?: offset
+                    val finalizeReq = Request.Builder()
+                        .url(sessionUrl)
+                        .header("Content-Range", "bytes */$finalTotal")
+                        .put(ByteArray(0).toRequestBody(resolvedMime.toMediaType()))
+                        .build()
+                    return@runCatching httpClient.newCall(finalizeReq).execute().use { finalRes ->
+                        val finalBody = finalRes.body?.string().orEmpty()
+                        if (!finalRes.isSuccessful) {
+                            throwForHttpError(finalRes.code, finalBody, "Hoàn tất tải lên Google Drive thất bại")
+                        }
+                        onProgress?.invoke(offset, finalTotal)
+                        parseSingleFile(JSONObject(finalBody), parentId)
+                    }
+                }
+
+                val isStreamEof = bytesInChunk < chunkSize ||
+                    (knownTotal > 0L && (offset + bytesInChunk) >= knownTotal)
+                val endByte = offset + bytesInChunk - 1L
+                val totalMarker = if (knownTotal > 0L) {
+                    knownTotal.toString()
+                } else if (isStreamEof) {
+                    (offset + bytesInChunk).toString()
+                } else {
+                    "*"
+                }
+                val contentRange = "bytes $offset-$endByte/$totalMarker"
+
+                val chunkReq = Request.Builder()
+                    .url(sessionUrl)
+                    .header("Content-Range", contentRange)
+                    .put(buffer.toRequestBody(resolvedMime.toMediaType(), 0, bytesInChunk))
+                    .build()
+
+                val uploadedItem: CloudFileItem? = httpClient.newCall(chunkReq).execute().use { chunkRes ->
+                    val code = chunkRes.code
+                    val respBody = chunkRes.body?.string().orEmpty()
+                    when {
+                        code == 308 -> null
+                        chunkRes.isSuccessful -> parseSingleFile(JSONObject(respBody), parentId)
+                        else -> throwForHttpError(code, respBody, "Tải lên Google Drive thất bại")
+                    }
+                }
+
+                offset += bytesInChunk
+                onProgress?.invoke(offset, knownTotal.coerceAtLeast(offset))
+                if (uploadedItem != null) {
+                    return@runCatching uploadedItem
+                }
+            }
+            throw IllegalStateException("Phiên tải lên kết thúc không hợp lệ.")
+        }
+    }
+
+    private data class ResumableOffsetQuery(
+        val nextOffset: Long,
+        val completedItem: CloudFileItem? = null
+    )
+
+    private fun queryResumableOffset(sessionUrl: String, totalBytes: Long): ResumableOffsetQuery {
+        val probeReq = Request.Builder()
+            .url(sessionUrl)
+            .header("Content-Range", "bytes */$totalBytes")
+            .put(ByteArray(0).toRequestBody(null, 0, 0))
+            .build()
+        return runCatching {
+            httpClient.newCall(probeReq).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throwForHttpError(res.code, body, "Tải lên Google Drive thất bại")
-                parseSingleFile(JSONObject(body), parentId)
+                when {
+                    res.isSuccessful -> ResumableOffsetQuery(
+                        nextOffset = totalBytes,
+                        completedItem = parseSingleFile(JSONObject(body), "root")
+                    )
+                    res.code == 308 -> {
+                        val range = res.header("Range").orEmpty()
+                        val lastByte = range.substringAfter("-", "").toLongOrNull()
+                        ResumableOffsetQuery(nextOffset = if (lastByte != null) lastByte + 1L else 0L)
+                    }
+                    else -> ResumableOffsetQuery(nextOffset = -1L)
+                }
+            }
+        }.getOrElse { ResumableOffsetQuery(nextOffset = -1L) }
+    }
+
+    private fun skipFully(input: InputStream, bytesToSkip: Long) {
+        var remaining = bytesToSkip
+        val discard = ByteArray(16 * 1024)
+        while (remaining > 0L) {
+            val skipped = input.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                val read = input.read(discard, 0, minOf(discard.size.toLong(), remaining).toInt())
+                if (read <= 0) break
+                remaining -= read
             }
         }
     }
@@ -375,15 +580,20 @@ class GoogleDriveClient(
             )
         }
 
-        fun parseFilesJson(json: String, fallbackParentId: String): List<CloudFileItem> {
+        fun parseFilesJson(json: String, fallbackParentId: String): List<CloudFileItem> =
+            parseFilesPageJson(json, fallbackParentId).items
+
+        fun parseFilesPageJson(json: String, fallbackParentId: String): CloudDrivePage {
             val root = JSONObject(json)
-            val files = root.optJSONArray("files") ?: return emptyList()
-            return buildList {
+            val nextToken = root.optString("nextPageToken").takeIf { it.isNotBlank() }
+            val files = root.optJSONArray("files") ?: return CloudDrivePage(emptyList(), nextToken)
+            val list = buildList {
                 for (i in 0 until files.length()) {
                     val obj = files.optJSONObject(i) ?: continue
                     add(parseSingleFile(obj, fallbackParentId))
                 }
             }
+            return CloudDrivePage(items = list, nextPageToken = nextToken)
         }
 
         private fun parseSingleFile(obj: JSONObject, fallbackParentId: String): CloudFileItem {

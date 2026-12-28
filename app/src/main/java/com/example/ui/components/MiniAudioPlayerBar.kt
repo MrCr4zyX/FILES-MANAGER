@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -31,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,9 +47,38 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.audio.AudioPlaybackState
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
+
+/**
+ * Subset of [AudioPlaybackState] that changes infrequently (excluding 250ms position ticks)
+ * so [MiniAudioPlayerBar] and its host scaffold avoid unnecessary recompositions.
+ */
+data class MiniAudioBarInfo(
+    val isActive: Boolean = false,
+    val title: String = "",
+    val fallbackName: String = "",
+    val artist: String = "",
+    val cdDiscBitmap: Bitmap? = null,
+    val isPlaying: Boolean = false,
+    val durationMs: Int = 0
+) {
+    val displayTitle: String
+        get() = title.ifBlank { fallbackName }
+}
+
+fun AudioPlaybackState.toMiniBarInfo(): MiniAudioBarInfo = MiniAudioBarInfo(
+    isActive = isActive,
+    title = title,
+    fallbackName = currentItem?.name.orEmpty(),
+    artist = artist,
+    cdDiscBitmap = cdDiscBitmap,
+    isPlaying = isPlaying,
+    durationMs = durationMs
+)
 
 /**
  * Compact docked audio bar shown while music keeps playing in the background so users can
@@ -55,7 +86,9 @@ import kotlinx.coroutines.isActive
  */
 @Composable
 fun MiniAudioPlayerBar(
-    audioState: AudioPlaybackState,
+    info: MiniAudioBarInfo,
+    positionMsFlow: Flow<Int>,
+    initialPositionMs: () -> Int,
     onOpenFullPlayer: () -> Unit,
     onPrev: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -64,8 +97,8 @@ fun MiniAudioPlayerBar(
     modifier: Modifier = Modifier
 ) {
     val rotation = remember { Animatable(0f) }
-    LaunchedEffect(audioState.isPlaying) {
-        if (audioState.isPlaying) {
+    LaunchedEffect(info.isPlaying) {
+        if (info.isPlaying) {
             while (isActive) {
                 rotation.animateTo(
                     targetValue = rotation.value + 360f,
@@ -73,12 +106,6 @@ fun MiniAudioPlayerBar(
                 )
             }
         }
-    }
-
-    val progress = if (audioState.durationMs > 0) {
-        (audioState.positionMs.toFloat() / audioState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
     }
 
     Surface(
@@ -90,13 +117,10 @@ fun MiniAudioPlayerBar(
             .testTag("mini_audio_player_bar")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            MiniAudioProgressBar(
+                durationMs = info.durationMs,
+                positionMsFlow = positionMsFlow,
+                initialPositionMs = initialPositionMs
             )
             Row(
                 modifier = Modifier
@@ -113,7 +137,7 @@ fun MiniAudioPlayerBar(
                         .graphicsLayer { rotationZ = rotation.value % 360f },
                     contentAlignment = Alignment.Center
                 ) {
-                    val discBmp = audioState.cdDiscBitmap
+                    val discBmp = info.cdDiscBitmap
                     if (discBmp != null && !discBmp.isRecycled) {
                         Image(
                             bitmap = discBmp.asImageBitmap(),
@@ -149,17 +173,17 @@ fun MiniAudioPlayerBar(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = audioState.title.ifBlank { audioState.currentItem?.name.orEmpty() },
+                        text = info.displayTitle,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (audioState.isPlaying) {
-                            audioState.artist
+                        text = if (info.isPlaying) {
+                            info.artist
                         } else {
-                            "Đã tạm dừng • ${audioState.artist}"
+                            "Đã tạm dừng • ${info.artist}"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -191,7 +215,7 @@ fun MiniAudioPlayerBar(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (audioState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            imageVector = if (info.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             contentDescription = stringResource(R.string.audio_play_pause),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
@@ -223,4 +247,29 @@ fun MiniAudioPlayerBar(
             }
         }
     }
+}
+
+@Composable
+private fun MiniAudioProgressBar(
+    durationMs: Int,
+    positionMsFlow: Flow<Int>,
+    initialPositionMs: () -> Int,
+    modifier: Modifier = Modifier
+) {
+    val positionMs by positionMsFlow.collectAsStateWithLifecycle(
+        initialValue = remember { initialPositionMs() }
+    )
+    val progress = if (durationMs > 0) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.dp),
+        color = MaterialTheme.colorScheme.primary,
+        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+    )
 }

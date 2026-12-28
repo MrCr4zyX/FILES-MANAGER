@@ -176,6 +176,7 @@ import com.example.ui.components.AdvancedSearchFilterBar
 import com.example.ui.components.AppearanceSettingsDialog
 import com.example.ui.components.ArchiveFilterBar
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Computer
 import com.example.cloud.CloudProvider
 import com.example.ui.components.BatchRenameDialog
@@ -201,6 +202,7 @@ import com.example.ui.components.MediaActiveGroupHeader
 import com.example.ui.components.MediaFolderChipBar
 import com.example.ui.components.MediaFolderGroupsGrid
 import com.example.ui.components.MiniAudioPlayerBar
+import com.example.ui.components.toMiniBarInfo
 import com.example.ui.components.MultiFilePropertiesDialog
 import com.example.ui.components.OverviewScreen
 import com.example.ui.components.PasteConflictDialog
@@ -216,10 +218,15 @@ import com.example.ui.components.buildMediaFolderGroups
 import com.example.util.FileIntents
 import com.example.util.Formatters
 import com.example.util.SelectionRangeUtils
+import com.example.model.FolderColorPreset
+import com.example.model.SortDirection
+import com.example.model.SortOption
 import com.example.viewmodel.FileManagerEvent
-import com.example.viewmodel.FileManagerUiState
 import com.example.viewmodel.FileManagerViewModel
+import com.example.viewmodel.SelectionUiState
+import com.example.viewmodel.WorkspaceUiState
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.example.util.WallpaperImageOptimizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -227,12 +234,122 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.random.Random
 
+private data class ShellAppearanceSlice(
+    val themeMode: ThemeMode,
+    val atmosphericBackground: Boolean,
+    val customWallpaperPath: String?,
+    val backgroundBlurDp: Float,
+    val folderColor: FolderColorPreset,
+    val isVaultLockedEnabled: Boolean,
+    val isVaultUnlocked: Boolean
+)
+
+private data class PreviewFlagsSlice(
+    val isAudioPreviewOpen: Boolean,
+    val hasPreviewOrDetails: Boolean
+)
+
+private data class CloudViewPrefsSlice(
+    val viewPreset: ViewPreset,
+    val sortOption: SortOption,
+    val sortDirection: SortDirection
+)
+
+private data class BrowserPrefsSlice(
+    val viewPreset: ViewPreset,
+    val favoritePaths: Set<String>,
+    val recentMediaFolderPaths: List<String>,
+    val isVaultLockedEnabled: Boolean,
+    val vaultPinHash: String?,
+    val vaultBiometricEnabled: Boolean,
+    val isVaultUnlocked: Boolean
+)
+
+private data class PreviewPrefsSlice(
+    val favoritePaths: Set<String>,
+    val videoAutoPlayNext: Boolean
+)
+
+private data class BrowserOverviewSlice(
+    val personalSpacePath: String,
+    val storageUsedPercent: Int
+)
+
 @Composable
 fun FileManagerApp(
     viewModel: FileManagerViewModel
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val audioState by AudioPlaybackController.state.collectAsStateWithLifecycle()
+    val workspaceState by viewModel.workspaceState.collectAsStateWithLifecycle()
+    val selectionState by viewModel.selectionState.collectAsStateWithLifecycle()
+    val shellAppearanceFlow = remember(viewModel) {
+        viewModel.settingsState
+            .map {
+                ShellAppearanceSlice(
+                    themeMode = it.preferences.themeMode,
+                    atmosphericBackground = it.preferences.atmosphericBackground,
+                    customWallpaperPath = it.preferences.customWallpaperPath,
+                    backgroundBlurDp = it.preferences.backgroundBlurDp,
+                    folderColor = it.preferences.folderColor,
+                    isVaultLockedEnabled = it.preferences.isVaultLockedEnabled,
+                    isVaultUnlocked = it.isVaultUnlocked
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val shellAppearance by shellAppearanceFlow.collectAsStateWithLifecycle(
+        initialValue = remember(viewModel) {
+            val s = viewModel.settingsState.value
+            ShellAppearanceSlice(
+                themeMode = s.preferences.themeMode,
+                atmosphericBackground = s.preferences.atmosphericBackground,
+                customWallpaperPath = s.preferences.customWallpaperPath,
+                backgroundBlurDp = s.preferences.backgroundBlurDp,
+                folderColor = s.preferences.folderColor,
+                isVaultLockedEnabled = s.preferences.isVaultLockedEnabled,
+                isVaultUnlocked = s.isVaultUnlocked
+            )
+        }
+    )
+    val personalSpacePathFlow = remember(viewModel) {
+        viewModel.overviewState
+            .map { it.personalSpacePath }
+            .distinctUntilChanged()
+    }
+    val personalSpacePath by personalSpacePathFlow.collectAsStateWithLifecycle(
+        initialValue = remember(viewModel) { viewModel.overviewState.value.personalSpacePath }
+    )
+    val previewFlagsFlow = remember(viewModel) {
+        viewModel.previewState
+            .map {
+                PreviewFlagsSlice(
+                    isAudioPreviewOpen = it.previewFile?.isAudioPreviewable == true,
+                    hasPreviewOrDetails = it.previewFile != null || it.detailsFile != null
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val previewFlags by previewFlagsFlow.collectAsStateWithLifecycle(
+        initialValue = remember(viewModel) {
+            val p = viewModel.previewState.value
+            PreviewFlagsSlice(
+                isAudioPreviewOpen = p.previewFile?.isAudioPreviewable == true,
+                hasPreviewOrDetails = p.previewFile != null || p.detailsFile != null
+            )
+        }
+    )
+    val miniAudioInfoFlow = remember {
+        AudioPlaybackController.state
+            .map { it.toMiniBarInfo() }
+            .distinctUntilChanged()
+    }
+    val miniAudioInfo by miniAudioInfoFlow.collectAsStateWithLifecycle(
+        initialValue = remember { AudioPlaybackController.state.value.toMiniBarInfo() }
+    )
+    val audioPositionFlow = remember {
+        AudioPlaybackController.state
+            .map { it.positionMs }
+            .distinctUntilChanged()
+    }
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -263,15 +380,15 @@ fun FileManagerApp(
         }
     }
 
-    val folderTint = Color(state.preferences.folderColor.colorHex)
+    val folderTint = Color(shellAppearance.folderColor.colorHex)
 
     val pagerState = rememberPagerState(
-        initialPage = state.activeTabIndex,
-        pageCount = { state.tabs.size }
+        initialPage = workspaceState.activeTabIndex,
+        pageCount = { workspaceState.tabs.size }
     )
 
-    LaunchedEffect(state.activeTabIndex, state.tabs.size) {
-        val target = state.activeTabIndex.coerceIn(0, (state.tabs.size - 1).coerceAtLeast(0))
+    LaunchedEffect(workspaceState.activeTabIndex, workspaceState.tabs.size) {
+        val target = workspaceState.activeTabIndex.coerceIn(0, (workspaceState.tabs.size - 1).coerceAtLeast(0))
         if (pagerState.currentPage != target) {
             pagerState.animateScrollToPage(target)
         }
@@ -312,11 +429,10 @@ fun FileManagerApp(
         }
     }
 
-    val activeTab = state.activeTab
+    val activeTab = workspaceState.activeTab
     val shouldInterceptBack = drawerState.isOpen ||
-        state.previewFile != null ||
-        state.detailsFile != null ||
-        state.isSelectionMode ||
+        previewFlags.hasPreviewOrDetails ||
+        selectionState.isSelectionMode ||
         activeTab.isSearchActive ||
         (activeTab.supportsFolderGrouping && activeTab.selectedFolderGroupPath != null) ||
         (activeTab.supportsDocumentSubFilters && activeTab.selectedDocumentSubFilter != null) ||
@@ -342,7 +458,7 @@ fun FileManagerApp(
         }
     }
 
-    val isDarkEffective = when (state.preferences.themeMode) {
+    val isDarkEffective = when (shellAppearance.themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
@@ -352,7 +468,7 @@ fun FileManagerApp(
         drawerState = drawerState,
         drawerContent = {
             AppNavigationDrawerContent(
-                state = state,
+                activeTabKind = activeTab.kind,
                 onSelectHomepage = {
                     scope.launch { drawerState.close() }
                     viewModel.selectTab(0)
@@ -406,9 +522,9 @@ fun FileManagerApp(
 
             AtmosphericBackdrop(
                 isDark = isDarkEffective,
-                enableStars = state.preferences.atmosphericBackground,
-                customWallpaperPath = state.preferences.customWallpaperPath,
-                blurDp = state.preferences.backgroundBlurDp
+                enableStars = shellAppearance.atmosphericBackground,
+                customWallpaperPath = shellAppearance.customWallpaperPath,
+                blurDp = shellAppearance.backgroundBlurDp
             )
 
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
@@ -419,11 +535,12 @@ fun FileManagerApp(
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 topBar = {
                     EsStyleTopWorkspaceHeader(
-                        state = state,
+                        workspaceState = workspaceState,
+                        selectionState = selectionState,
                         canUseDualPane = canUseDualPane,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onSelectTab = { viewModel.selectTab(it) },
-                        onCloseCurrentTab = { viewModel.closeTab(state.activeTabIndex) },
+                        onCloseCurrentTab = { viewModel.closeTab(workspaceState.activeTabIndex) },
                         onOpenTabSwitcher = { showTabSwitcherSheet = true },
                         onToggleDualPane = { viewModel.toggleDualPane() },
                         onBreadcrumbClick = { viewModel.navigateDirectoryInActiveTab(it) },
@@ -437,9 +554,9 @@ fun FileManagerApp(
                     )
                 },
                 bottomBar = {
-                    val activeIsVaultLocked = isVaultDirectoryTab(activeTab, state.personalSpacePath) &&
-                        state.preferences.isVaultLockedEnabled &&
-                        !state.isVaultUnlocked
+                    val activeIsVaultLocked = isVaultDirectoryTab(activeTab, personalSpacePath) &&
+                        shellAppearance.isVaultLockedEnabled &&
+                        !shellAppearance.isVaultUnlocked
                     if (!activeIsVaultLocked) {
                         Column(
                             modifier = Modifier
@@ -448,12 +565,14 @@ fun FileManagerApp(
                                 .navigationBarsPadding()
                         ) {
                             AnimatedVisibility(
-                                visible = audioState.isActive && state.previewFile?.isAudioPreviewable != true,
+                                visible = miniAudioInfo.isActive && !previewFlags.isAudioPreviewOpen,
                                 enter = slideInVertically { it } + fadeIn(),
                                 exit = slideOutVertically { it } + fadeOut()
                             ) {
                                 MiniAudioPlayerBar(
-                                    audioState = audioState,
+                                    info = miniAudioInfo,
+                                    positionMsFlow = audioPositionFlow,
+                                    initialPositionMs = { AudioPlaybackController.state.value.positionMs },
                                     onOpenFullPlayer = { viewModel.reopenActiveAudioPlayer() },
                                     onPrev = { AudioPlaybackController.playPrevious(context) },
                                     onTogglePlayPause = { AudioPlaybackController.togglePlayPause(context) },
@@ -462,49 +581,45 @@ fun FileManagerApp(
                                 )
                             }
 
-                            AnimatedVisibility(
-                                visible = state.clipboard != null,
-                                enter = slideInVertically { it } + fadeIn(),
-                                exit = slideOutVertically { it } + fadeOut()
-                            ) {
-                                state.clipboard?.let { clip ->
-                                    LinkedClipboardBar(
-                                        clipboard = clip,
-                                        canPasteHere = activeTab.kind == TabKind.DIRECTORY,
-                                        activeTabTitle = activeTab.title,
-                                        onPaste = { viewModel.pasteClipboardHere() },
-                                        onCancel = { viewModel.clearClipboard() }
-                                    )
-                                }
-                            }
+                            ClipboardBarHost(
+                                viewModel = viewModel,
+                                canPasteHere = activeTab.kind == TabKind.DIRECTORY,
+                                activeTabTitle = activeTab.title
+                            )
+
+                            BackgroundCloudUploadBarHost(
+                                viewModel = viewModel,
+                                isOnCloudDriveTab = activeTab.kind == TabKind.CLOUD_DRIVE
+                            )
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-                            if (state.isSelectionMode) {
-                                val selectedItems = activeTab.displayedItems.filter { it.path in state.selectedPaths }
+                            if (selectionState.isSelectionMode) {
+                                val selectedPaths = selectionState.selectedPaths
+                                val selectedItems = activeTab.displayedItems.filter { it.path in selectedPaths }
                                 val selectedAudioItems = selectedItems.filter { it.isAudioPreviewable }
-                                val singleSelectedFile = if (state.selectedPaths.size == 1) {
-                                    val path = state.selectedPaths.first()
+                                val singleSelectedFile = if (selectedPaths.size == 1) {
+                                    val path = selectedPaths.first()
                                     activeTab.items.firstOrNull { it.path == path && !it.isDirectory }
                                 } else {
                                     null
                                 }
                                 SelectionBottomBar(
-                                    selectedCount = state.selectedPaths.size,
+                                    selectedCount = selectedPaths.size,
                                     selectedSingleFile = singleSelectedFile,
                                     hasSelectedAudio = selectedAudioItems.isNotEmpty(),
                                     showMoreMenu = showMoreMenu,
                                     onToggleMoreMenu = { showMoreMenu = it },
                                     onCopy = {
-                                        viewModel.stageClipboard(state.selectedPaths, ClipboardOperation.COPY)
+                                        viewModel.stageClipboard(selectedPaths, ClipboardOperation.COPY)
                                     },
                                     onMove = {
-                                        viewModel.stageClipboard(state.selectedPaths, ClipboardOperation.MOVE)
+                                        viewModel.stageClipboard(selectedPaths, ClipboardOperation.MOVE)
                                     },
-                                    onDelete = { deleteTargets = state.selectedPaths.toList() },
+                                    onDelete = { deleteTargets = selectedPaths.toList() },
                                     onRename = {
-                                        if (state.selectedPaths.size == 1) {
-                                            val path = state.selectedPaths.first()
+                                        if (selectedPaths.size == 1) {
+                                            val path = selectedPaths.first()
                                             renameTarget = activeTab.items.firstOrNull { it.path == path }
                                         }
                                     },
@@ -523,15 +638,15 @@ fun FileManagerApp(
                                         viewModel.addAudioSelectionToNowPlaying(context, selectedAudioItems)
                                     },
                                     onCompressZip = {
-                                        if (state.selectedPaths.isNotEmpty()) {
-                                            zipTargets = state.selectedPaths.toList()
+                                        if (selectedPaths.isNotEmpty()) {
+                                            zipTargets = selectedPaths.toList()
                                         }
                                     },
-                                    onShare = { viewModel.shareItems(state.selectedPaths) },
+                                    onShare = { viewModel.shareItems(selectedPaths) },
                                     onToggleSelectAll = { viewModel.toggleSelectAllVisible() },
                                     onClearSelection = { viewModel.clearSelectedItemsKeepingMode() },
                                     onDetails = {
-                                        val targets = activeTab.items.filter { it.path in state.selectedPaths }
+                                        val targets = activeTab.items.filter { it.path in selectedPaths }
                                         if (targets.size == 1) {
                                             viewModel.showDetails(targets.first())
                                         } else if (targets.size > 1) {
@@ -539,14 +654,14 @@ fun FileManagerApp(
                                         }
                                     },
                                     onToggleFavorite = {
-                                        state.selectedPaths.forEach { viewModel.toggleFavorite(it) }
+                                        selectedPaths.forEach { viewModel.toggleFavorite(it) }
                                     }
                                 )
                             } else {
                                 NormalBottomBar(
                                     activeTab = activeTab,
-                                    isVaultPinEnabled = state.preferences.isVaultLockedEnabled,
-                                    isVaultUnlocked = state.isVaultUnlocked,
+                                    isVaultPinEnabled = shellAppearance.isVaultLockedEnabled,
+                                    isVaultUnlocked = shellAppearance.isVaultUnlocked,
                                     showCreateMenu = showCreateMenu,
                                     showMoreMenu = showMoreMenu,
                                     onToggleCreateMenu = { showCreateMenu = it },
@@ -574,17 +689,17 @@ fun FileManagerApp(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    val secondaryTab = state.secondaryTab
-                    val secondaryIndex = state.resolvedSecondaryTabIndex
-                    if (state.isDualPaneEnabled && canUseDualPane && secondaryTab != null && secondaryIndex != null) {
+                    val secondaryTab = workspaceState.secondaryTab
+                    val secondaryIndex = workspaceState.resolvedSecondaryTabIndex
+                    if (workspaceState.isDualPaneEnabled && canUseDualPane && secondaryTab != null && secondaryIndex != null) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("dual_pane_workspace")
                         ) {
-                            if (state.isSelectionMode && state.selectedPaths.isNotEmpty() && secondaryTab.kind == TabKind.DIRECTORY) {
+                            if (selectionState.isSelectionMode && selectionState.selectedPaths.isNotEmpty() && secondaryTab.kind == TabKind.DIRECTORY) {
                                 CrossPaneTransferBar(
-                                    selectedCount = state.selectedPaths.size,
+                                    selectedCount = selectionState.selectedPaths.size,
                                     targetPaneTitle = secondaryTab.title,
                                     onCopyToOtherPane = {
                                         viewModel.transferSelectionToTab(secondaryTab.id, ClipboardOperation.COPY)
@@ -600,7 +715,7 @@ fun FileManagerApp(
                                     DualPaneHeaderBar(
                                         paneLabel = "left",
                                         tab = activeTab,
-                                        allTabs = state.tabs,
+                                        allTabs = workspaceState.tabs,
                                         isFocused = true,
                                         onFocusPane = {},
                                         onNavigateUp = { viewModel.navigateUp() },
@@ -609,8 +724,7 @@ fun FileManagerApp(
                                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                         WorkspaceTabPageContent(
                                             tab = activeTab,
-                                            pageIndex = state.activeTabIndex,
-                                            state = state,
+                                            pageIndex = workspaceState.activeTabIndex,
                                             folderTint = folderTint,
                                             isWideScreen = false,
                                             isInteractiveSelectionPane = true,
@@ -633,7 +747,7 @@ fun FileManagerApp(
                                     DualPaneHeaderBar(
                                         paneLabel = "right",
                                         tab = secondaryTab,
-                                        allTabs = state.tabs,
+                                        allTabs = workspaceState.tabs,
                                         isFocused = false,
                                         onFocusPane = { viewModel.selectTab(secondaryIndex) },
                                         onNavigateUp = {
@@ -651,7 +765,6 @@ fun FileManagerApp(
                                         WorkspaceTabPageContent(
                                             tab = secondaryTab,
                                             pageIndex = secondaryIndex,
-                                            state = state,
                                             folderTint = folderTint,
                                             isWideScreen = false,
                                             isInteractiveSelectionPane = false,
@@ -686,16 +799,15 @@ fun FileManagerApp(
                     } else {
                         HorizontalPager(
                             state = pagerState,
-                            key = { page -> state.tabs.getOrNull(page)?.id ?: page },
+                            key = { page -> workspaceState.tabs.getOrNull(page)?.id ?: page },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("tabs_horizontal_pager")
                         ) { pageIndex ->
-                            val tab = state.tabs.getOrNull(pageIndex) ?: return@HorizontalPager
+                            val tab = workspaceState.tabs.getOrNull(pageIndex) ?: return@HorizontalPager
                             WorkspaceTabPageContent(
                                 tab = tab,
                                 pageIndex = pageIndex,
-                                state = state,
                                 folderTint = folderTint,
                                 isWideScreen = isWideScreen,
                                 isInteractiveSelectionPane = true,
@@ -716,8 +828,9 @@ fun FileManagerApp(
     }
 
     if (showViewAndSortDialog) {
+        val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
         ViewAndSortDialog(
-            preferences = state.preferences,
+            preferences = settingsState.preferences,
             onDismiss = { showViewAndSortDialog = false },
             onSelectPreset = { viewModel.setViewPreset(it) },
             onSelectSort = { opt, dir -> viewModel.setSort(opt, dir) }
@@ -726,8 +839,8 @@ fun FileManagerApp(
 
     if (showTabSwitcherSheet) {
         TabSwitcherBottomSheet(
-            tabs = state.tabs,
-            activeTabIndex = state.activeTabIndex,
+            tabs = workspaceState.tabs,
+            activeTabIndex = workspaceState.activeTabIndex,
             onDismiss = { showTabSwitcherSheet = false },
             onSelectTab = { viewModel.selectTab(it) },
             onCloseTab = { viewModel.closeTab(it) },
@@ -737,8 +850,9 @@ fun FileManagerApp(
 
     val isWallpaperCropperOpen = pendingWallpaperUri != null || pendingWallpaperFile != null
     if (showAppearanceDialog && !isWallpaperCropperOpen) {
+        val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
         AppearanceSettingsDialog(
-            preferences = state.preferences,
+            preferences = settingsState.preferences,
             onDismiss = { showAppearanceDialog = false },
             onThemeModeChange = { viewModel.setThemeMode(it) },
             onShowHiddenChange = { viewModel.setShowHiddenFiles(it) },
@@ -763,12 +877,13 @@ fun FileManagerApp(
     }
 
     if (isWallpaperCropperOpen) {
+        val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
         val editingUri = pendingWallpaperUri
         val editingFile = pendingWallpaperFile
         WallpaperCropDialog(
             sourceUri = editingUri,
             sourceFile = editingFile,
-            initialBlurDp = state.preferences.backgroundBlurDp,
+            initialBlurDp = settingsState.preferences.backgroundBlurDp,
             isSaving = isSavingWallpaper,
             onDismiss = {
                 if (!isSavingWallpaper) {
@@ -840,9 +955,10 @@ fun FileManagerApp(
     }
 
     if (showVaultSecurityDialog) {
+        val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
         VaultSecurityDialog(
-            isPinEnabled = state.preferences.isVaultLockedEnabled,
-            isBiometricEnabled = state.preferences.vaultBiometricEnabled,
+            isPinEnabled = settingsState.preferences.isVaultLockedEnabled,
+            isBiometricEnabled = settingsState.preferences.vaultBiometricEnabled,
             onDismiss = { showVaultSecurityDialog = false },
             onSetPin = { newPin -> viewModel.setVaultPin(newPin) },
             onDisablePin = { viewModel.setVaultPin(null) },
@@ -861,37 +977,170 @@ fun FileManagerApp(
         )
     }
 
-    state.detailsFile?.let { file ->
+    PreviewAndDetailsDialogsHost(
+        viewModel = viewModel,
+        folderTint = folderTint
+    )
+
+    FileOpsDialogsHost(viewModel = viewModel)
+}
+
+@Composable
+private fun ClipboardBarHost(
+    viewModel: FileManagerViewModel,
+    canPasteHere: Boolean,
+    activeTabTitle: String
+) {
+    val clipboardFlow = remember(viewModel) {
+        viewModel.fileOpsState
+            .map { it.clipboard }
+            .distinctUntilChanged()
+    }
+    val clipboard by clipboardFlow.collectAsStateWithLifecycle(
+        initialValue = remember(viewModel) { viewModel.fileOpsState.value.clipboard }
+    )
+    AnimatedVisibility(
+        visible = clipboard != null,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut()
+    ) {
+        clipboard?.let { clip ->
+            LinkedClipboardBar(
+                clipboard = clip,
+                canPasteHere = canPasteHere,
+                activeTabTitle = activeTabTitle,
+                onPaste = { viewModel.pasteClipboardHere() },
+                onCancel = { viewModel.clearClipboard() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BackgroundCloudUploadBarHost(
+    viewModel: FileManagerViewModel,
+    isOnCloudDriveTab: Boolean
+) {
+    val summary by viewModel.backgroundUploadSummaryState.collectAsStateWithLifecycle()
+    AnimatedVisibility(
+        visible = !isOnCloudDriveTab && summary != null,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut()
+    ) {
+        summary?.let { info ->
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable {
+                        viewModel.openCloudDriveTab()
+                        viewModel.setCloudUploadMinimized(false)
+                    }
+                    .testTag("background_cloud_upload_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CloudUpload,
+                        contentDescription = "Tiến trình tải lên nền",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (info.runningCount > 0) {
+                                "Đang tải lên Drive (${info.totalCount} tệp) • ${info.avgPercent}%"
+                            } else {
+                                "Tạm dừng tải lên Drive (${info.totalCount} tệp)"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = info.primaryFileName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "Mở Drive",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewAndDetailsDialogsHost(
+    viewModel: FileManagerViewModel,
+    folderTint: Color
+) {
+    val context = LocalContext.current
+    val previewState by viewModel.previewState.collectAsStateWithLifecycle()
+    val previewPrefsFlow = remember(viewModel) {
+        viewModel.settingsState
+            .map {
+                PreviewPrefsSlice(
+                    favoritePaths = it.preferences.favoritePaths,
+                    videoAutoPlayNext = it.preferences.videoAutoPlayNext
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val previewPrefs by previewPrefsFlow.collectAsStateWithLifecycle(
+        initialValue = remember(viewModel) {
+            val s = viewModel.settingsState.value
+            PreviewPrefsSlice(
+                favoritePaths = s.preferences.favoritePaths,
+                videoAutoPlayNext = s.preferences.videoAutoPlayNext
+            )
+        }
+    )
+
+    previewState.detailsFile?.let { file ->
         FileDetailsDialog(
             item = file,
             onDismiss = { viewModel.closeDetails() }
         )
     }
 
-    if (state.multiDetailsItems.isNotEmpty()) {
+    if (previewState.multiDetailsItems.isNotEmpty()) {
         MultiFilePropertiesDialog(
-            items = state.multiDetailsItems,
+            items = previewState.multiDetailsItems,
             onAnalyzeFolder = { viewModel.openAnalyzerTab() },
             onDismiss = { viewModel.closeMultiDetails() }
         )
     }
 
-    state.previewFile?.let { previewItem ->
+    previewState.previewFile?.let { previewItem ->
         InAppMediaViewerDialog(
             item = previewItem,
-            playlist = state.previewPlaylist,
-            textContent = state.previewTextContent,
-            isLoading = state.isPreviewLoading,
+            playlist = previewState.previewPlaylist,
+            textContent = previewState.previewTextContent,
+            isLoading = previewState.isPreviewLoading,
             folderTint = folderTint,
-            favoritePaths = state.preferences.favoritePaths,
-            videoPositions = state.videoPositions,
-            videoAutoPlayNext = state.preferences.videoAutoPlayNext,
+            favoritePaths = previewPrefs.favoritePaths,
+            videoPositions = previewState.videoPositions,
+            videoAutoPlayNext = previewPrefs.videoAutoPlayNext,
             onSetVideoAutoPlayNext = { enabled -> viewModel.setVideoAutoPlayNext(enabled) },
             onSaveVideoPosition = { path, pos -> viewModel.saveVideoPosition(path, pos) },
             onPlayVideoAsBackgroundAudio = { videoItem, pos -> viewModel.playVideoAsBackgroundAudio(context, videoItem, pos) },
             onSaveRotatedImage = { img, deg, onDone -> viewModel.saveRotatedImage(img, deg, onDone) },
-            audioAutoAdvance = state.previewAudioAutoAdvance,
-            savedPlaylists = state.savedPlaylists,
+            audioAutoAdvance = previewState.previewAudioAutoAdvance,
+            savedPlaylists = previewState.savedPlaylists,
             onLoadAllAudioSongs = { viewModel.loadAllAudioTracks() },
             onResolvePlaylistItems = { paths -> viewModel.resolvePlaylistItems(paths) },
             onSaveAudioPlaylist = { name, paths, existingId ->
@@ -925,8 +1174,15 @@ fun FileManagerApp(
             }
         )
     }
+}
 
-    state.pendingPasteConflict?.let { conflict ->
+@Composable
+private fun FileOpsDialogsHost(
+    viewModel: FileManagerViewModel
+) {
+    val fileOpsState by viewModel.fileOpsState.collectAsStateWithLifecycle()
+
+    fileOpsState.pendingPasteConflict?.let { conflict ->
         PasteConflictDialog(
             conflictState = conflict,
             onResolve = { resolution, applyToAll ->
@@ -936,7 +1192,7 @@ fun FileManagerApp(
         )
     }
 
-    state.operationProgress?.let { progress ->
+    fileOpsState.operationProgress?.let { progress ->
         FileOperationProgressDialog(
             progress = progress,
             onCancel = { viewModel.cancelActiveOperation() }
@@ -948,7 +1204,6 @@ fun FileManagerApp(
 private fun WorkspaceTabPageContent(
     tab: WorkspaceTab,
     pageIndex: Int,
-    state: FileManagerUiState,
     folderTint: Color,
     isWideScreen: Boolean,
     isInteractiveSelectionPane: Boolean,
@@ -962,14 +1217,25 @@ private fun WorkspaceTabPageContent(
 ) {
     when (tab.kind) {
         TabKind.HOMEPAGE -> {
+            val overviewState by viewModel.overviewState.collectAsStateWithLifecycle()
+            val hasRecordedRecentHistoryFlow = remember(viewModel) {
+                viewModel.settingsState
+                    .map { it.preferences.recentFilePaths.isNotEmpty() }
+                    .distinctUntilChanged()
+            }
+            val hasRecordedRecentHistory by hasRecordedRecentHistoryFlow.collectAsStateWithLifecycle(
+                initialValue = remember(viewModel) {
+                    viewModel.settingsState.value.preferences.recentFilePaths.isNotEmpty()
+                }
+            )
             OverviewScreen(
-                storageSummary = state.storageSummary,
-                categoryCounts = state.categoryCounts,
-                hasAllFilesPermission = state.hasAllFilesPermission,
-                primaryRootPath = state.primaryRootPath,
-                favorites = state.favorites,
-                recentFiles = state.recentFiles,
-                hasRecordedRecentHistory = state.preferences.recentFilePaths.isNotEmpty(),
+                storageSummary = overviewState.storageSummary,
+                categoryCounts = overviewState.categoryCounts,
+                hasAllFilesPermission = overviewState.hasAllFilesPermission,
+                primaryRootPath = overviewState.primaryRootPath,
+                favorites = overviewState.favorites,
+                recentFiles = overviewState.recentFiles,
+                hasRecordedRecentHistory = hasRecordedRecentHistory,
                 onRequestAllFilesPermission = onRequestAllFilesPermission,
                 onOpenStorageTab = { viewModel.openStorageInNewTab() },
                 onOpenPersonalSpaceTab = { viewModel.openPersonalSpaceTab() },
@@ -991,10 +1257,19 @@ private fun WorkspaceTabPageContent(
         }
 
         TabKind.VIEW_ON_PC -> {
+            val viewOnPcState by viewModel.viewOnPcState.collectAsStateWithLifecycle()
+            val primaryRootPathFlow = remember(viewModel) {
+                viewModel.overviewState
+                    .map { it.primaryRootPath }
+                    .distinctUntilChanged()
+            }
+            val primaryRootPath by primaryRootPathFlow.collectAsStateWithLifecycle(
+                initialValue = remember(viewModel) { viewModel.overviewState.value.primaryRootPath }
+            )
             ViewOnPcScreen(
-                settings = state.viewOnPcSettings,
-                runtimeState = state.viewOnPcRuntime,
-                defaultRootPath = state.primaryRootPath,
+                settings = viewOnPcState.viewOnPcSettings,
+                runtimeState = viewOnPcState.viewOnPcRuntime,
+                defaultRootPath = primaryRootPath,
                 onToggleServer = { viewModel.toggleViewOnPcServer() },
                 onUpdateSettings = { viewModel.updateViewOnPcSettings(it) },
                 onClearHistory = { viewModel.clearViewOnPcHistory() },
@@ -1003,19 +1278,51 @@ private fun WorkspaceTabPageContent(
         }
 
         TabKind.CLOUD_DRIVE -> {
+            val cloudDriveState by viewModel.cloudDriveState.collectAsStateWithLifecycle()
+            val cloudPrefsFlow = remember(viewModel) {
+                viewModel.settingsState
+                    .map {
+                        CloudViewPrefsSlice(
+                            viewPreset = it.preferences.viewPreset,
+                            sortOption = it.preferences.sortOption,
+                            sortDirection = it.preferences.sortDirection
+                        )
+                    }
+                    .distinctUntilChanged()
+            }
+            val cloudPrefs by cloudPrefsFlow.collectAsStateWithLifecycle(
+                initialValue = remember(viewModel) {
+                    val p = viewModel.settingsState.value.preferences
+                    CloudViewPrefsSlice(
+                        viewPreset = p.viewPreset,
+                        sortOption = p.sortOption,
+                        sortDirection = p.sortDirection
+                    )
+                }
+            )
             CloudDriveScreen(
-                state = state.cloudDriveState,
+                state = cloudDriveState,
                 isGoogleConfigured = viewModel.isCloudProviderConfigured(CloudProvider.GOOGLE_DRIVE),
+                viewPreset = cloudPrefs.viewPreset,
+                sortOption = cloudPrefs.sortOption,
+                sortDirection = cloudPrefs.sortDirection,
+                onSelectViewPreset = { viewModel.setViewPreset(it) },
                 onConnectProvider = { provider, openUrl -> viewModel.connectCloudProvider(provider, openUrl) },
                 onSelectAccount = { viewModel.selectCloudAccount(it) },
                 onDisconnectAccount = { viewModel.disconnectCloudAccount(it) },
                 onRefresh = { viewModel.refreshCloudDrive() },
+                onLoadMore = { viewModel.loadMoreCloudFiles() },
                 onSearchQueryChange = { viewModel.searchCloudDrive(it) },
                 onOpenFolder = { viewModel.openCloudFolder(it) },
                 onNavigateBreadcrumb = { viewModel.navigateCloudBreadcrumb(it) },
                 onNavigateUp = { viewModel.navigateCloudUp() },
                 onCreateFolder = { viewModel.createCloudFolder(it) },
                 onUploadUri = { viewModel.uploadUriToCloud(it) },
+                onPauseUpload = { viewModel.pauseCloudUpload(it) },
+                onResumeUpload = { viewModel.resumeCloudUpload(it) },
+                onCancelUpload = { viewModel.cancelCloudUpload(it) },
+                onDismissUploadTask = { viewModel.dismissCloudUploadTask(it) },
+                onSetUploadMinimized = { viewModel.setCloudUploadMinimized(it) },
                 onDownloadFile = { viewModel.downloadCloudFile(it) },
                 onRenameFile = { item, newName -> viewModel.renameCloudFile(item, newName) },
                 onDeleteFile = { viewModel.deleteCloudFile(it) },
@@ -1031,8 +1338,9 @@ private fun WorkspaceTabPageContent(
         }
 
         TabKind.CLEANER -> {
+            val cleanerState by viewModel.cleanerState.collectAsStateWithLifecycle()
             CleanerScreen(
-                cleanerState = state.cleanerState,
+                cleanerState = cleanerState,
                 onRescan = { viewModel.scanJunkFiles() },
                 onToggleGroup = { viewModel.toggleCleanerGroup(it) },
                 onToggleDuplicateCluster = { viewModel.toggleDuplicateCluster(it) },
@@ -1053,10 +1361,11 @@ private fun WorkspaceTabPageContent(
         }
 
         TabKind.ANALYZER -> {
+            val analyzerState by viewModel.analyzerState.collectAsStateWithLifecycle()
             StorageAnalyzerScreen(
-                analysis = state.comprehensiveAnalysis,
-                activeFilter = state.analyzeFilter,
-                isLoading = state.isAnalyzerLoading,
+                analysis = analyzerState.comprehensiveAnalysis,
+                activeFilter = analyzerState.analyzeFilter,
+                isLoading = analyzerState.isAnalyzerLoading,
                 folderTint = folderTint,
                 onSelectFilter = { viewModel.setAnalyzeFilter(it) },
                 onFolderClick = { stat ->
@@ -1079,14 +1388,66 @@ private fun WorkspaceTabPageContent(
         }
 
         TabKind.DIRECTORY, TabKind.CATEGORY, TabKind.RECYCLE_BIN -> {
-            val isVaultLockedHere = isVaultDirectoryTab(tab, state.personalSpacePath) &&
-                state.preferences.isVaultLockedEnabled &&
-                !state.isVaultUnlocked
+            val browserOverviewFlow = remember(viewModel) {
+                viewModel.overviewState
+                    .map {
+                        BrowserOverviewSlice(
+                            personalSpacePath = it.personalSpacePath,
+                            storageUsedPercent = ((it.storageSummary?.usedFraction ?: 0f) * 100f)
+                                .toInt()
+                                .coerceIn(0, 100)
+                        )
+                    }
+                    .distinctUntilChanged()
+            }
+            val browserOverview by browserOverviewFlow.collectAsStateWithLifecycle(
+                initialValue = remember(viewModel) {
+                    val o = viewModel.overviewState.value
+                    BrowserOverviewSlice(
+                        personalSpacePath = o.personalSpacePath,
+                        storageUsedPercent = ((o.storageSummary?.usedFraction ?: 0f) * 100f)
+                            .toInt()
+                            .coerceIn(0, 100)
+                    )
+                }
+            )
+            val browserPrefsFlow = remember(viewModel) {
+                viewModel.settingsState
+                    .map {
+                        BrowserPrefsSlice(
+                            viewPreset = it.preferences.viewPreset,
+                            favoritePaths = it.preferences.favoritePaths,
+                            recentMediaFolderPaths = it.preferences.recentMediaFolderPaths,
+                            isVaultLockedEnabled = it.preferences.isVaultLockedEnabled,
+                            vaultPinHash = it.preferences.vaultPinHash,
+                            vaultBiometricEnabled = it.preferences.vaultBiometricEnabled,
+                            isVaultUnlocked = it.isVaultUnlocked
+                        )
+                    }
+                    .distinctUntilChanged()
+            }
+            val browserPrefs by browserPrefsFlow.collectAsStateWithLifecycle(
+                initialValue = remember(viewModel) {
+                    val s = viewModel.settingsState.value
+                    BrowserPrefsSlice(
+                        viewPreset = s.preferences.viewPreset,
+                        favoritePaths = s.preferences.favoritePaths,
+                        recentMediaFolderPaths = s.preferences.recentMediaFolderPaths,
+                        isVaultLockedEnabled = s.preferences.isVaultLockedEnabled,
+                        vaultPinHash = s.preferences.vaultPinHash,
+                        vaultBiometricEnabled = s.preferences.vaultBiometricEnabled,
+                        isVaultUnlocked = s.isVaultUnlocked
+                    )
+                }
+            )
+            val isVaultLockedHere = isVaultDirectoryTab(tab, browserOverview.personalSpacePath) &&
+                browserPrefs.isVaultLockedEnabled &&
+                !browserPrefs.isVaultUnlocked
 
             if (isVaultLockedHere) {
                 VaultLockGateOverlay(
-                    storedPinHash = state.preferences.vaultPinHash.orEmpty(),
-                    biometricEnabled = state.preferences.vaultBiometricEnabled,
+                    storedPinHash = browserPrefs.vaultPinHash.orEmpty(),
+                    biometricEnabled = browserPrefs.vaultBiometricEnabled,
                     onUnlockSuccess = { viewModel.unlockVault() },
                     onExitTab = {
                         if (tab.isClosable) {
@@ -1097,18 +1458,16 @@ private fun WorkspaceTabPageContent(
                     }
                 )
             } else {
-                val usedPercent = ((state.storageSummary?.usedFraction ?: 0f) * 100f)
-                    .toInt()
-                    .coerceIn(0, 100)
+                val selectionState by viewModel.selectionState.collectAsStateWithLifecycle()
                 TabFileBrowserContent(
                     tab = tab,
-                    viewPreset = state.preferences.viewPreset,
-                    selectedPaths = if (isInteractiveSelectionPane) state.selectedPaths else emptySet(),
-                    favoritePaths = state.preferences.favoritePaths,
-                    recentMediaFolderPaths = state.preferences.recentMediaFolderPaths,
+                    viewPreset = browserPrefs.viewPreset,
+                    selectedPaths = if (isInteractiveSelectionPane) selectionState.selectedPaths else emptySet(),
+                    favoritePaths = browserPrefs.favoritePaths,
+                    recentMediaFolderPaths = browserPrefs.recentMediaFolderPaths,
                     folderTint = folderTint,
-                    storageUsedPercent = usedPercent,
-                    isSelectionMode = isInteractiveSelectionPane && state.isSelectionMode,
+                    storageUsedPercent = browserOverview.storageUsedPercent,
+                    isSelectionMode = isInteractiveSelectionPane && selectionState.isSelectionMode,
                     isWideScreen = isWideScreen,
                     onItemClick = onPaneItemClick,
                     onItemLongClick = onPaneItemLongClick,
@@ -1255,7 +1614,8 @@ private fun AtmosphericBackdrop(
 
 @Composable
 private fun EsStyleTopWorkspaceHeader(
-    state: FileManagerUiState,
+    workspaceState: WorkspaceUiState,
+    selectionState: SelectionUiState,
     canUseDualPane: Boolean,
     onOpenDrawer: () -> Unit,
     onSelectTab: (Int) -> Unit,
@@ -1271,13 +1631,13 @@ private fun EsStyleTopWorkspaceHeader(
     onToggleSelectAll: () -> Unit,
     onTriggerRangeSelect: () -> Unit
 ) {
-    val activeTab = state.activeTab
+    val activeTab = workspaceState.activeTab
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(
-                if (state.isSelectionMode) {
+                if (selectionState.isSelectionMode) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
@@ -1285,7 +1645,7 @@ private fun EsStyleTopWorkspaceHeader(
             )
             .statusBarsPadding()
     ) {
-        if (!state.isSelectionMode) {
+        if (!selectionState.isSelectionMode) {
             // Mini Tab Indicator Strip (giống thanh tab nhỏ trên cùng ở Hình 1 & Hình 2)
             LazyRow(
                 modifier = Modifier
@@ -1295,8 +1655,8 @@ private fun EsStyleTopWorkspaceHeader(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(state.tabs, key = { _, tab -> tab.id }) { index, tab ->
-                    val isActive = index == state.activeTabIndex
+                itemsIndexed(workspaceState.tabs, key = { _, tab -> tab.id }) { index, tab ->
+                    val isActive = index == workspaceState.activeTabIndex
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -1332,12 +1692,12 @@ private fun EsStyleTopWorkspaceHeader(
 
         // Main Header Bar (≡ | Title / Breadcrumb | ✕)
         when {
-            state.isSelectionMode -> {
+            selectionState.isSelectionMode -> {
                 val visiblePaths = activeTab.displayedItems.map { it.path }
                 val totalVisible = visiblePaths.size
                 val allSelected = SelectionRangeUtils.isAllVisibleSelected(
                     visiblePaths = visiblePaths,
-                    currentSelected = state.selectedPaths
+                    currentSelected = selectionState.selectedPaths
                 )
                 val barContentColor = MaterialTheme.colorScheme.onPrimary
 
@@ -1364,16 +1724,16 @@ private fun EsStyleTopWorkspaceHeader(
                             .padding(horizontal = 4.dp)
                     ) {
                         Text(
-                            text = "${state.selectedPaths.size}/$totalVisible",
+                            text = "${selectionState.selectedPaths.size}/$totalVisible",
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = barContentColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("selection_count_text")
                         )
-                        if (state.isRangeSelectMode) {
+                        if (selectionState.isRangeSelectMode) {
                             Text(
-                                text = if (state.rangeAnchorPath != null) {
+                                text = if (selectionState.rangeAnchorPath != null) {
                                     "Chạm tệp đích để chọn đoạn"
                                 } else {
                                     "Chạm tệp đầu & cuối để chọn đoạn"
@@ -1417,7 +1777,7 @@ private fun EsStyleTopWorkspaceHeader(
                                 .size(34.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
-                                    if (state.isRangeSelectMode) {
+                                    if (selectionState.isRangeSelectMode) {
                                         barContentColor.copy(alpha = 0.24f)
                                     } else {
                                         Color.Transparent
@@ -1574,7 +1934,7 @@ private fun EsStyleTopWorkspaceHeader(
                             Icon(
                                 imageVector = Icons.Filled.ViewColumn,
                                 contentDescription = stringResource(R.string.action_dual_pane),
-                                tint = if (state.isDualPaneEnabled) {
+                                tint = if (workspaceState.isDualPaneEnabled) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
@@ -2475,7 +2835,7 @@ private fun BottomActionButton(
 
 @Composable
 private fun AppNavigationDrawerContent(
-    state: FileManagerUiState,
+    activeTabKind: TabKind,
     onSelectHomepage: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenPersonalSpace: () -> Unit,
@@ -2514,7 +2874,7 @@ private fun AppNavigationDrawerContent(
 
             NavigationDrawerItem(
                 label = { Text("Homepage") },
-                selected = state.activeTab.kind == TabKind.HOMEPAGE,
+                selected = activeTabKind == TabKind.HOMEPAGE,
                 onClick = onSelectHomepage,
                 icon = { Icon(Icons.Filled.Home, contentDescription = null) },
                 modifier = Modifier.padding(horizontal = 12.dp)
@@ -2570,21 +2930,21 @@ private fun AppNavigationDrawerContent(
 
             NavigationDrawerItem(
                 label = { Text("Xem trên PC (Wi-Fi)") },
-                selected = state.activeTab.kind == TabKind.VIEW_ON_PC,
+                selected = activeTabKind == TabKind.VIEW_ON_PC,
                 onClick = onOpenViewOnPc,
                 icon = { Icon(Icons.Filled.Computer, contentDescription = null) },
                 modifier = Modifier.padding(horizontal = 12.dp)
             )
             NavigationDrawerItem(
                 label = { Text("Cloud Drive (Google Drive)") },
-                selected = state.activeTab.kind == TabKind.CLOUD_DRIVE,
+                selected = activeTabKind == TabKind.CLOUD_DRIVE,
                 onClick = onOpenCloudDrive,
                 icon = { Icon(Icons.Filled.Cloud, contentDescription = null) },
                 modifier = Modifier.padding(horizontal = 12.dp)
             )
             NavigationDrawerItem(
                 label = { Text("Cleaner (Dọn rác)") },
-                selected = state.activeTab.kind == TabKind.CLEANER,
+                selected = activeTabKind == TabKind.CLEANER,
                 onClick = onOpenCleaner,
                 icon = { Icon(Icons.Filled.CleaningServices, contentDescription = null) },
                 modifier = Modifier.padding(horizontal = 12.dp)

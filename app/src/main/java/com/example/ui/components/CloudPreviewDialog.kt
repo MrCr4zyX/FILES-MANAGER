@@ -1,12 +1,19 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +22,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +46,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
@@ -46,11 +56,14 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Shortcut
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
@@ -63,6 +76,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,6 +99,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -95,6 +111,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import com.example.cloud.CloudFileItem
 import com.example.cloud.CloudVideoStreamProxy
@@ -232,6 +249,17 @@ fun CloudItemThumbnail(
                     )
                 }
             }
+        } else if (item.effectiveIsFolder) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Folder3DIcon(
+                    tint = MaterialTheme.colorScheme.primary,
+                    contentDescription = "Thư mục",
+                    modifier = Modifier.size(38.dp)
+                )
+            }
         } else {
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -241,7 +269,7 @@ fun CloudItemThumbnail(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = fallbackIcon,
-                        contentDescription = if (item.effectiveIsFolder) "Thư mục" else "Tệp",
+                        contentDescription = "Tệp",
                         tint = iconTint,
                         modifier = Modifier.size(22.dp)
                     )
@@ -335,12 +363,11 @@ fun CloudMediaCard(
                     .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.Folder,
-                        contentDescription = "Thư mục",
+                Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    Folder3DIcon(
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp)
+                        contentDescription = "Thư mục",
+                        modifier = Modifier.size(32.dp)
                     )
                     if (item.isShortcut) {
                         ShortcutMiniBadge(modifier = Modifier.align(Alignment.BottomEnd))
@@ -541,6 +568,9 @@ fun CloudOnlinePreviewDialog(
     items: List<CloudFileItem>,
     initialIndex: Int,
     accessToken: String?,
+    hasMorePages: Boolean = false,
+    isLoadingMore: Boolean = false,
+    onRequestMoreItems: () -> Unit = {},
     onLoadTextPreview: suspend (CloudFileItem) -> Result<String>,
     onDownload: (CloudFileItem) -> Unit,
     onDismiss: () -> Unit
@@ -549,8 +579,56 @@ fun CloudOnlinePreviewDialog(
     val safeInitial = initialIndex.coerceIn(0, items.lastIndex)
     val pagerState = rememberPagerState(initialPage = safeInitial) { items.size }
     val currentItem = items[pagerState.currentPage]
+    val currentKind = remember(currentItem.id, currentItem.effectiveMimeType, currentItem.name) {
+        classifyCloudPreview(currentItem)
+    }
     var isCurrentImageZoomed by remember(pagerState.currentPage) { mutableStateOf(false) }
+    var isVideoFullscreen by remember { mutableStateOf(false) }
+    val activeVideoFullscreen = isVideoFullscreen && currentKind == CloudPreviewKind.VIDEO
     val context = LocalContext.current
+
+    // Restore default screen orientation whenever leaving the online Drive viewer
+    DisposableEffect(Unit) {
+        onDispose {
+            context.findPreviewHostActivity()?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    LaunchedEffect(currentKind) {
+        if (currentKind != CloudPreviewKind.VIDEO && isVideoFullscreen) {
+            isVideoFullscreen = false
+            context.findPreviewHostActivity()?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    // Preload adjacent Drive images (+1, +2, -1) into bounded Coil cache & request next page near end
+    LaunchedEffect(pagerState.currentPage, items.size, accessToken, hasMorePages, isLoadingMore) {
+        if (hasMorePages && !isLoadingMore && pagerState.currentPage >= items.lastIndex - 4) {
+            onRequestMoreItems()
+        }
+        val token = accessToken?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val loader = context.imageLoader
+        val neighbors = listOf(pagerState.currentPage + 1, pagerState.currentPage + 2, pagerState.currentPage - 1)
+        neighbors.distinct().forEach { idx ->
+            val neighbor = items.getOrNull(idx) ?: return@forEach
+            if (classifyCloudPreview(neighbor) == CloudPreviewKind.IMAGE) {
+                upgradeDriveThumbUrl(neighbor.thumbnailUrl, 800)?.let { thumb ->
+                    loader.enqueue(
+                        ImageRequest.Builder(context)
+                            .data(thumb)
+                            .size(800, 800)
+                            .build()
+                    )
+                }
+                loader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(GoogleDriveClient.buildMediaUrl(neighbor.effectiveId))
+                        .addHeader("Authorization", "Bearer $token")
+                        .build()
+                )
+            }
+        }
+    }
 
     val openInBrowser: (CloudFileItem) -> Unit = { target ->
         val url = target.webUrl
@@ -566,11 +644,18 @@ fun CloudOnlinePreviewDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (activeVideoFullscreen) {
+                isVideoFullscreen = false
+                context.findPreviewHostActivity()?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else {
+                onDismiss()
+            }
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            color = Color(0xFF0B0F17),
+            color = if (activeVideoFullscreen) Color.Black else Color(0xFF0B0F17),
             contentColor = Color.White,
             modifier = Modifier
                 .fillMaxSize()
@@ -579,60 +664,67 @@ fun CloudOnlinePreviewDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
+                    .then(
+                        if (activeVideoFullscreen) {
+                            Modifier.navigationBarsPadding()
+                        } else {
+                            Modifier.statusBarsPadding().navigationBarsPadding()
+                        }
+                    )
             ) {
-                // Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("cloud_preview_close_button")
+                // Header (hidden during fullscreen video playback)
+                if (!activeVideoFullscreen) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Close, contentDescription = "Đóng", tint = Color.White)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = currentItem.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val subtitle = buildList {
-                            add("${pagerState.currentPage + 1} / ${items.size}")
-                            if (currentItem.isShortcut) add("Lối tắt")
-                            add("Xem trực tuyến")
-                            if (currentItem.sizeBytes > 0L) add(Formatters.formatFileSize(currentItem.sizeBytes))
-                        }.joinToString(" • ")
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.72f),
-                            maxLines = 1
-                        )
-                    }
-                    if (!currentItem.webUrl.isNullOrBlank()) {
-                        IconButton(onClick = { openInBrowser(currentItem) }) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = "Mở trên Google Drive",
-                                tint = Color.White
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("cloud_preview_close_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Đóng", tint = Color.White)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentItem.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            val subtitle = buildList {
+                                add("${pagerState.currentPage + 1} / ${items.size}${if (hasMorePages) "+" else ""}")
+                                if (currentItem.isShortcut) add("Lối tắt")
+                                add("Xem trực tuyến")
+                                if (currentItem.sizeBytes > 0L) add(Formatters.formatFileSize(currentItem.sizeBytes))
+                            }.joinToString(" • ")
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.72f),
+                                maxLines = 1
+                            )
+                        }
+                        if (!currentItem.webUrl.isNullOrBlank()) {
+                            IconButton(onClick = { openInBrowser(currentItem) }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = "Mở trên Google Drive",
+                                    tint = Color.White
+                                )
+                            }
                         }
                     }
                 }
 
-                // Swipeable body (disables page swipe while active image is zoomed so panning works cleanly)
+                // Swipeable body (disables page swipe while zoomed or in fullscreen video)
                 HorizontalPager(
                     state = pagerState,
                     beyondViewportPageCount = 0,
-                    userScrollEnabled = !isCurrentImageZoomed,
+                    userScrollEnabled = !isCurrentImageZoomed && !activeVideoFullscreen,
                     key = { index -> items[index].id },
                     modifier = Modifier
                         .weight(1f)
@@ -651,7 +743,7 @@ fun CloudOnlinePreviewDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = if (activeVideoFullscreen) 0.dp else 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         when (kind) {
@@ -722,6 +814,15 @@ fun CloudOnlinePreviewDialog(
                                         mimeType = pageItem.effectiveMimeType.ifBlank { "video/mp4" },
                                         accessToken = accessToken,
                                         webUrl = pageItem.webUrl,
+                                        isFullscreen = activeVideoFullscreen,
+                                        onToggleFullscreen = {
+                                            val next = !isVideoFullscreen
+                                            isVideoFullscreen = next
+                                            if (!next) {
+                                                context.findPreviewHostActivity()?.requestedOrientation =
+                                                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                            }
+                                        },
                                         onOpenInBrowser = { openInBrowser(pageItem) },
                                         onDownload = { onDownload(pageItem) }
                                     )
@@ -867,35 +968,37 @@ fun CloudOnlinePreviewDialog(
                     }
                 }
 
-                // Footer actions
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (!currentItem.webUrl.isNullOrBlank()) {
-                        OutlinedButton(
-                            onClick = { openInBrowser(currentItem) },
+                // Footer actions (hidden during fullscreen video playback)
+                if (!activeVideoFullscreen) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!currentItem.webUrl.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { openInBrowser(currentItem) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("cloud_preview_open_web_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Mở trên Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Button(
+                            onClick = { onDownload(currentItem) },
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("cloud_preview_open_web_button")
+                                .testTag("cloud_preview_download_button")
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Mở trên Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Tải xuống", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                    }
-                    Button(
-                        onClick = { onDownload(currentItem) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("cloud_preview_download_button")
-                    ) {
-                        Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Tải xuống", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1048,18 +1151,53 @@ private fun ZoomableCloudImage(
     }
 }
 
+private tailrec fun Context.findPreviewHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findPreviewHostActivity()
+    else -> null
+}
+
+private fun formatCloudMediaDuration(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}
+
 @Composable
 private fun OnlineCloudVideoPlayer(
     mediaUrl: String,
     mimeType: String,
     accessToken: String,
     webUrl: String?,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
     onOpenInBrowser: () -> Unit,
     onDownload: () -> Unit
 ) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     var localProxyUrl by remember(mediaUrl, accessToken) { mutableStateOf<String?>(null) }
     var isBuffering by remember(mediaUrl) { mutableStateOf(true) }
+    var isPrepared by remember(mediaUrl) { mutableStateOf(false) }
+    var isPlaying by remember(mediaUrl) { mutableStateOf(false) }
+    var isMuted by remember(mediaUrl) { mutableStateOf(false) }
+    var durationMs by remember(mediaUrl) { mutableIntStateOf(0) }
+    var positionMs by remember(mediaUrl) { mutableIntStateOf(0) }
+    var isScrubbing by remember(mediaUrl) { mutableStateOf(false) }
+    var scrubMs by remember(mediaUrl) { mutableIntStateOf(0) }
+    var controlsVisible by remember(mediaUrl) { mutableStateOf(true) }
     var streamError by remember(mediaUrl) { mutableStateOf<String?>(null) }
+
+    var videoViewRef by remember(mediaUrl) { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember(mediaUrl) { mutableStateOf<MediaPlayer?>(null) }
 
     // Start a loopback HTTP Range proxy so large Drive videos stream progressively chunk-by-chunk
     DisposableEffect(mediaUrl, accessToken, mimeType) {
@@ -1080,23 +1218,83 @@ private fun OnlineCloudVideoPlayer(
         }
     }
 
+    // Apply mute state immediately whenever toggled or player prepares
+    LaunchedEffect(isMuted, mediaPlayerRef) {
+        runCatching {
+            val vol = if (isMuted) 0f else 1f
+            mediaPlayerRef?.setVolume(vol, vol)
+        }
+    }
+
+    // Sync video progress position & duration cleanly
+    LaunchedEffect(isPrepared, isPlaying, isScrubbing, videoViewRef) {
+        while (isPrepared) {
+            val view = videoViewRef
+            if (view != null && !isScrubbing) {
+                runCatching {
+                    val dur = view.duration.coerceAtLeast(0)
+                    if (dur > 0) durationMs = dur
+                    positionMs = view.currentPosition.coerceIn(0, maxOf(durationMs, view.currentPosition))
+                    isPlaying = view.isPlaying
+                }
+            }
+            delay(if (isPlaying) 250L else 450L)
+        }
+    }
+
+    // Auto-hide controls while playing
+    LaunchedEffect(controlsVisible, isPlaying, isScrubbing, isBuffering) {
+        if (controlsVisible && isPlaying && !isScrubbing && !isBuffering) {
+            delay(3500L)
+            controlsVisible = false
+        }
+    }
+
     if (streamError != null) {
         PreviewErrorState(streamError.orEmpty(), webUrl, onOpenInBrowser, onDownload)
         return
     }
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val togglePlayPause = {
+        val view = videoViewRef
+        if (view != null && isPrepared) {
+            if (view.isPlaying) {
+                view.pause()
+                isPlaying = false
+            } else {
+                view.start()
+                isPlaying = true
+            }
+            controlsVisible = true
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                controlsVisible = !controlsVisible
+            },
+        contentAlignment = Alignment.Center
+    ) {
         val streamUrl = localProxyUrl
         if (streamUrl != null) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     VideoView(ctx).apply {
-                        val controller = MediaController(ctx)
-                        controller.setAnchorView(this)
-                        setMediaController(controller)
+                        videoViewRef = this
                         setOnPreparedListener { mp ->
+                            mediaPlayerRef = mp
+                            isPrepared = true
                             isBuffering = false
+                            durationMs = mp.duration.coerceAtLeast(0)
+                            val vol = if (isMuted) 0f else 1f
+                            mp.setVolume(vol, vol)
                             mp.setOnInfoListener { _, what, _ ->
                                 when (what) {
                                     MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
@@ -1106,6 +1304,11 @@ private fun OnlineCloudVideoPlayer(
                                 false
                             }
                             start()
+                            isPlaying = true
+                        }
+                        setOnCompletionListener {
+                            isPlaying = false
+                            controlsVisible = true
                         }
                         setOnErrorListener { _, _, _ ->
                             isBuffering = false
@@ -1116,14 +1319,84 @@ private fun OnlineCloudVideoPlayer(
                     }
                 },
                 onRelease = { view ->
+                    videoViewRef = null
+                    mediaPlayerRef = null
                     runCatching { view.stopPlayback() }
                 }
             )
+            // Transparent tap catcher above VideoView so OEM SurfaceView never swallows clicks
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        controlsVisible = !controlsVisible
+                    }
+            )
         }
+
+        // Top right quick controls (screen rotation & exit fullscreen)
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopEnd)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
+                        )
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        val activity = context.findPreviewHostActivity()
+                        if (activity != null) {
+                            activity.requestedOrientation = if (isLandscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            }
+                        }
+                        controlsVisible = true
+                    },
+                    modifier = Modifier.testTag("cloud_video_rotate_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ScreenRotation,
+                        contentDescription = if (isLandscape) "Xoay dọc" else "Xoay ngang",
+                        tint = Color.White
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        onToggleFullscreen()
+                        controlsVisible = true
+                    },
+                    modifier = Modifier.testTag("cloud_video_fullscreen_button")
+                ) {
+                    Icon(
+                        imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        contentDescription = if (isFullscreen) "Thu nhỏ màn hình" else "Mở rộng toàn màn hình",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+
+        // Center play/pause or buffering indicator
         if (isBuffering) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color.Black.copy(alpha = 0.65f)
+                color = Color.Black.copy(alpha = 0.68f)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1140,6 +1413,136 @@ private fun OnlineCloudVideoPlayer(
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White
                     )
+                }
+            }
+        } else {
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.56f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                ) {
+                    IconButton(
+                        onClick = togglePlayPause,
+                        modifier = Modifier
+                            .size(62.dp)
+                            .testTag("cloud_video_center_play_pause")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Bottom seekbar + time counter + play/pause + mute speaker + fullscreen button
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                        )
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                val displayPosMs = if (isScrubbing) scrubMs else positionMs
+                val sliderMax = durationMs.coerceAtLeast(1).toFloat()
+                Slider(
+                    value = displayPosMs.coerceIn(0, durationMs.coerceAtLeast(1)).toFloat(),
+                    onValueChange = { raw ->
+                        isScrubbing = true
+                        scrubMs = raw.toInt().coerceIn(0, durationMs.coerceAtLeast(0))
+                        controlsVisible = true
+                    },
+                    onValueChangeFinished = {
+                        val target = scrubMs.coerceIn(0, durationMs.coerceAtLeast(0))
+                        positionMs = target
+                        runCatching { videoViewRef?.seekTo(target) }
+                        isScrubbing = false
+                    },
+                    valueRange = 0f..sliderMax,
+                    enabled = isPrepared && durationMs > 0,
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(30.dp)
+                        .testTag("cloud_video_seekbar")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = togglePlayPause,
+                        enabled = isPrepared,
+                        modifier = Modifier.testTag("cloud_video_play_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Tạm dừng" else "Tiếp tục phát",
+                            tint = Color.White
+                        )
+                    }
+                    Text(
+                        text = "${formatCloudMediaDuration(displayPosMs)} / ${if (durationMs > 0) formatCloudMediaDuration(durationMs) else "--:--"}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                        color = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cloud_video_time_text")
+                    )
+                    IconButton(
+                        onClick = {
+                            isMuted = !isMuted
+                            controlsVisible = true
+                        },
+                        modifier = Modifier.testTag("cloud_video_mute_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (isMuted) "Bật tiếng" else "Tắt tiếng",
+                            tint = if (isMuted) Color(0xFFFF8A80) else Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            onToggleFullscreen()
+                            controlsVisible = true
+                        },
+                        modifier = Modifier.testTag("cloud_video_bottom_fullscreen_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                            contentDescription = if (isFullscreen) "Thu nhỏ màn hình" else "Mở rộng toàn màn hình",
+                            tint = Color.White
+                        )
+                    }
                 }
             }
         }
@@ -1233,13 +1636,41 @@ private fun OnlineCloudAudioPlayer(
                 color = MaterialTheme.colorScheme.primary
             )
             else -> {
-                LinearProgressIndicator(
-                    progress = { if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(999.dp))
+                var isScrubbingAudio by remember(mediaUrl) { mutableStateOf(false) }
+                var audioScrubMs by remember(mediaUrl) { mutableIntStateOf(0) }
+                val displayPosMs = if (isScrubbingAudio) audioScrubMs else positionMs
+                val sliderMax = durationMs.coerceAtLeast(1).toFloat()
+                Slider(
+                    value = displayPosMs.coerceIn(0, durationMs.coerceAtLeast(1)).toFloat(),
+                    onValueChange = { raw ->
+                        isScrubbingAudio = true
+                        audioScrubMs = raw.toInt().coerceIn(0, durationMs.coerceAtLeast(0))
+                    },
+                    onValueChangeFinished = {
+                        val target = audioScrubMs.coerceIn(0, durationMs.coerceAtLeast(0))
+                        positionMs = target
+                        runCatching { playerRef?.seekTo(target) }
+                        isScrubbingAudio = false
+                    },
+                    valueRange = 0f..sliderMax,
+                    enabled = isPrepared && durationMs > 0,
+                    modifier = Modifier.fillMaxWidth()
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = formatCloudMediaDuration(displayPosMs),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color.White.copy(alpha = 0.8f)
+                    )
+                    Text(
+                        text = if (durationMs > 0) formatCloudMediaDuration(durationMs) else "--:--",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color.White.copy(alpha = 0.8f)
+                    )
+                }
                 IconButton(
                     onClick = {
                         val p = playerRef ?: return@IconButton

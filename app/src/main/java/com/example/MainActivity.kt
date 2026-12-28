@@ -52,13 +52,14 @@ class MainActivity : FragmentActivity() {
                     cloudDriveRepository = cloudDriveRepository
                 )
             )
-            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val themeMode by viewModel.themeModeState.collectAsStateWithLifecycle()
+            val closeViewOnPcOnExit by viewModel.closeViewOnPcOnExitState.collectAsStateWithLifecycle()
             val reopenNonce by openAudioPlayerNonce.collectAsStateWithLifecycle()
             val viewOnPcNonce by openViewOnPcNonce.collectAsStateWithLifecycle()
             val oauthUri by pendingOAuthRedirectUri.collectAsStateWithLifecycle()
 
-            LaunchedEffect(uiState.viewOnPcSettings.closeOnExit) {
-                shouldCloseServerOnExit = uiState.viewOnPcSettings.closeOnExit
+            LaunchedEffect(closeViewOnPcOnExit) {
+                shouldCloseServerOnExit = closeViewOnPcOnExit
             }
 
             LaunchedEffect(reopenNonce) {
@@ -82,7 +83,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            TepSachTheme(themeMode = uiState.preferences.themeMode) {
+            TepSachTheme(themeMode = themeMode) {
                 FileManagerApp(viewModel = viewModel)
             }
         }

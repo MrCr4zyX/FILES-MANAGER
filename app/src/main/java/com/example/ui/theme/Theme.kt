@@ -2,6 +2,7 @@ package com.example.ui.theme
 
 import android.app.Activity
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -10,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.example.model.ThemeMode
 
@@ -82,6 +84,33 @@ private val DarkColors = darkColorScheme(
 )
 
 fun readerColorScheme(darkTheme: Boolean) = if (darkTheme) DarkColors else LightColors
+
+/**
+ * Prevents Android OEM Force Dark (e.g. MIUI / HyperOS dark mode) from inverting light reader
+ * surfaces or forcing white text onto bright spreadsheet/document cells.
+ */
+@Composable
+fun SuppressForceDarkForReader(isDarkReader: Boolean) {
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                view.isForceDarkAllowed = false
+                view.rootView.isForceDarkAllowed = false
+            }
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            val window = dialogWindow ?: (view.context as? Activity)?.window
+            if (window != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.decorView.isForceDarkAllowed = false
+                }
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !isDarkReader
+                controller.isAppearanceLightNavigationBars = !isDarkReader
+            }
+        }
+    }
+}
 
 @Composable
 fun TepSachTheme(

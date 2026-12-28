@@ -75,6 +75,7 @@ import com.example.R
 import com.example.model.FileItem
 import com.example.util.EpubBookContent
 import com.example.util.Formatters
+import com.example.util.LegacyFileTooLargeException
 import com.example.util.PresentationAndEpubParsers
 import com.example.util.PresentationContent
 import kotlinx.coroutines.Dispatchers
@@ -92,11 +93,13 @@ fun BuiltInPptViewer(
     var content by remember(item.path) { mutableStateOf<PresentationContent?>(null) }
     var isLoading by remember(item.path) { mutableStateOf(true) }
     var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
+    var isFileTooLarge by remember(item.path) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(item.path) {
         isLoading = true
         errorMessage = null
+        isFileTooLarge = false
         val parsed = withContext(Dispatchers.IO) {
             runCatching { PresentationAndEpubParsers.parsePresentation(File(item.path)) }
         }
@@ -106,6 +109,7 @@ fun BuiltInPptViewer(
                 isLoading = false
             },
             onFailure = { err ->
+                isFileTooLarge = err is LegacyFileTooLargeException
                 errorMessage = err.message ?: "Không thể đọc tệp trình chiếu này."
                 isLoading = false
             }
@@ -171,7 +175,14 @@ fun BuiltInPptViewer(
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(errorMessage ?: "Không thể hiển thị bài trình chiếu.", textAlign = TextAlign.Center)
                         OutlinedButton(onClick = onOpenExternal) {
-                            Text(stringResource(R.string.action_open_external))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                stringResource(
+                                    if (isFileTooLarge) R.string.action_open_with_other_app
+                                    else R.string.action_open_external
+                                )
+                            )
                         }
                     }
                 }

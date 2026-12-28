@@ -1818,4 +1818,93 @@ class ProFilesStabilityTest {
         com.example.util.ImageCacheManager.clearCache(context)
         assertEquals(0L, com.example.util.ImageCacheManager.getDiskCacheSizeBytes(context))
     }
+
+    @Test
+    fun `google drive parseFilesPageJson preserves nextPageToken and upload progress computes cleanly`() {
+        val pageJson = """
+            {
+              "nextPageToken": "next_page_token_xyz_123",
+              "files": [
+                {
+                  "id": "file_p1",
+                  "name": "bao_cao_2026.xlsx",
+                  "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                  "size": "4096"
+                }
+              ]
+            }
+        """.trimIndent()
+        val page = GoogleDriveClient.parseFilesPageJson(pageJson, fallbackParentId = "root")
+        assertEquals("next_page_token_xyz_123", page.nextPageToken)
+        assertEquals(1, page.items.size)
+        assertEquals("bao_cao_2026.xlsx", page.items.first().name)
+
+        val task = com.example.cloud.CloudUploadTask(
+            id = "up1",
+            accountId = "acc_1",
+            folderId = "root",
+            fileName = "video.mp4",
+            totalBytes = 1000L,
+            uploadedBytes = 450L,
+            status = com.example.cloud.CloudUploadStatus.RUNNING
+        )
+        assertEquals(0.45f, task.progressFraction, 0.001f)
+    }
+
+    @Test
+    fun `parseXlsx stops cleanly at MAX_EXCEL_ROWS on large workbooks`() {
+        val xlsxFile = File(tempFolder.root, "large_sheet.xlsx")
+        val sheetXml = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8"?>""")
+            append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>""")
+            for (r in 1..4050) {
+                append("""<row r="$r"><c r="A$r"><v>$r</v></c></row>""")
+            }
+            append("""</sheetData></worksheet>""")
+        }
+        ZipOutputStream(xlsxFile.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("xl/workbook.xml"))
+            zos.write("""<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="BigData" sheetId="1" r:id="rId1"/></sheets></workbook>""".toByteArray())
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("xl/_rels/workbook.xml.rels"))
+            zos.write("""<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""".toByteArray())
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
+            zos.write(sheetXml.toByteArray())
+            zos.closeEntry()
+        }
+
+        val workbook = DocumentParsers.parseSpreadsheetDocument(xlsxFile)
+        assertEquals(1, workbook.sheets.size)
+        assertEquals(4000, workbook.sheets.first().rows.size)
+        assertFalse(workbook.warningMessage.isNullOrBlank())
+    }
+
+    @Test
+    fun `legacy doc xls ppt reject files larger than 20mb before reading`() {
+        val oversizedBytes = DocumentParsers.MAX_LEGACY_FILE_BYTES + 1L
+        val docFile = File(tempFolder.root, "huge.doc").apply {
+            java.io.RandomAccessFile(this, "rw").use { it.setLength(oversizedBytes) }
+        }
+        val xlsFile = File(tempFolder.root, "huge.xls").apply {
+            java.io.RandomAccessFile(this, "rw").use { it.setLength(oversizedBytes) }
+        }
+        val pptFile = File(tempFolder.root, "huge.ppt").apply {
+            java.io.RandomAccessFile(this, "rw").use { it.setLength(oversizedBytes) }
+        }
+
+        val docErr = runCatching { DocumentParsers.parseWordDocument(docFile) }.exceptionOrNull()
+        assertTrue(docErr is com.example.util.LegacyFileTooLargeException)
+        assertTrue(docErr!!.message.orEmpty().contains("20 MB"))
+
+        val xlsErr = runCatching { DocumentParsers.parseSpreadsheetDocument(xlsFile) }.exceptionOrNull()
+        assertTrue(xlsErr is com.example.util.LegacyFileTooLargeException)
+        assertTrue(xlsErr!!.message.orEmpty().contains("20 MB"))
+
+        val pptErr = runCatching { PresentationAndEpubParsers.parsePresentation(pptFile) }.exceptionOrNull()
+        assertTrue(pptErr is com.example.util.LegacyFileTooLargeException)
+        assertTrue(pptErr!!.message.orEmpty().contains("20 MB"))
+    }
 }

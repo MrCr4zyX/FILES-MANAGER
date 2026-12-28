@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,9 +52,11 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -63,27 +65,82 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.FileItem
+import com.example.ui.theme.AppTypography
+import com.example.ui.theme.SuppressForceDarkForReader
 import com.example.ui.theme.readerColorScheme
 import com.example.util.DocumentParsers
 import com.example.util.ExcelColumnFilterConfig
 import com.example.util.ExcelSmartTools
 import com.example.util.Formatters
 import com.example.util.IndexedExcelRow
+import com.example.util.LegacyFileTooLargeException
 import com.example.util.SpreadsheetWorkbook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
+
+private data class ExcelSheetPalette(
+    val sheetSurface: Color,
+    val headerBg: Color,
+    val headerText: Color,
+    val firstRowBg: Color,
+    val zebraBg: Color,
+    val gridBorder: Color,
+    val cellText: Color,
+    val mutedText: Color,
+    val bandBg: Color,
+    val bandHeaderBg: Color,
+    val activeCellBg: Color,
+    val activeCellBorder: Color,
+    val highlightText: Color,
+    val matchBg: Color
+)
+
+private val ExcelLightPalette = ExcelSheetPalette(
+    sheetSurface = Color(0xFFFFFFFF),
+    headerBg = Color(0xFFF1F5F9),
+    headerText = Color(0xFF0F172A),
+    firstRowBg = Color(0xFFE0F2FE),
+    zebraBg = Color(0xFFF8FAFC),
+    gridBorder = Color(0xFFCBD5E1),
+    cellText = Color(0xFF0F172A),
+    mutedText = Color(0xFF475569),
+    bandBg = Color(0xFFFEF9C3),
+    bandHeaderBg = Color(0xFFFEF08A),
+    activeCellBg = Color(0xFFFDE047),
+    activeCellBorder = Color(0xFFD97706),
+    highlightText = Color(0xFF0F172A),
+    matchBg = Color(0xFFFDBA74)
+)
+
+private val ExcelDarkPalette = ExcelSheetPalette(
+    sheetSurface = Color(0xFF12161F),
+    headerBg = Color(0xFF1A202D),
+    headerText = Color(0xFFE2E8F0),
+    firstRowBg = Color(0xFF132D46),
+    zebraBg = Color(0xFF161C27),
+    gridBorder = Color(0xFF2B3548),
+    cellText = Color(0xFFF8FAFC),
+    mutedText = Color(0xFF94A3B8),
+    bandBg = Color(0xFF332D14),
+    bandHeaderBg = Color(0xFF473D16),
+    activeCellBg = Color(0xFF5C4E16),
+    activeCellBorder = Color(0xFFFACC15),
+    highlightText = Color(0xFFFFFFFF),
+    matchBg = Color(0xFF7C4A15)
+)
 
 @Composable
 fun BuiltInExcelViewer(
@@ -95,6 +152,7 @@ fun BuiltInExcelViewer(
     var workbook by remember(item.path) { mutableStateOf<SpreadsheetWorkbook?>(null) }
     var isLoading by remember(item.path) { mutableStateOf(true) }
     var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
+    var isFileTooLarge by remember(item.path) { mutableStateOf(false) }
     var activeSheetIndex by remember(item.path) { mutableIntStateOf(0) }
     var selectedCell by remember(item.path) { mutableStateOf<Pair<Int, Int>?>(null) }
     var highlightCrosshair by remember { mutableStateOf(true) }
@@ -119,6 +177,7 @@ fun BuiltInExcelViewer(
     LaunchedEffect(item.path) {
         isLoading = true
         errorMessage = null
+        isFileTooLarge = false
         val parsed = withContext(Dispatchers.IO) {
             runCatching { DocumentParsers.parseSpreadsheetDocument(File(item.path)) }
         }
@@ -130,6 +189,7 @@ fun BuiltInExcelViewer(
                 isLoading = false
             },
             onFailure = { err ->
+                isFileTooLarge = err is LegacyFileTooLargeException
                 errorMessage = err.message ?: "Không thể đọc bảng tính này."
                 isLoading = false
             }
@@ -138,21 +198,46 @@ fun BuiltInExcelViewer(
 
     val activeSheet = workbook?.sheets?.getOrNull(activeSheetIndex)
 
-    val displayedRows: List<IndexedExcelRow> = remember(activeSheet, filterConfig, hasHeaderRow) {
-        val sheet = activeSheet ?: return@remember emptyList()
-        ExcelSmartTools.applyFilterAndSort(sheet.rows, filterConfig, hasHeaderRow)
+    val displayedRows by produceState<List<IndexedExcelRow>>(
+        initialValue = emptyList(),
+        activeSheet,
+        filterConfig,
+        hasHeaderRow
+    ) {
+        val sheet = activeSheet
+        value = if (sheet == null) {
+            emptyList()
+        } else if (sheet.rows.size <= 250 && !filterConfig.isActive) {
+            sheet.rows.mapIndexed { idx, r -> IndexedExcelRow(idx, r) }
+        } else {
+            withContext(Dispatchers.Default) {
+                ExcelSmartTools.applyFilterAndSort(sheet.rows, filterConfig, hasHeaderRow)
+            }
+        }
     }
 
-    val activeColumnStats = remember(displayedRows, selectedCell, filterConfig.columnIndex, hasHeaderRow) {
+    val activeColumnStats by produceState(
+        initialValue = ExcelSmartTools.computeColumnStats(emptyList(), 0, hasHeaderRow),
+        displayedRows,
+        selectedCell,
+        filterConfig.columnIndex,
+        hasHeaderRow
+    ) {
         val targetCol = selectedCell?.second ?: filterConfig.columnIndex
-        ExcelSmartTools.computeColumnStats(displayedRows, targetCol, hasHeaderRow)
+        value = if (displayedRows.size <= 250) {
+            ExcelSmartTools.computeColumnStats(displayedRows, targetCol, hasHeaderRow)
+        } else {
+            withContext(Dispatchers.Default) {
+                ExcelSmartTools.computeColumnStats(displayedRows, targetCol, hasHeaderRow)
+            }
+        }
     }
 
     val columnWidths = remember(activeSheet) {
         if (activeSheet == null || activeSheet.maxCols == 0) {
             emptyList()
         } else {
-            val sampleRows = activeSheet.rows.take(150)
+            val sampleRows = activeSheet.rows.take(120)
             List(activeSheet.maxCols) { colIdx ->
                 var maxLen = 4
                 for (r in sampleRows) {
@@ -165,18 +250,28 @@ fun BuiltInExcelViewer(
         }
     }
 
-    val matchingCells = remember(displayedRows, searchQuery) {
+    val matchingCells by produceState<List<Pair<Int, Int>>>(
+        initialValue = emptyList(),
+        displayedRows,
+        searchQuery
+    ) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) return@remember emptyList<Pair<Int, Int>>()
-        val matches = mutableListOf<Pair<Int, Int>>()
-        displayedRows.forEachIndexed { displayIdx, row ->
-            row.cells.forEachIndexed { cIdx, value ->
-                if (value.contains(q, ignoreCase = true)) {
-                    matches.add(displayIdx to cIdx)
+        value = if (q.isEmpty()) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                val matches = mutableListOf<Pair<Int, Int>>()
+                for (displayIdx in displayedRows.indices) {
+                    val cells = displayedRows[displayIdx].cells
+                    for (cIdx in cells.indices) {
+                        if (cells[cIdx].contains(q, ignoreCase = true)) {
+                            matches.add(displayIdx to cIdx)
+                        }
+                    }
                 }
+                matches
             }
         }
-        matches
     }
 
     LaunchedEffect(matchingCells) {
@@ -190,9 +285,10 @@ fun BuiltInExcelViewer(
     }
 
     val activeColorScheme = readerColorScheme(isDarkReader)
-    val accentGreen = Color(0xFF22C55E)
+    val accentGreen = if (isDarkReader) Color(0xFF22C55E) else Color(0xFF15803D)
 
-    MaterialTheme(colorScheme = activeColorScheme) {
+    MaterialTheme(colorScheme = activeColorScheme, typography = AppTypography) {
+        SuppressForceDarkForReader(isDarkReader)
         CompositionLocalProvider(LocalContentColor provides activeColorScheme.onSurface) {
             Surface(
                 modifier = Modifier
@@ -455,7 +551,12 @@ fun BuiltInExcelViewer(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text(stringResource(R.string.action_open_external))
+                                        Text(
+                                            stringResource(
+                                                if (isFileTooLarge) R.string.action_open_with_other_app
+                                                else R.string.action_open_external
+                                            )
+                                        )
                                     }
                                 }
                             }
@@ -488,33 +589,68 @@ fun BuiltInExcelViewer(
                             }
 
                             else -> {
-                                val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-                                val gridBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                                val headerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
-                                val firstRowBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                val zebraBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.03f)
-                                val pastelYellowBand = if (isDarkSurface) {
-                                    Color(0xFFFFF59D).copy(alpha = 0.24f)
-                                } else {
-                                    Color(0xFFFFF59D).copy(alpha = 0.72f)
-                                }
-                                val pastelYellowHeader = if (isDarkSurface) {
-                                    Color(0xFFFFF176).copy(alpha = 0.34f)
-                                } else {
-                                    Color(0xFFFFF176).copy(alpha = 0.88f)
-                                }
-                                val pastelYellowActiveCell = if (isDarkSurface) {
-                                    Color(0xFFFFEE58).copy(alpha = 0.42f)
-                                } else {
-                                    Color(0xFFFFEE58).copy(alpha = 0.92f)
-                                }
-                                val activeCellBorder = Color(0xFFFBC02D)
+                                val palette = if (isDarkReader) ExcelDarkPalette else ExcelLightPalette
                                 val selectedRowIdx = selectedCell?.first
                                 val selectedColIdx = selectedCell?.second
                                 val queryTrimmed = searchQuery.trim()
                                 val rowNumColWidth = 48.dp
+                                val density = LocalDensity.current
+                                val totalCols = max(columnWidths.size, activeSheet.maxCols)
+                                val colOffsetsPx = remember(columnWidths, totalCols, density) {
+                                    IntArray(totalCols + 1).also { arr ->
+                                        var acc = 0
+                                        for (i in 0 until totalCols) {
+                                            arr[i] = acc
+                                            acc += with(density) { columnWidths.getOrElse(i) { 110.dp }.roundToPx() }
+                                        }
+                                        arr[totalCols] = acc
+                                    }
+                                }
+                                var gridAreaWidthPx by remember { mutableIntStateOf(0) }
+                                val rowNumWidthPx = with(density) { rowNumColWidth.roundToPx() }
+                                val viewportWidthPx = (gridAreaWidthPx - rowNumWidthPx).coerceAtLeast(1)
 
-                                Column(modifier = Modifier.fillMaxSize()) {
+                                val visibleColRange by remember(colOffsetsPx, viewportWidthPx, totalCols) {
+                                    derivedStateOf {
+                                        if (totalCols <= 0) {
+                                            0..-1
+                                        } else if (gridAreaWidthPx <= 0) {
+                                            0 until minOf(totalCols, 8)
+                                        } else {
+                                            val scrollX = horizontalScroll.value
+                                            val endX = scrollX + viewportWidthPx
+                                            var s = 0
+                                            while (s < totalCols && colOffsetsPx[s + 1] <= scrollX) {
+                                                s++
+                                            }
+                                            var e = s
+                                            while (e < totalCols - 1 && colOffsetsPx[e + 1] < endX) {
+                                                e++
+                                            }
+                                            val start = (s - 1).coerceAtLeast(0)
+                                            val end = (e + 1).coerceAtMost(totalCols - 1)
+                                            start..end
+                                        }
+                                    }
+                                }
+                                val leadingWidthDp = if (visibleColRange.isEmpty()) {
+                                    0.dp
+                                } else {
+                                    with(density) { colOffsetsPx[visibleColRange.first].toDp() }
+                                }
+                                val trailingWidthDp = if (visibleColRange.isEmpty()) {
+                                    0.dp
+                                } else {
+                                    val endPx = colOffsetsPx[visibleColRange.last + 1]
+                                    with(density) { (colOffsetsPx[totalCols] - endPx).coerceAtLeast(0).toDp() }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(palette.sheetSurface)
+                                        .onSizeChanged { gridAreaWidthPx = it.width }
+                                ) {
                                     if (!wb.warningMessage.isNullOrBlank()) {
                                         Surface(
                                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
@@ -536,19 +672,19 @@ fun BuiltInExcelViewer(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .background(headerBg)
+                                            .background(palette.headerBg)
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .width(rowNumColWidth)
-                                                .heightIn(min = 36.dp)
-                                                .border(0.5.dp, gridBorder),
+                                                .height(36.dp)
+                                                .border(0.5.dp, palette.gridBorder),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
                                                 text = "#",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = palette.mutedText
                                             )
                                         }
                                         Row(
@@ -556,17 +692,21 @@ fun BuiltInExcelViewer(
                                                 .weight(1f)
                                                 .horizontalScroll(horizontalScroll)
                                         ) {
-                                            columnWidths.forEachIndexed { colIdx, colWidth ->
+                                            if (leadingWidthDp > 0.dp) {
+                                                Spacer(modifier = Modifier.width(leadingWidthDp))
+                                            }
+                                            for (colIdx in visibleColRange) {
+                                                val colWidth = columnWidths.getOrElse(colIdx) { 110.dp }
                                                 val isColHighlighted = highlightCrosshair && selectedColIdx == colIdx
                                                 val isColFiltered = filterConfig.isActive && filterConfig.columnIndex == colIdx
                                                 Box(
                                                     modifier = Modifier
                                                         .width(colWidth)
-                                                        .heightIn(min = 36.dp)
-                                                        .background(if (isColHighlighted) pastelYellowHeader else Color.Transparent)
+                                                        .height(36.dp)
+                                                        .background(if (isColHighlighted) palette.bandHeaderBg else Color.Transparent)
                                                         .border(
                                                             width = if (isColHighlighted) 1.dp else 0.5.dp,
-                                                            color = if (isColHighlighted) activeCellBorder else gridBorder
+                                                            color = if (isColHighlighted) palette.activeCellBorder else palette.gridBorder
                                                         )
                                                         .clickable {
                                                             selectedCell = (selectedRowIdx ?: 0) to colIdx
@@ -580,7 +720,7 @@ fun BuiltInExcelViewer(
                                                         Text(
                                                             text = DocumentParsers.columnIndexToName(colIdx),
                                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                            color = if (isColHighlighted && !isDarkSurface) Color(0xFF1F2937) else MaterialTheme.colorScheme.onSurface
+                                                            color = if (isColHighlighted) palette.highlightText else palette.headerText
                                                         )
                                                         if (isColFiltered) {
                                                             Box(
@@ -593,26 +733,29 @@ fun BuiltInExcelViewer(
                                                     }
                                                 }
                                             }
+                                            if (trailingWidthDp > 0.dp) {
+                                                Spacer(modifier = Modifier.width(trailingWidthDp))
+                                            }
                                         }
                                     }
 
-                                    // Data Rows
+                                    // Data Rows with Vertical + Horizontal Virtualization
                                     LazyColumn(
                                         state = listState,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         itemsIndexed(
                                             items = displayedRows,
-                                            key = { idx, row -> "${row.originalRowIndex}_$idx" }
+                                            key = { idx, row -> (row.originalRowIndex.toLong() shl 20) or idx.toLong() }
                                         ) { displayIdx, indexedRow ->
                                             val row = indexedRow.cells
                                             val isHeaderRow = hasHeaderRow && indexedRow.originalRowIndex == 0
                                             val isRowHighlighted = highlightCrosshair && selectedRowIdx == displayIdx
                                             val rowBg = when {
-                                                isRowHighlighted -> pastelYellowBand
-                                                isHeaderRow -> firstRowBg
-                                                displayIdx % 2 == 1 -> zebraBg
-                                                else -> Color.Transparent
+                                                isRowHighlighted -> palette.bandBg
+                                                isHeaderRow -> palette.firstRowBg
+                                                displayIdx % 2 == 1 -> palette.zebraBg
+                                                else -> palette.sheetSurface
                                             }
                                             Row(
                                                 modifier = Modifier
@@ -623,11 +766,11 @@ fun BuiltInExcelViewer(
                                                 Box(
                                                     modifier = Modifier
                                                         .width(rowNumColWidth)
-                                                        .heightIn(min = 48.dp)
-                                                        .background(if (isRowHighlighted) pastelYellowHeader else headerBg.copy(alpha = 0.5f))
+                                                        .height(48.dp)
+                                                        .background(if (isRowHighlighted) palette.bandHeaderBg else palette.headerBg)
                                                         .border(
                                                             width = if (isRowHighlighted) 1.dp else 0.5.dp,
-                                                            color = if (isRowHighlighted) activeCellBorder else gridBorder
+                                                            color = if (isRowHighlighted) palette.activeCellBorder else palette.gridBorder
                                                         )
                                                         .clickable {
                                                             selectedCell = displayIdx to (selectedColIdx ?: 0)
@@ -639,25 +782,21 @@ fun BuiltInExcelViewer(
                                                         style = MaterialTheme.typography.labelSmall.copy(
                                                             fontWeight = if (isRowHighlighted) FontWeight.Bold else FontWeight.Medium
                                                         ),
-                                                        color = if (isRowHighlighted && !isDarkSurface) {
-                                                            Color(0xFF1F2937)
-                                                        } else if (isRowHighlighted) {
-                                                            MaterialTheme.colorScheme.onSurface
-                                                        } else {
-                                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                                        }
+                                                        color = if (isRowHighlighted) palette.highlightText else palette.mutedText
                                                     )
                                                 }
 
-                                                // Horizontal-synced cells
+                                                // Horizontally virtualized cells
                                                 Row(
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .horizontalScroll(horizontalScroll)
                                                 ) {
-                                                    val colsCount = max(columnWidths.size, row.size)
-                                                    for (colIdx in 0 until colsCount) {
-                                                        val colWidth: Dp = columnWidths.getOrElse(colIdx) { 110.dp }
+                                                    if (leadingWidthDp > 0.dp) {
+                                                        Spacer(modifier = Modifier.width(leadingWidthDp))
+                                                    }
+                                                    for (colIdx in visibleColRange) {
+                                                        val colWidth = columnWidths.getOrElse(colIdx) { 110.dp }
                                                         val value = row.getOrNull(colIdx).orEmpty()
                                                         val isSelected = selectedCell == (displayIdx to colIdx)
                                                         val isColHighlighted = highlightCrosshair && selectedColIdx == colIdx
@@ -665,31 +804,31 @@ fun BuiltInExcelViewer(
                                                             value.contains(queryTrimmed, ignoreCase = true)
 
                                                         val cellBg = when {
-                                                            isMatch -> Color(0xFFFFA726).copy(alpha = 0.36f)
-                                                            isSelected && highlightCrosshair -> pastelYellowActiveCell
-                                                            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                                            isColHighlighted && !isRowHighlighted -> pastelYellowBand
+                                                            isMatch -> palette.matchBg
+                                                            isSelected && highlightCrosshair -> palette.activeCellBg
+                                                            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                                            isColHighlighted && !isRowHighlighted -> palette.bandBg
                                                             else -> Color.Transparent
                                                         }
                                                         val cellBorderColor = when {
-                                                            isSelected && highlightCrosshair -> activeCellBorder
+                                                            isSelected && highlightCrosshair -> palette.activeCellBorder
                                                             isSelected -> MaterialTheme.colorScheme.primary
-                                                            else -> gridBorder
+                                                            else -> palette.gridBorder
                                                         }
-                                                        val cellTextColor = if ((isSelected || isRowHighlighted || isColHighlighted) && !isDarkSurface) {
-                                                            Color(0xFF111827)
+                                                        val cellTextColor = if (isSelected || isRowHighlighted || isColHighlighted || isMatch) {
+                                                            palette.highlightText
                                                         } else {
-                                                            MaterialTheme.colorScheme.onSurface
+                                                            palette.cellText
                                                         }
 
                                                         Box(
                                                             modifier = Modifier
                                                                 .width(colWidth)
-                                                                .heightIn(min = 48.dp)
+                                                                .height(48.dp)
                                                                 .background(cellBg)
                                                                 .border(if (isSelected) 2.dp else 0.5.dp, cellBorderColor)
                                                                 .clickable { selectedCell = displayIdx to colIdx }
-                                                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                                                                .padding(horizontal = 8.dp, vertical = 6.dp),
                                                             contentAlignment = Alignment.CenterStart
                                                         ) {
                                                             Text(
@@ -702,6 +841,9 @@ fun BuiltInExcelViewer(
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
                                                         }
+                                                    }
+                                                    if (trailingWidthDp > 0.dp) {
+                                                        Spacer(modifier = Modifier.width(trailingWidthDp))
                                                     }
                                                 }
                                             }

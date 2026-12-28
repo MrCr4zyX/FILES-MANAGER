@@ -331,7 +331,12 @@ fun OverviewScreen(
                             )
                         }
                     }
-                    ToolGrid(items = builtInBookmarks, columns = 3)
+                    ToolGrid(
+                        items = builtInBookmarks,
+                        columns = 2,
+                        showCardStyle = true,
+                        wrapLabel = true
+                    )
                 }
             }
 
@@ -741,7 +746,8 @@ private data class ToolActionItem(
 private fun ToolGrid(
     items: List<ToolActionItem>,
     columns: Int,
-    showCardStyle: Boolean = false
+    showCardStyle: Boolean = false,
+    wrapLabel: Boolean = showCardStyle
 ) {
     val rows = items.chunked(columns)
     val spacing = if (showCardStyle) 8.dp else 6.dp
@@ -749,7 +755,8 @@ private fun ToolGrid(
         rows.forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(spacing)
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 rowItems.forEach { tool ->
                     Box(modifier = Modifier.weight(1f)) {
@@ -782,7 +789,7 @@ private fun ToolGrid(
                             }
                             .padding(
                                 horizontal = if (showCardStyle) 10.dp else 6.dp,
-                                vertical = if (showCardStyle) 12.dp else 10.dp
+                                vertical = if (showCardStyle) 10.dp else 9.dp
                             )
                         Row(
                             modifier = rowModifier,
@@ -816,10 +823,12 @@ private fun ToolGrid(
                                 text = tool.label,
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontSize = if (showCardStyle) 13.5.sp else 14.sp,
+                                    lineHeight = 18.sp,
                                     fontWeight = if (showCardStyle) FontWeight.Medium else FontWeight.Normal
                                 ),
                                 color = if (tool.removable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                maxLines = if (showCardStyle) 2 else 1,
+                                maxLines = if (wrapLabel) 3 else 1,
+                                softWrap = wrapLabel,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
