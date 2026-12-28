@@ -203,17 +203,15 @@ jobs:
               fh.write(f"variant={'release' if use_release else 'debug'}\n")
           PATCH_PY
 
-          # Đảm bảo luôn có debug.keystore hợp lệ khớp debugConfig trong app/build.gradle.kts
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          # Luôn giải mã keystore cố định từ debug.keystore.base64 để mọi bản build Debug
+          # giữ nguyên cùng một chữ ký (cài đè được và khớp SHA-1 Google OAuth).
+          if [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            echo "Decoded fixed debug.keystore from debug.keystore.base64"
+            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias|SHA1|SHA256" || true
+          elif [ ! -f debug.keystore ]; then
+            echo "ERROR: Không tìm thấy debug.keystore.base64 hoặc debug.keystore. Dừng build để tránh tạo chữ ký ngẫu nhiên."
+            exit 1
           fi
 
       # 7. Biên dịch APK bằng Gradle
