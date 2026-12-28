@@ -268,9 +268,12 @@ jobs:
           cp "$APK_SRC" "$APK_OUT"
           ls -lh "$APK_OUT"
 
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "$APK_OUT" || true
+          BUILD_TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_OUT"
+          fi
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+            "$BUILD_TOOLS_DIR/zipalign" -c 4 "$APK_OUT"
           fi
 
           echo "apk_file=${APK_OUT}" >> "$GITHUB_OUTPUT"
