@@ -3,16 +3,26 @@ package com.example
 import android.app.Application
 import android.content.ComponentCallbacks2
 import coil.Coil
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.example.audio.AudioPlaybackController
 import com.example.ui.components.ApkIconCache
 import com.example.ui.components.PdfThumbnailCache
 import com.example.ui.components.VideoThumbnailCache
+import com.example.util.ImageCacheManager
 
 /**
- * Application entry point that responds to system memory pressure by trimming thumbnail,
- * artwork, metadata, and Coil image caches before the OS kills the process.
+ * Application entry point that configures the bounded Coil image cache (default 50 MB) and
+ * responds to system memory pressure by trimming thumbnail, artwork, metadata, and Coil caches.
  */
-class ProFilesApplication : Application() {
+class ProFilesApplication : Application(), ImageLoaderFactory {
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageCacheManager.buildImageLoader(
+            context = this,
+            limitMb = ImageCacheManager.readSavedLimitMb(this)
+        )
+    }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)

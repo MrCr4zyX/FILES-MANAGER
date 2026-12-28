@@ -756,7 +756,9 @@ fun FileManagerApp(
             },
             onClearWallpaper = { viewModel.clearCustomWallpaper() },
             onBlurChange = { viewModel.setBackgroundBlurDp(it) },
-            onFolderColorChange = { viewModel.setFolderColor(it) }
+            onFolderColorChange = { viewModel.setFolderColor(it) },
+            onImageCacheLimitChange = { viewModel.setImageCacheLimitMb(it) },
+            onClearImageCache = { viewModel.clearImageCache(context) }
         )
     }
 

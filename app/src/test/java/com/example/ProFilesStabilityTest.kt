@@ -1768,4 +1768,54 @@ class ProFilesStabilityTest {
         assertEquals("https://lh3.googleusercontent.com/drive-storage/abc=s220", imgShortcut.thumbnailUrl)
         assertEquals("https://drive.google.com/file/d/real_img_77/view", imgShortcut.webUrl)
     }
+
+    @Test
+    fun `upgradeDriveThumbUrl scales drive thumbnails and proxy rejects invalid token`() {
+        assertEquals(
+            "https://lh3.googleusercontent.com/drive-storage/abc=s800",
+            com.example.ui.components.upgradeDriveThumbUrl(
+                "https://lh3.googleusercontent.com/drive-storage/abc=s220",
+                800
+            )
+        )
+        assertNull(com.example.ui.components.upgradeDriveThumbUrl(null, 560))
+        assertNull(com.example.ui.components.upgradeDriveThumbUrl("", 560))
+
+        val proxy = com.example.cloud.CloudVideoStreamProxy(
+            targetUrl = "https://www.googleapis.com/drive/v3/files/demo?alt=media",
+            accessToken = "dummy-token"
+        )
+        val url = proxy.start()
+        try {
+            assertTrue(url.startsWith("http://127.0.0.1:"))
+            val port = url.substringAfter("http://127.0.0.1:").substringBefore("/").toInt()
+            val conn = java.net.URL("http://127.0.0.1:$port/stream/wrong-token")
+                .openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+            assertEquals(403, conn.responseCode)
+            conn.disconnect()
+        } finally {
+            proxy.stop()
+        }
+    }
+
+    @Test
+    fun `image cache manager defaults to 50mb clamps bounds persists and clears disk cache`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(50, com.example.util.ImageCacheManager.DEFAULT_LIMIT_MB)
+        assertEquals(50, com.example.util.ImageCacheManager.readSavedLimitMb(context))
+        assertEquals(10, com.example.util.ImageCacheManager.normalizeLimitMb(0))
+        assertEquals(500, com.example.util.ImageCacheManager.normalizeLimitMb(999))
+        assertEquals(100, com.example.util.ImageCacheManager.saveLimitMb(context, 100))
+        assertEquals(100, com.example.util.ImageCacheManager.readSavedLimitMb(context))
+
+        val cacheDir = File(context.cacheDir, "image_cache").apply { mkdirs() }
+        val dummyFile = File(cacheDir, "thumb_1.bin").apply { writeBytes(ByteArray(2048)) }
+        assertTrue(dummyFile.exists())
+        assertTrue(com.example.util.ImageCacheManager.getDiskCacheSizeBytes(context) >= 2048L)
+
+        com.example.util.ImageCacheManager.clearCache(context)
+        assertEquals(0L, com.example.util.ImageCacheManager.getDiskCacheSizeBytes(context))
+    }
 }

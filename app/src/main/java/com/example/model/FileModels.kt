@@ -621,7 +621,8 @@ data class UserPreferences(
     val recentHistoryCleared: Boolean = false,
     val vaultPinHash: String? = null,
     val vaultBiometricEnabled: Boolean = false,
-    val videoAutoPlayNext: Boolean = false
+    val videoAutoPlayNext: Boolean = false,
+    val imageCacheLimitMb: Int = com.example.util.ImageCacheManager.DEFAULT_LIMIT_MB
 ) {
     val isVaultLockedEnabled: Boolean get() = !vaultPinHash.isNullOrBlank()
 }

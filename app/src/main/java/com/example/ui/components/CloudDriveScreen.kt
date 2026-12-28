@@ -31,14 +31,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
@@ -48,9 +58,11 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ViewQuilt
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -138,6 +150,7 @@ fun CloudDriveScreen(
     var itemToRename by remember { mutableStateOf<CloudFileItem?>(null) }
     var itemToDelete by remember { mutableStateOf<CloudFileItem?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
+    var viewMode by rememberSaveable { mutableStateOf(CloudViewMode.LIST) }
     var pendingGoogleEmail by rememberSaveable { mutableStateOf<String?>(null) }
 
     val uploadPickerLauncher = rememberLauncherForActivityResult(
@@ -442,6 +455,8 @@ fun CloudDriveScreen(
                 if (activeAccount != null) {
                     CloudAccountHeaderBar(
                         account = activeAccount,
+                        viewMode = viewMode,
+                        onViewModeChange = { viewMode = it },
                         onUpload = { uploadPickerLauncher.launch(arrayOf("*/*")) },
                         onNewFolder = { showCreateFolderDialog = true },
                         onToggleSearch = {
@@ -604,35 +619,134 @@ fun CloudDriveScreen(
                         )
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = 84.dp)
-                    ) {
-                        items(state.items, key = { it.id }) { item ->
-                            CloudFileRow(
-                                item = item,
-                                accessToken = state.activeAccessToken,
-                                onClick = {
-                                    if (item.effectiveIsFolder) onOpenFolder(item) else itemToPreview = item
-                                },
-                                onPreview = { itemToPreview = item },
-                                onOpenInBrowser = {
-                                    item.webUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                        }.onFailure {
-                                            Toast.makeText(context, "Không mở được liên kết trên thiết bị.", Toast.LENGTH_SHORT).show()
-                                        }
+                    val openItemInBrowser: (CloudFileItem) -> Unit = { target ->
+                        target.webUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }.onFailure {
+                                Toast.makeText(context, "Không mở được liên kết trên thiết bị.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    when (viewMode) {
+                        CloudViewMode.LIST -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("cloud_list_view"),
+                                contentPadding = PaddingValues(bottom = 84.dp)
+                            ) {
+                                items(state.items, key = { it.id }) { item ->
+                                    CloudFileRow(
+                                        item = item,
+                                        accessToken = state.activeAccessToken,
+                                        onClick = {
+                                            if (item.effectiveIsFolder) onOpenFolder(item) else itemToPreview = item
+                                        },
+                                        onPreview = { itemToPreview = item },
+                                        onOpenInBrowser = { openItemInBrowser(item) },
+                                        onDownload = { onDownloadFile(item) },
+                                        onRename = { itemToRename = item },
+                                        onDelete = { itemToDelete = item }
+                                    )
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                        modifier = Modifier.padding(start = 70.dp)
+                                    )
+                                }
+                            }
+                        }
+                        CloudViewMode.GRID -> {
+                            val folders = state.items.filter { it.effectiveIsFolder }
+                            val files = state.items.filterNot { it.effectiveIsFolder }
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 112.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .testTag("cloud_grid_view"),
+                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 84.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                gridItems(folders, key = { it.id }) { folder ->
+                                    CloudMediaCard(
+                                        item = folder,
+                                        accessToken = state.activeAccessToken,
+                                        waterfall = false,
+                                        onClick = { onOpenFolder(folder) },
+                                        onPreview = { itemToPreview = folder },
+                                        onOpenInBrowser = { openItemInBrowser(folder) },
+                                        onDownload = { onDownloadFile(folder) },
+                                        onRename = { itemToRename = folder },
+                                        onDelete = { itemToDelete = folder }
+                                    )
+                                }
+                                if (folders.isNotEmpty() && files.isNotEmpty()) {
+                                    item(span = { GridItemSpan(maxLineSpan) }, key = "grid_media_divider") {
+                                        Spacer(modifier = Modifier.height(2.dp))
                                     }
-                                },
-                                onDownload = { onDownloadFile(item) },
-                                onRename = { itemToRename = item },
-                                onDelete = { itemToDelete = item }
-                            )
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                modifier = Modifier.padding(start = 70.dp)
-                            )
+                                }
+                                gridItems(files, key = { it.id }) { file ->
+                                    CloudMediaCard(
+                                        item = file,
+                                        accessToken = state.activeAccessToken,
+                                        waterfall = false,
+                                        onClick = { itemToPreview = file },
+                                        onPreview = { itemToPreview = file },
+                                        onOpenInBrowser = { openItemInBrowser(file) },
+                                        onDownload = { onDownloadFile(file) },
+                                        onRename = { itemToRename = file },
+                                        onDelete = { itemToDelete = file }
+                                    )
+                                }
+                            }
+                        }
+                        CloudViewMode.WATERFALL -> {
+                            val folders = state.items.filter { it.effectiveIsFolder }
+                            val files = state.items.filterNot { it.effectiveIsFolder }
+                            LazyVerticalStaggeredGrid(
+                                columns = StaggeredGridCells.Adaptive(minSize = 148.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .testTag("cloud_waterfall_view"),
+                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 84.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalItemSpacing = 8.dp
+                            ) {
+                                staggeredItems(folders, key = { it.id }) { folder ->
+                                    CloudMediaCard(
+                                        item = folder,
+                                        accessToken = state.activeAccessToken,
+                                        waterfall = true,
+                                        onClick = { onOpenFolder(folder) },
+                                        onPreview = { itemToPreview = folder },
+                                        onOpenInBrowser = { openItemInBrowser(folder) },
+                                        onDownload = { onDownloadFile(folder) },
+                                        onRename = { itemToRename = folder },
+                                        onDelete = { itemToDelete = folder }
+                                    )
+                                }
+                                if (folders.isNotEmpty() && files.isNotEmpty()) {
+                                    item(span = StaggeredGridItemSpan.FullLine, key = "waterfall_media_divider") {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                    }
+                                }
+                                staggeredItems(files, key = { it.id }) { file ->
+                                    CloudMediaCard(
+                                        item = file,
+                                        accessToken = state.activeAccessToken,
+                                        waterfall = true,
+                                        onClick = { itemToPreview = file },
+                                        onPreview = { itemToPreview = file },
+                                        onOpenInBrowser = { openItemInBrowser(file) },
+                                        onDownload = { onDownloadFile(file) },
+                                        onRename = { itemToRename = file },
+                                        onDelete = { itemToDelete = file }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -819,10 +933,18 @@ fun CloudDriveScreen(
         )
     }
 
-    // Online File Preview Dialog (streams directly without saving to phone storage)
+    // Online File Preview Dialog (swipeable pager + progressive streaming + pinch-to-zoom)
     itemToPreview?.let { target ->
+        val previewableItems = remember(state.items, target.id) {
+            val nonFolders = state.items.filterNot { it.effectiveIsFolder }
+            if (nonFolders.any { it.id == target.id }) nonFolders else listOf(target)
+        }
+        val startIndex = remember(previewableItems, target.id) {
+            previewableItems.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
+        }
         CloudOnlinePreviewDialog(
-            item = target,
+            items = previewableItems,
+            initialIndex = startIndex,
             accessToken = state.activeAccessToken,
             onLoadTextPreview = onLoadTextPreview,
             onDownload = {
@@ -935,12 +1057,15 @@ private fun CloudLobbyIllustration(modifier: Modifier = Modifier) {
 @Composable
 private fun CloudAccountHeaderBar(
     account: CloudAccount,
+    viewMode: CloudViewMode,
+    onViewModeChange: (CloudViewMode) -> Unit,
     onUpload: () -> Unit,
     onNewFolder: () -> Unit,
     onToggleSearch: () -> Unit,
     onRefresh: () -> Unit,
     onDisconnect: () -> Unit
 ) {
+    var viewMenuExpanded by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -955,43 +1080,20 @@ private fun CloudAccountHeaderBar(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = account.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (account.totalBytes > 0L) {
                     Text(
-                        text = account.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "${Formatters.formatFileSize(account.usedBytes)} / ${Formatters.formatFileSize(account.totalBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (account.totalBytes > 0L) {
-                        Text(
-                            text = "${Formatters.formatFileSize(account.usedBytes)} / ${Formatters.formatFileSize(account.totalBytes)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onUpload, modifier = Modifier.testTag("cloud_upload_button")) {
-                        Icon(Icons.Filled.CloudUpload, contentDescription = "Tải tệp lên")
-                    }
-                    IconButton(onClick = onNewFolder, modifier = Modifier.testTag("cloud_new_folder_button")) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = "Tạo thư mục")
-                    }
-                    IconButton(onClick = onToggleSearch, modifier = Modifier.testTag("cloud_search_toggle_button")) {
-                        Icon(Icons.Filled.Search, contentDescription = "Tìm kiếm Cloud")
-                    }
-                    IconButton(onClick = onRefresh, modifier = Modifier.testTag("cloud_refresh_button")) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Làm mới Cloud")
-                    }
-                    IconButton(onClick = onDisconnect, modifier = Modifier.testTag("cloud_disconnect_button")) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Đăng xuất Cloud")
-                    }
                 }
             }
             if (account.totalBytes > 0L) {
@@ -1003,6 +1105,72 @@ private fun CloudAccountHeaderBar(
                         .fillMaxWidth()
                         .height(5.dp)
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box {
+                    IconButton(
+                        onClick = { viewMenuExpanded = true },
+                        modifier = Modifier.testTag("cloud_view_mode_button")
+                    ) {
+                        Icon(
+                            imageVector = when (viewMode) {
+                                CloudViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
+                                CloudViewMode.GRID -> Icons.Filled.GridView
+                                CloudViewMode.WATERFALL -> Icons.Filled.ViewQuilt
+                            },
+                            contentDescription = "Đổi kiểu xem Cloud"
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = viewMenuExpanded,
+                        onDismissRequest = { viewMenuExpanded = false }
+                    ) {
+                        CloudViewMode.entries.forEach { mode ->
+                            DropdownMenuItem(
+                                text = { Text(mode.label) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = when (mode) {
+                                            CloudViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
+                                            CloudViewMode.GRID -> Icons.Filled.GridView
+                                            CloudViewMode.WATERFALL -> Icons.Filled.ViewQuilt
+                                        },
+                                        contentDescription = null
+                                    )
+                                },
+                                trailingIcon = if (mode == viewMode) {
+                                    { Icon(Icons.Filled.Check, contentDescription = null) }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    viewMenuExpanded = false
+                                    onViewModeChange(mode)
+                                },
+                                modifier = Modifier.testTag("cloud_view_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = onUpload, modifier = Modifier.testTag("cloud_upload_button")) {
+                    Icon(Icons.Filled.CloudUpload, contentDescription = "Tải tệp lên")
+                }
+                IconButton(onClick = onNewFolder, modifier = Modifier.testTag("cloud_new_folder_button")) {
+                    Icon(Icons.Filled.CreateNewFolder, contentDescription = "Tạo thư mục")
+                }
+                IconButton(onClick = onToggleSearch, modifier = Modifier.testTag("cloud_search_toggle_button")) {
+                    Icon(Icons.Filled.Search, contentDescription = "Tìm kiếm Cloud")
+                }
+                IconButton(onClick = onRefresh, modifier = Modifier.testTag("cloud_refresh_button")) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Làm mới Cloud")
+                }
+                IconButton(onClick = onDisconnect, modifier = Modifier.testTag("cloud_disconnect_button")) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Đăng xuất Cloud")
+                }
             }
         }
     }

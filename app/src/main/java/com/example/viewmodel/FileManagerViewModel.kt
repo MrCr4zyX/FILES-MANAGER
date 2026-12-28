@@ -2035,6 +2035,20 @@ class FileManagerViewModel(
         }
     }
 
+    fun setImageCacheLimitMb(limitMb: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setImageCacheLimitMb(limitMb)
+            emitMessage("Đã đặt giới hạn bộ nhớ đệm ảnh: ${com.example.util.ImageCacheManager.normalizeLimitMb(limitMb)} MB")
+        }
+    }
+
+    fun clearImageCache(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.util.ImageCacheManager.clearCache(context)
+            emitMessage("Đã xóa bộ nhớ đệm ảnh.")
+        }
+    }
+
     fun playVideoAsBackgroundAudio(context: Context, videoItem: FileItem, startPositionMs: Int) {
         AudioPlaybackController.playTrack(
             context = context,

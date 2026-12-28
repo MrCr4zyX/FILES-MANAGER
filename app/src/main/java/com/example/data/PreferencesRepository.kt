@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -19,6 +20,7 @@ import com.example.model.UserPreferences
 import com.example.model.ViewPreset
 import com.example.audio.SavedAudioPlaylist
 import com.example.network.ViewOnPcSettings
+import com.example.util.ImageCacheManager
 import com.example.util.WallpaperImageOptimizer
 import com.example.util.WallpaperSaveResult
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +56,7 @@ class PreferencesRepository(private val context: Context) {
         val SAVED_AUDIO_PLAYLISTS = stringPreferencesKey("saved_audio_playlists_json")
         val VIDEO_POSITIONS = stringPreferencesKey("video_resume_positions_json")
         val VIDEO_AUTO_PLAY_NEXT = booleanPreferencesKey("video_auto_play_next")
+        val IMAGE_CACHE_LIMIT_MB = intPreferencesKey("image_cache_limit_mb")
         val VIEW_ON_PC_SETTINGS = stringPreferencesKey("view_on_pc_settings_json")
     }
 
@@ -90,7 +93,10 @@ class PreferencesRepository(private val context: Context) {
             recentHistoryCleared = prefs[Keys.RECENT_HISTORY_CLEARED] ?: false,
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH]?.takeIf { it.isNotBlank() },
             vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false,
-            videoAutoPlayNext = prefs[Keys.VIDEO_AUTO_PLAY_NEXT] ?: false
+            videoAutoPlayNext = prefs[Keys.VIDEO_AUTO_PLAY_NEXT] ?: false,
+            imageCacheLimitMb = ImageCacheManager.normalizeLimitMb(
+                prefs[Keys.IMAGE_CACHE_LIMIT_MB] ?: ImageCacheManager.readSavedLimitMb(context)
+            )
         )
     }
 
@@ -126,6 +132,15 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setVideoAutoPlayNext(enabled: Boolean) {
         context.userPreferencesDataStore.edit {
             it[Keys.VIDEO_AUTO_PLAY_NEXT] = enabled
+        }
+    }
+
+    suspend fun setImageCacheLimitMb(limitMb: Int) {
+        val normalized = withContext(Dispatchers.IO) {
+            ImageCacheManager.applyLimitMb(context, limitMb)
+        }
+        context.userPreferencesDataStore.edit {
+            it[Keys.IMAGE_CACHE_LIMIT_MB] = normalized
         }
     }
 

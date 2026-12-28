@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -85,8 +87,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,6 +100,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -107,11 +112,13 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.FileItem
+import com.example.util.ImageCacheManager
 import com.example.util.ImageExifInfo
 import com.example.util.ImageExifUtils
 import com.example.util.MultiFileStats
 import com.example.util.MultiFileStatsUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import com.example.model.FolderColorPreset
@@ -651,6 +658,7 @@ private fun SheetActionRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppearanceSettingsDialog(
     preferences: UserPreferences,
@@ -662,10 +670,21 @@ fun AppearanceSettingsDialog(
     onEditWallpaper: () -> Unit,
     onClearWallpaper: () -> Unit,
     onBlurChange: (Float) -> Unit,
-    onFolderColorChange: (FolderColorPreset) -> Unit
+    onFolderColorChange: (FolderColorPreset) -> Unit,
+    onImageCacheLimitChange: (Int) -> Unit = {},
+    onClearImageCache: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var isDraggingBlur by remember { mutableStateOf(false) }
     var localBlurDp by remember { mutableFloatStateOf(preferences.backgroundBlurDp) }
+    var cacheSizeBytes by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(preferences.imageCacheLimitMb) {
+        cacheSizeBytes = withContext(Dispatchers.IO) {
+            ImageCacheManager.getDiskCacheSizeBytes(context)
+        }
+    }
 
     LaunchedEffect(preferences.backgroundBlurDp) {
         if (!isDraggingBlur) {
@@ -705,7 +724,7 @@ fun AppearanceSettingsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Cài đặt giao diện",
+                        text = "Cài đặt",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -1077,6 +1096,76 @@ fun AppearanceSettingsDialog(
                             onCheckedChange = onShowHiddenChange,
                             modifier = Modifier.testTag("show_hidden_switch")
                         )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 5. Image cache limit (default 50 MB)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Giới hạn bộ nhớ đệm ảnh",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Đang dùng: ${Formatters.formatFileSize(cacheSizeBytes)} / ${preferences.imageCacheLimitMb} MB",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("image_cache_usage_text")
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        cacheSizeBytes = withContext(Dispatchers.IO) {
+                                            ImageCacheManager.clearCache(context)
+                                            ImageCacheManager.getDiskCacheSizeBytes(context)
+                                        }
+                                        onClearImageCache()
+                                    }
+                                },
+                                modifier = Modifier.testTag("clear_image_cache_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Xóa cache")
+                            }
+                        }
+                        Text(
+                            text = "Tự động xóa ảnh cũ nhất khi đầy. Video không lưu cache xuống máy.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ImageCacheManager.PRESET_LIMITS_MB.forEach { limitMb ->
+                                val selected = preferences.imageCacheLimitMb == limitMb
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onImageCacheLimitChange(limitMb) },
+                                    label = {
+                                        Text(
+                                            text = "$limitMb MB",
+                                            maxLines = 1
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("cache_limit_chip_$limitMb")
+                                )
+                            }
+                        }
                     }
                 }
 
