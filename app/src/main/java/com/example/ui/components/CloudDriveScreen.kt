@@ -813,7 +813,7 @@ fun CloudDriveScreen(
                         }
                     )
                     Text(
-                        text = "Dự án Google Cloud: gen-lang-client-0383399711 (nhớ bật Google Drive API). Không cần nhập Client ID vào app.",
+                        text = "Tạo trong cùng dự án Google Cloud chứa Web Client ID (GOOGLE_DRIVE_CLIENT_ID) và nhớ bật Google Drive API. Lưu ý: bản debug và bản release có SHA-1 khác nhau — hãy dùng đúng mã hiển thị ở trên.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

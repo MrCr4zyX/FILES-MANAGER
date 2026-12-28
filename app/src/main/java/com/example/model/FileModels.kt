@@ -620,7 +620,8 @@ data class UserPreferences(
     val recentFilePaths: List<String> = emptyList(),
     val recentHistoryCleared: Boolean = false,
     val vaultPinHash: String? = null,
-    val vaultBiometricEnabled: Boolean = false
+    val vaultBiometricEnabled: Boolean = false,
+    val videoAutoPlayNext: Boolean = false
 ) {
     val isVaultLockedEnabled: Boolean get() = !vaultPinHash.isNullOrBlank()
 }

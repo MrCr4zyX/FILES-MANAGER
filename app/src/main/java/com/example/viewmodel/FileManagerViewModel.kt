@@ -2019,6 +2019,12 @@ class FileManagerViewModel(
         }
     }
 
+    fun setVideoAutoPlayNext(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setVideoAutoPlayNext(enabled)
+        }
+    }
+
     fun playVideoAsBackgroundAudio(context: Context, videoItem: FileItem, startPositionMs: Int) {
         AudioPlaybackController.playTrack(
             context = context,

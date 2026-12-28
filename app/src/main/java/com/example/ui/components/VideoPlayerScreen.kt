@@ -85,6 +85,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -162,6 +164,8 @@ fun BuiltInVideoPlayerScreen(
     item: FileItem,
     playlist: List<FileItem>,
     savedPositionMs: Int,
+    autoPlayNext: Boolean = false,
+    onAutoPlayNextChange: (Boolean) -> Unit = {},
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     onDeleteFile: (FileItem) -> Unit = {},
@@ -254,6 +258,7 @@ fun BuiltInVideoPlayerScreen(
     val latestCurrentIndex by rememberUpdatedState(currentIndex)
     val latestPlaylist by rememberUpdatedState(playlist)
     val latestOnSelectItem by rememberUpdatedState(onSelectItem)
+    val latestAutoPlayNext by rememberUpdatedState(autoPlayNext)
     val latestSavedPos by rememberUpdatedState(savedPositionMs)
     val latestOnSavePosition by rememberUpdatedState(onSavePosition)
     val latestPositionMs by rememberUpdatedState(positionMs)
@@ -454,9 +459,11 @@ fun BuiltInVideoPlayerScreen(
                             if (videoViewRef !== this) return@setOnCompletionListener
                             isPlaying = false
                             latestOnSavePosition(item.path, 0)
-                            val nextIdx = latestCurrentIndex + 1
-                            if (nextIdx in latestPlaylist.indices) {
-                                latestOnSelectItem(latestPlaylist[nextIdx])
+                            if (latestAutoPlayNext) {
+                                val nextIdx = latestCurrentIndex + 1
+                                if (nextIdx in latestPlaylist.indices) {
+                                    latestOnSelectItem(latestPlaylist[nextIdx])
+                                }
                             }
                         }
                         setOnErrorListener { _, _, _ ->
@@ -671,7 +678,7 @@ fun BuiltInVideoPlayerScreen(
                     .padding(
                         start = 20.dp,
                         end = 20.dp,
-                        bottom = if (showControls && !isLocked) 156.dp else 28.dp
+                        bottom = if (showControls && !isLocked) 202.dp else 28.dp
                     )
             ) {
                 Surface(
@@ -999,6 +1006,54 @@ fun BuiltInVideoPlayerScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.White.copy(alpha = if (autoPlayNext) 0.22f else 0.12f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                val next = !autoPlayNext
+                                onAutoPlayNextChange(next)
+                                seekHudLabel = if (next) "Tự động chuyển video: Bật" else "Tự động chuyển video: Tắt"
+                                seekHudPulse++
+                            }
+                            .testTag("video_autoplay_next_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Tự động phát tiếp",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (autoPlayNext) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.85f)
+                            )
+                            Switch(
+                                checked = autoPlayNext,
+                                onCheckedChange = { next ->
+                                    onAutoPlayNextChange(next)
+                                    seekHudLabel = if (next) "Tự động chuyển video: Bật" else "Tự động chuyển video: Tắt"
+                                    seekHudPulse++
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                    uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                                    uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
+                                    uncheckedBorderColor = Color.Transparent
+                                ),
+                                modifier = Modifier.testTag("video_autoplay_next_switch")
+                            )
+                        }
+                    }
+                }
                 Slider(
                     value = if (durationMs > 0) positionMs.coerceIn(0, durationMs).toFloat() else 0f,
                     onValueChange = {
@@ -1279,6 +1334,43 @@ fun BuiltInVideoPlayerScreen(
                                     onOpenExternal()
                                 },
                                 modifier = Modifier.testTag("video_menu_open_external")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            "Tự động phát tiếp",
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Switch(
+                                            checked = autoPlayNext,
+                                            onCheckedChange = { next ->
+                                                onAutoPlayNextChange(next)
+                                                seekHudLabel = if (next) "Tự động chuyển video: Bật" else "Tự động chuyển video: Tắt"
+                                                seekHudPulse++
+                                            }
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.SkipNext,
+                                        contentDescription = null,
+                                        tint = if (autoPlayNext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    val next = !autoPlayNext
+                                    onAutoPlayNextChange(next)
+                                    seekHudLabel = if (next) "Tự động chuyển video: Bật" else "Tự động chuyển video: Tắt"
+                                    seekHudPulse++
+                                },
+                                modifier = Modifier.testTag("video_menu_autoplay_next")
                             )
                             HorizontalDivider()
                             DropdownMenuItem(

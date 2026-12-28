@@ -883,6 +883,8 @@ fun FileManagerApp(
             folderTint = folderTint,
             favoritePaths = state.preferences.favoritePaths,
             videoPositions = state.videoPositions,
+            videoAutoPlayNext = state.preferences.videoAutoPlayNext,
+            onSetVideoAutoPlayNext = { enabled -> viewModel.setVideoAutoPlayNext(enabled) },
             onSaveVideoPosition = { path, pos -> viewModel.saveVideoPosition(path, pos) },
             onPlayVideoAsBackgroundAudio = { videoItem, pos -> viewModel.playVideoAsBackgroundAudio(context, videoItem, pos) },
             onSaveRotatedImage = { img, deg, onDone -> viewModel.saveRotatedImage(img, deg, onDone) },

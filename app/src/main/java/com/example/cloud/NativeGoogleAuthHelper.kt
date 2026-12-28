@@ -184,11 +184,18 @@ object NativeGoogleAuthHelper {
      * Client ID (package name + SHA-1) or Drive API is not yet configured in Cloud Console.
      */
     fun isConfigurationError(throwable: Throwable?): Boolean {
+        val msg = throwable?.message.orEmpty()
+        if (msg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
+            msg.contains("API_NOT_CONNECTED", ignoreCase = true)
+        ) {
+            return true
+        }
         val apiEx = throwable as? ApiException ?: return false
         return apiEx.statusCode == CommonStatusCodes.DEVELOPER_ERROR ||
             apiEx.statusCode == 10 ||
             apiEx.statusCode == 12500 ||
-            apiEx.statusCode == 28444
+            apiEx.statusCode == 28444 ||
+            (apiEx.statusCode == CommonStatusCodes.INTERNAL_ERROR && msg.contains("CONSOLE", ignoreCase = true))
     }
 
     fun isUserCancellation(throwable: Throwable?): Boolean {
@@ -206,6 +213,10 @@ object NativeGoogleAuthHelper {
         if (throwable is GetCredentialCancellationException) {
             return "Bạn đã hủy đăng nhập Google."
         }
+        val msg = throwable?.message.orEmpty()
+        if (msg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true)) {
+            return "APK này chưa khớp OAuth Client ID loại Android trên Google Cloud (Package Name + SHA-1 chưa đăng ký). Hãy mở hướng dẫn để sao chép SHA-1."
+        }
         val apiEx = throwable as? ApiException
         return when (apiEx?.statusCode) {
             CommonStatusCodes.DEVELOPER_ERROR, 10, 28444 ->
@@ -218,7 +229,7 @@ object NativeGoogleAuthHelper {
                 "Lỗi kết nối mạng. Vui lòng kiểm tra Wi-Fi hoặc dữ liệu di động."
             CommonStatusCodes.SIGN_IN_REQUIRED ->
                 "Phiên Google đã hết hạn. Vui lòng chọn lại tài khoản."
-            else -> throwable?.message?.takeIf { it.isNotBlank() }
+            else -> msg.takeIf { it.isNotBlank() }
                 ?: "Không thể ủy quyền Google Drive trên thiết bị này."
         }
     }

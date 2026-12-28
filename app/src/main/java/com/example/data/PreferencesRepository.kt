@@ -53,6 +53,7 @@ class PreferencesRepository(private val context: Context) {
         val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
         val SAVED_AUDIO_PLAYLISTS = stringPreferencesKey("saved_audio_playlists_json")
         val VIDEO_POSITIONS = stringPreferencesKey("video_resume_positions_json")
+        val VIDEO_AUTO_PLAY_NEXT = booleanPreferencesKey("video_auto_play_next")
         val VIEW_ON_PC_SETTINGS = stringPreferencesKey("view_on_pc_settings_json")
     }
 
@@ -88,7 +89,8 @@ class PreferencesRepository(private val context: Context) {
                 ?: emptyList(),
             recentHistoryCleared = prefs[Keys.RECENT_HISTORY_CLEARED] ?: false,
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH]?.takeIf { it.isNotBlank() },
-            vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false
+            vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: false,
+            videoAutoPlayNext = prefs[Keys.VIDEO_AUTO_PLAY_NEXT] ?: false
         )
     }
 
@@ -118,6 +120,12 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setBackgroundBlurDp(blurDp: Float) {
         context.userPreferencesDataStore.edit {
             it[Keys.BACKGROUND_BLUR_DP] = blurDp.coerceIn(0f, 24f)
+        }
+    }
+
+    suspend fun setVideoAutoPlayNext(enabled: Boolean) {
+        context.userPreferencesDataStore.edit {
+            it[Keys.VIDEO_AUTO_PLAY_NEXT] = enabled
         }
     }
 
