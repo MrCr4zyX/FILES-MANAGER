@@ -161,6 +161,7 @@ jobs:
           APP_VERSION_CODE: ${{ steps.app_version.outputs.version_code }}
           BUILD_TYPE_INPUT: ${{ inputs.build_type }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
@@ -181,6 +182,7 @@ jobs:
           print(f"Updated app/build.gradle.kts -> versionName={version_name}, versionCode={version_code}")
 
           ks_b64 = os.environ.get("ANDROID_KEYSTORE_BASE64", "").strip()
+          debug_ks_b64 = os.environ.get("DEBUG_KEYSTORE_BASE64", "").strip()
           store_pw = os.environ.get("STORE_PASSWORD", "").strip()
           key_pw = os.environ.get("KEY_PASSWORD", "").strip()
           requested_type = os.environ.get("BUILD_TYPE_INPUT", "auto").strip()
@@ -192,26 +194,38 @@ jobs:
               print("Decoded release keystore my-upload-key.jks from GitHub Secrets")
           elif requested_type == "release":
               raise SystemExit(
-                  "Bạn chọn build_type=release nhưng chưa cấu hình đủ Secrets: "
-                  "ANDROID_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD."
+                  "Bạn chọn build_type=release nhưng chưa cấu hình đủ GitHub Secrets: "
+                  "ANDROID_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD (alias 'upload')."
               )
           else:
-              print("::warning::Chưa cấu hình Secrets Release Keystore -> tự động build bản Debug APK để bạn cài thử ngay.")
+              print("::warning::Chưa cấu hình Secrets Release Keystore -> tự động build bản Debug APK bằng keystore cố định.")
+              debug_b64_file = Path("debug.keystore.base64")
+              debug_ks_file = Path("debug.keystore")
+              if debug_b64_file.is_file():
+                  raw = "".join(debug_b64_file.read_text(encoding="utf-8").split())
+                  debug_ks_file.write_bytes(base64.b64decode(raw))
+                  print("Decoded fixed debug.keystore from repo file debug.keystore.base64")
+              elif debug_ks_b64:
+                  raw = "".join(debug_ks_b64.split())
+                  debug_ks_file.write_bytes(base64.b64decode(raw))
+                  print("Decoded fixed debug.keystore from GitHub Secret DEBUG_KEYSTORE_BASE64")
+              elif debug_ks_file.is_file():
+                  print("Using existing debug.keystore present in workspace")
+              else:
+                  raise SystemExit(
+                      "ERROR: Không tìm thấy debug.keystore.base64 trong repo và chưa có GitHub Secret DEBUG_KEYSTORE_BASE64. "
+                      "Hãy sao chép toàn bộ nội dung file debug.keystore.base64 ở thư mục gốc AI Studio "
+                      "và dán vào GitHub repo -> Settings -> Secrets and variables -> Actions -> New repository secret "
+                      "với tên DEBUG_KEYSTORE_BASE64 (hoặc tải thẳng file debug.keystore.base64 lên repo)."
+                  )
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"gradle_task={'assembleRelease' if use_release else 'assembleDebug'}\n")
               fh.write(f"variant={'release' if use_release else 'debug'}\n")
           PATCH_PY
 
-          # Luôn giải mã keystore cố định từ debug.keystore.base64 để mọi bản build Debug
-          # giữ nguyên cùng một chữ ký (cài đè được và khớp SHA-1 Google OAuth).
-          if [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
-            echo "Decoded fixed debug.keystore from debug.keystore.base64"
-            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias|SHA1|SHA256" || true
-          elif [ ! -f debug.keystore ]; then
-            echo "ERROR: Không tìm thấy debug.keystore.base64 hoặc debug.keystore. Dừng build để tránh tạo chữ ký ngẫu nhiên."
-            exit 1
+          if [ -f debug.keystore ]; then
+            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias|SHA1|SHA256"
           fi
 
       # 7. Biên dịch APK bằng Gradle
@@ -223,7 +237,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          trap 'rm -f my-upload-key.jks' EXIT
+          trap 'rm -f my-upload-key.jks debug.keystore' EXIT
           if [ -x ./gradlew ]; then
             ./gradlew ":app:${GRADLE_TASK}" --no-daemon --stacktrace
           else
