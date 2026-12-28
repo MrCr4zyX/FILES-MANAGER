@@ -1023,7 +1023,8 @@ private fun WorkspaceTabPageContent(
                 onSetAuthenticating = { viewModel.setCloudAuthenticating(it) },
                 onCancelAuthentication = { viewModel.cancelCloudAuthentication() },
                 onDismissGoogleSha1Dialog = { viewModel.dismissGoogleSha1Dialog() },
-                onDismissSetupGuidance = { viewModel.dismissCloudSetupGuidance() }
+                onDismissSetupGuidance = { viewModel.dismissCloudSetupGuidance() },
+                onLoadTextPreview = { item -> viewModel.loadCloudTextPreview(item) }
             )
         }
 

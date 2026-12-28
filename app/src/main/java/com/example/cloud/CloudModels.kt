@@ -51,8 +51,24 @@ data class CloudFileItem(
     val mimeType: String,
     val parentId: String,
     val provider: CloudProvider,
-    val webUrl: String? = null
-)
+    val webUrl: String? = null,
+    val thumbnailUrl: String? = null,
+    val isShortcut: Boolean = false,
+    val shortcutTargetId: String? = null,
+    val shortcutTargetMimeType: String? = null
+) {
+    /** Target file/folder ID when this item is a Google Drive shortcut; otherwise [id]. */
+    val effectiveId: String
+        get() = shortcutTargetId?.takeIf { it.isNotBlank() } ?: id
+
+    /** Target MIME type when this item is a Google Drive shortcut; otherwise [mimeType]. */
+    val effectiveMimeType: String
+        get() = shortcutTargetMimeType?.takeIf { it.isNotBlank() } ?: mimeType
+
+    /** True if this item is a real folder or a shortcut pointing to a folder. */
+    val effectiveIsFolder: Boolean
+        get() = isFolder || effectiveMimeType == GoogleDriveClient.FOLDER_MIME_TYPE
+}
 
 data class CloudBreadcrumb(
     val folderId: String,
@@ -62,6 +78,7 @@ data class CloudBreadcrumb(
 data class CloudDriveUiState(
     val accounts: List<CloudAccount> = emptyList(),
     val activeAccountId: String? = null,
+    val activeAccessToken: String? = null,
     val breadcrumbs: List<CloudBreadcrumb> = listOf(CloudBreadcrumb("root", "Thư mục gốc")),
     val items: List<CloudFileItem> = emptyList(),
     val searchQuery: String = "",

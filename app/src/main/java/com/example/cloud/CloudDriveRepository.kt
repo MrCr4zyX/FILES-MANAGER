@@ -138,6 +138,16 @@ class CloudDriveRepository(context: Context) {
         googleDriveClient.deleteFile(token, fileId)
     }
 
+    suspend fun getValidAccessToken(account: CloudAccount): Result<String> =
+        resolveAccessToken(account, forceRefresh = false, previousToken = null)
+
+    suspend fun fetchTextPreview(
+        account: CloudAccount,
+        item: CloudFileItem
+    ): Result<String> = withValidToken(account) { token ->
+        googleDriveClient.fetchTextPreview(token, item)
+    }
+
     private suspend fun <T> withValidToken(
         account: CloudAccount,
         block: suspend (accessToken: String) -> Result<T>

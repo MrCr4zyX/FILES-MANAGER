@@ -59,7 +59,12 @@ class GoogleDriveClient(
                 .addQueryParameter("q", q)
                 .addQueryParameter("pageSize", "150")
                 .addQueryParameter("orderBy", "folder,modifiedTime desc,name")
-                .addQueryParameter("fields", "files(id,name,mimeType,size,modifiedTime,parents,webViewLink)")
+                .addQueryParameter("supportsAllDrives", "true")
+                .addQueryParameter("includeItemsFromAllDrives", "true")
+                .addQueryParameter(
+                    "fields",
+                    "files(id,name,mimeType,size,modifiedTime,parents,webViewLink,thumbnailLink,shortcutDetails(targetId,targetMimeType))"
+                )
                 .build()
             val req = Request.Builder()
                 .url(url)
@@ -139,7 +144,9 @@ class GoogleDriveClient(
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(destinationDir.exists() && destinationDir.isDirectory) { "Thư mục lưu không hợp lệ." }
-            val exportSpec = resolveExportSpec(item.mimeType)
+            val effectiveId = item.effectiveId
+            val effectiveMime = item.effectiveMimeType
+            val exportSpec = resolveExportSpec(effectiveMime)
             val safeBaseName = sanitizeRemoteFileName(item.name)
             val targetName = if (exportSpec != null && !safeBaseName.lowercase(Locale.ROOT).endsWith(exportSpec.fileExtension)) {
                 "$safeBaseName${exportSpec.fileExtension}"
@@ -150,14 +157,15 @@ class GoogleDriveClient(
 
             val url = if (exportSpec != null) {
                 "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
-                    .addPathSegment(item.id)
+                    .addPathSegment(effectiveId)
                     .addPathSegment("export")
                     .addQueryParameter("mimeType", exportSpec.exportMimeType)
                     .build()
             } else {
                 "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
-                    .addPathSegment(item.id)
+                    .addPathSegment(effectiveId)
                     .addQueryParameter("alt", "media")
+                    .addQueryParameter("supportsAllDrives", "true")
                     .build()
             }
 
@@ -236,6 +244,55 @@ class GoogleDriveClient(
             }
         }
 
+    /**
+     * Fetches up to [maxBytes] of UTF-8 text for lightweight in-app online preview without saving
+     * the file to device storage.
+     */
+    suspend fun fetchTextPreview(
+        accessToken: String,
+        item: CloudFileItem,
+        maxBytes: Int = 256 * 1024
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val effectiveId = item.effectiveId
+            val effectiveMime = item.effectiveMimeType
+            val url = if (effectiveMime == "application/vnd.google-apps.document") {
+                "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+                    .addPathSegment(effectiveId)
+                    .addPathSegment("export")
+                    .addQueryParameter("mimeType", "text/plain")
+                    .build()
+            } else {
+                "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+                    .addPathSegment(effectiveId)
+                    .addQueryParameter("alt", "media")
+                    .addQueryParameter("supportsAllDrives", "true")
+                    .build()
+            }
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .header("Range", "bytes=0-${maxBytes - 1}")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful && res.code != 206) {
+                    throwForHttpError(res.code, res.body?.string().orEmpty(), "Không thể xem trước tệp")
+                }
+                val stream = res.body?.byteStream() ?: return@use ""
+                val buffer = ByteArray(maxBytes)
+                var totalRead = 0
+                while (totalRead < maxBytes) {
+                    val read = stream.read(buffer, totalRead, maxBytes - totalRead)
+                    if (read <= 0) break
+                    totalRead += read
+                }
+                val text = String(buffer, 0, totalRead, Charsets.UTF_8)
+                if (totalRead == maxBytes) "$text\n\n...(Đã rút gọn bản xem trước trực tuyến)" else text
+            }
+        }
+    }
+
     companion object {
         private fun throwForHttpError(code: Int, body: String, prefix: String): Nothing {
             val errorObj = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
@@ -264,7 +321,11 @@ class GoogleDriveClient(
             }
         }
         const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
+        const val SHORTCUT_MIME_TYPE = "application/vnd.google-apps.shortcut"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun buildMediaUrl(fileId: String): String =
+            "https://www.googleapis.com/drive/v3/files/$fileId?alt=media&supportsAllDrives=true"
 
         fun buildDriveQuery(folderId: String, searchQuery: String): String {
             val escapedParent = folderId.replace("'", "\\'")
@@ -327,18 +388,39 @@ class GoogleDriveClient(
 
         private fun parseSingleFile(obj: JSONObject, fallbackParentId: String): CloudFileItem {
             val mime = obj.optString("mimeType", "application/octet-stream")
+            val isShortcut = mime == SHORTCUT_MIME_TYPE
+            val shortcutObj = obj.optJSONObject("shortcutDetails")
+            val targetId = shortcutObj?.optString("targetId")?.takeIf { it.isNotBlank() }
+            val targetMime = shortcutObj?.optString("targetMimeType")?.takeIf { it.isNotBlank() }
+            val effectiveMime = if (isShortcut && !targetMime.isNullOrBlank()) targetMime else mime
+            val effectiveIsFolder = effectiveMime == FOLDER_MIME_TYPE
+            val effectiveId = if (isShortcut && !targetId.isNullOrBlank()) targetId else obj.optString("id")
+
             val parents = obj.optJSONArray("parents")
             val parentId = if (parents != null && parents.length() > 0) parents.optString(0) else fallbackParentId
+            val rawWebLink = obj.optString("webViewLink").takeIf { it.isNotBlank() }
+            val resolvedWebUrl = rawWebLink ?: if (isShortcut && !targetId.isNullOrBlank()) {
+                if (effectiveIsFolder) {
+                    "https://drive.google.com/drive/folders/$effectiveId"
+                } else {
+                    "https://drive.google.com/file/d/$effectiveId/view"
+                }
+            } else null
+
             return CloudFileItem(
                 id = obj.optString("id"),
                 name = obj.optString("name", "Không tên"),
-                isFolder = mime == FOLDER_MIME_TYPE,
+                isFolder = effectiveIsFolder,
                 sizeBytes = obj.optString("size").toLongOrNull() ?: obj.optLong("size", 0L),
                 lastModifiedMillis = parseIso8601Millis(obj.optString("modifiedTime")),
                 mimeType = mime,
                 parentId = parentId,
                 provider = CloudProvider.GOOGLE_DRIVE,
-                webUrl = obj.optString("webViewLink").takeIf { it.isNotBlank() }
+                webUrl = resolvedWebUrl,
+                thumbnailUrl = obj.optString("thumbnailLink").takeIf { it.isNotBlank() },
+                isShortcut = isShortcut,
+                shortcutTargetId = targetId,
+                shortcutTargetMimeType = targetMime
             )
         }
 

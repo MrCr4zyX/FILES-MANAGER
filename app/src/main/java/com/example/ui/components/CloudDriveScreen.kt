@@ -36,8 +36,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -48,10 +48,10 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -126,11 +126,15 @@ fun CloudDriveScreen(
     onCancelAuthentication: () -> Unit = {},
     onDismissGoogleSha1Dialog: () -> Unit = {},
     onDismissSetupGuidance: () -> Unit,
+    onLoadTextPreview: suspend (CloudFileItem) -> Result<String> = {
+        Result.failure(IllegalStateException("Chưa hỗ trợ xem trước trực tuyến."))
+    },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var itemToPreview by remember { mutableStateOf<CloudFileItem?>(null) }
     var itemToRename by remember { mutableStateOf<CloudFileItem?>(null) }
     var itemToDelete by remember { mutableStateOf<CloudFileItem?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
@@ -607,8 +611,19 @@ fun CloudDriveScreen(
                         items(state.items, key = { it.id }) { item ->
                             CloudFileRow(
                                 item = item,
+                                accessToken = state.activeAccessToken,
                                 onClick = {
-                                    if (item.isFolder) onOpenFolder(item) else onDownloadFile(item)
+                                    if (item.effectiveIsFolder) onOpenFolder(item) else itemToPreview = item
+                                },
+                                onPreview = { itemToPreview = item },
+                                onOpenInBrowser = {
+                                    item.webUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        }.onFailure {
+                                            Toast.makeText(context, "Không mở được liên kết trên thiết bị.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                 },
                                 onDownload = { onDownloadFile(item) },
                                 onRename = { itemToRename = item },
@@ -616,7 +631,7 @@ fun CloudDriveScreen(
                             )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                modifier = Modifier.padding(start = 64.dp)
+                                modifier = Modifier.padding(start = 70.dp)
                             )
                         }
                     }
@@ -803,6 +818,19 @@ fun CloudDriveScreen(
             }
         )
     }
+
+    // Online File Preview Dialog (streams directly without saving to phone storage)
+    itemToPreview?.let { target ->
+        CloudOnlinePreviewDialog(
+            item = target,
+            accessToken = state.activeAccessToken,
+            onLoadTextPreview = onLoadTextPreview,
+            onDownload = {
+                onDownloadFile(it)
+            },
+            onDismiss = { itemToPreview = null }
+        )
+    }
 }
 
 @Composable
@@ -983,7 +1011,10 @@ private fun CloudAccountHeaderBar(
 @Composable
 private fun CloudFileRow(
     item: CloudFileItem,
+    accessToken: String?,
     onClick: () -> Unit,
+    onPreview: () -> Unit,
+    onOpenInBrowser: () -> Unit,
     onDownload: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
@@ -998,24 +1029,10 @@ private fun CloudFileRow(
             .testTag("cloud_file_row_${item.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = if (item.isFolder) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHighest
-            },
-            modifier = Modifier.size(40.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (item.isFolder) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
-                    contentDescription = if (item.isFolder) "Thư mục" else "Tệp",
-                    tint = if (item.isFolder) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
+        CloudItemThumbnail(
+            item = item,
+            accessToken = accessToken
+        )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1026,9 +1043,10 @@ private fun CloudFileRow(
                 overflow = TextOverflow.Ellipsis
             )
             val meta = buildList {
-                if (!item.isFolder && item.sizeBytes > 0L) add(Formatters.formatFileSize(item.sizeBytes))
+                if (item.isShortcut) add("Lối tắt")
+                if (!item.effectiveIsFolder && item.sizeBytes > 0L) add(Formatters.formatFileSize(item.sizeBytes))
                 if (item.lastModifiedMillis > 0L) add(Formatters.formatDateTime(item.lastModifiedMillis))
-                if (item.isFolder) add("Thư mục")
+                if (item.effectiveIsFolder) add("Thư mục")
             }.joinToString(" • ")
             if (meta.isNotEmpty()) {
                 Text(
@@ -1048,7 +1066,25 @@ private fun CloudFileRow(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false }
             ) {
-                if (!item.isFolder) {
+                if (!item.effectiveIsFolder) {
+                    DropdownMenuItem(
+                        text = { Text("Xem trực tuyến") },
+                        leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onPreview()
+                        }
+                    )
+                    if (!item.webUrl.isNullOrBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("Mở trên Google Drive") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenInBrowser()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Tải xuống điện thoại") },
                         leadingIcon = { Icon(Icons.Filled.CloudDownload, contentDescription = null) },

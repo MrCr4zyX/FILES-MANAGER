@@ -15,6 +15,8 @@ import android.view.WindowManager
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -24,7 +26,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -76,6 +78,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,10 +86,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -105,7 +106,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -119,6 +122,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -678,7 +685,7 @@ fun BuiltInVideoPlayerScreen(
                     .padding(
                         start = 20.dp,
                         end = 20.dp,
-                        bottom = if (showControls && !isLocked) 202.dp else 28.dp
+                        bottom = if (showControls && !isLocked) (if (isLandscape) 132.dp else 184.dp) else 28.dp
                     )
             ) {
                 Surface(
@@ -927,9 +934,8 @@ fun BuiltInVideoPlayerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(colors = listOf(Color(0xD9000000), Color.Transparent)))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .statusBarsPadding()
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                    .padding(horizontal = 4.dp, vertical = if (isLandscape) 2.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onDismiss) {
@@ -997,65 +1003,42 @@ fun BuiltInVideoPlayerScreen(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
+            val toggleAutoPlay: () -> Unit = {
+                val next = !autoPlayNext
+                onAutoPlayNextChange(next)
+                seekHudLabel = if (next) "Tự động chuyển video: Bật" else "Tự động chuyển video: Tắt"
+                seekHudPulse++
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(colors = listOf(Color.Transparent, Color(0xE6000000))))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .padding(
+                        horizontal = if (isLandscape) 14.dp else 16.dp,
+                        vertical = if (isLandscape) 2.dp else 8.dp
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 0.dp else 2.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color.White.copy(alpha = if (autoPlayNext) 0.22f else 0.12f),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable {
-                                val next = !autoPlayNext
-                                onAutoPlayNextChange(next)
-                                seekHudLabel = if (next) "Tự động chuyển video: Bật" else "Tự động chuyển video: Tắt"
-                                seekHudPulse++
-                            }
-                            .testTag("video_autoplay_next_toggle")
+                if (!isLandscape) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Tự động phát tiếp",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (autoPlayNext) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.85f)
-                            )
-                            Switch(
-                                checked = autoPlayNext,
-                                onCheckedChange = { next ->
-                                    onAutoPlayNextChange(next)
-                                    seekHudLabel = if (next) "Tự động chuyển video: Bật" else "Tự động chuyển video: Tắt"
-                                    seekHudPulse++
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                    uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
-                                    uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
-                                    uncheckedBorderColor = Color.Transparent
-                                ),
-                                modifier = Modifier.testTag("video_autoplay_next_switch")
-                            )
-                        }
+                        CompactAutoPlayPill(
+                            checked = autoPlayNext,
+                            compactLabel = false,
+                            onToggle = toggleAutoPlay
+                        )
                     }
                 }
-                Slider(
-                    value = if (durationMs > 0) positionMs.coerceIn(0, durationMs).toFloat() else 0f,
+
+                VideoSeekBar(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    isSeeking = isSeeking,
+                    isLandscape = isLandscape,
                     onValueChange = {
                         isSeeking = true
                         positionMs = it.toInt()
@@ -1063,13 +1046,7 @@ fun BuiltInVideoPlayerScreen(
                     onValueChangeFinished = {
                         runCatching { videoViewRef?.seekTo(positionMs) }
                         isSeeking = false
-                    },
-                    valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                    )
+                    }
                 )
 
                 Row(
@@ -1082,34 +1059,46 @@ fun BuiltInVideoPlayerScreen(
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                         color = Color.White
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isLandscape) {
+                            CompactAutoPlayPill(
+                                checked = autoPlayNext,
+                                compactLabel = true,
+                                onToggle = toggleAutoPlay
+                            )
+                        }
                         // Aspect ratio cycle pill: Fit / Fill / 16:9
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color.White.copy(alpha = 0.16f),
+                        Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { aspectMode = aspectMode.next() }
-                                .testTag("video_aspect_pill_button")
+                                .testTag("video_aspect_pill_button"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.White.copy(alpha = 0.16f)
                             ) {
-                                Icon(Icons.Filled.AspectRatio, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = aspectMode.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color.White
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Filled.AspectRatio, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = aspectMode.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White
+                                    )
+                                }
                             }
                         }
                         // Playback speed pill
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color.White.copy(alpha = 0.16f),
+                        Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(999.dp))
@@ -1122,19 +1111,25 @@ fun BuiltInVideoPlayerScreen(
                                         }
                                     }
                                 }
-                                .testTag("video_speed_pill_button")
+                                .testTag("video_speed_pill_button"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.White.copy(alpha = 0.16f)
                             ) {
-                                Icon(Icons.Filled.Speed, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = "${playbackSpeed}x",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color.White
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Filled.Speed, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = "${playbackSpeed}x",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White
+                                    )
+                                }
                             }
                         }
                         // Orientation button
@@ -1157,6 +1152,9 @@ fun BuiltInVideoPlayerScreen(
                     )
                 }
 
+                val transportIconSize = if (isLandscape) 24.dp else 28.dp
+                val playButtonSize = if (isLandscape) 48.dp else 56.dp
+                val playIconSize = if (isLandscape) 26.dp else 32.dp
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1178,7 +1176,7 @@ fun BuiltInVideoPlayerScreen(
                             imageVector = Icons.Filled.LockOpen,
                             contentDescription = "Khóa cảm ứng màn hình",
                             tint = Color.White,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(if (isLandscape) 20.dp else 22.dp)
                         )
                     }
                     IconButton(
@@ -1189,7 +1187,7 @@ fun BuiltInVideoPlayerScreen(
                             Icons.Filled.SkipPrevious,
                             contentDescription = "Video trước",
                             tint = if (currentIndex > 0) Color.White else Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(transportIconSize)
                         )
                     }
                     IconButton(
@@ -1199,13 +1197,13 @@ fun BuiltInVideoPlayerScreen(
                             positionMs = target
                         }
                     ) {
-                        Icon(Icons.Filled.Replay10, contentDescription = "Tua lùi 10 giây", tint = Color.White, modifier = Modifier.size(28.dp))
+                        Icon(Icons.Filled.Replay10, contentDescription = "Tua lùi 10 giây", tint = Color.White, modifier = Modifier.size(transportIconSize))
                     }
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(playButtonSize)
                             .clip(CircleShape)
                             .clickable {
                                 val view = videoViewRef ?: return@clickable
@@ -1226,7 +1224,7 @@ fun BuiltInVideoPlayerScreen(
                                 imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = if (isPlaying) "Tạm dừng" else "Phát",
                                 tint = Color.Black,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(playIconSize)
                             )
                         }
                     }
@@ -1237,7 +1235,7 @@ fun BuiltInVideoPlayerScreen(
                             positionMs = target
                         }
                     ) {
-                        Icon(Icons.Filled.Forward10, contentDescription = "Tua tới 10 giây", tint = Color.White, modifier = Modifier.size(28.dp))
+                        Icon(Icons.Filled.Forward10, contentDescription = "Tua tới 10 giây", tint = Color.White, modifier = Modifier.size(transportIconSize))
                     }
                     IconButton(
                         onClick = { if (currentIndex < playlist.lastIndex) onSelectItem(playlist[currentIndex + 1]) },
@@ -1247,7 +1245,7 @@ fun BuiltInVideoPlayerScreen(
                             Icons.Filled.SkipNext,
                             contentDescription = "Video tiếp",
                             tint = if (currentIndex < playlist.lastIndex) Color.White else Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(transportIconSize)
                         )
                     }
                     // Bottom-right vertical "..." overflow menu (Thông tin, Yêu thích, Đổi tên, Mở ngoài, Xóa)
@@ -1508,6 +1506,151 @@ private fun VideoHudMetricCard(
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = Color.White.copy(alpha = 0.25f)
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VideoSeekBar(
+    positionMs: Int,
+    durationMs: Int,
+    isSeeking: Boolean,
+    isLandscape: Boolean,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit
+) {
+    val fraction = if (durationMs > 0) {
+        (positionMs.coerceIn(0, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val trackHeight = if (isLandscape) 3.dp else 3.5.dp
+    val thumbSize by animateDpAsState(
+        targetValue = when {
+            isSeeking -> 15.dp
+            isLandscape -> 11.dp
+            else -> 12.dp
+        },
+        label = "seek_thumb_size"
+    )
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveColor = Color.White.copy(alpha = 0.28f)
+
+    Slider(
+        value = if (durationMs > 0) positionMs.coerceIn(0, durationMs).toFloat() else 0f,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("video_seek_bar"),
+        thumb = {
+            Box(
+                modifier = Modifier.size(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSeeking) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(activeColor.copy(alpha = 0.28f))
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(thumbSize)
+                        .clip(CircleShape)
+                        .background(activeColor)
+                )
+            }
+        },
+        track = {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+            ) {
+                val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                drawRoundRect(
+                    color = inactiveColor,
+                    cornerRadius = radius
+                )
+                val activeWidth = (size.width * fraction).coerceIn(0f, size.width)
+                if (activeWidth > 0f) {
+                    drawRoundRect(
+                        color = activeColor,
+                        size = Size(activeWidth, size.height),
+                        cornerRadius = radius
+                    )
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun CompactAutoPlayPill(
+    checked: Boolean,
+    compactLabel: Boolean,
+    onToggle: () -> Unit
+) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.26f),
+        label = "autoplay_track_color"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 14.dp else 2.dp,
+        label = "autoplay_thumb_offset"
+    )
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onToggle)
+            .semantics {
+                role = Role.Switch
+                stateDescription = if (checked) "Đang bật" else "Đang tắt"
+            }
+            .testTag("video_autoplay_next_toggle"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color.White.copy(alpha = if (checked) 0.20f else 0.12f),
+            border = BorderStroke(
+                1.dp,
+                if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                else Color.White.copy(alpha = 0.14f)
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 9.dp, end = 5.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (compactLabel) "Tự động" else "Tự động phát tiếp",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (checked) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.85f),
+                    maxLines = 1
+                )
+                Box(
+                    modifier = Modifier
+                        .size(width = 28.dp, height = 16.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(trackColor)
+                        .testTag("video_autoplay_next_switch"),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = thumbOffset)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
+                }
+            }
         }
     }
 }

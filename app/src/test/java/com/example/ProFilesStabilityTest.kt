@@ -1719,4 +1719,53 @@ class ProFilesStabilityTest {
             )
         )
     }
+
+    @Test
+    fun `google drive parseFilesJson resolves folder and file shortcuts and thumbnails`() {
+        val sampleJson = """
+            {
+              "files": [
+                {
+                  "id": "sc_folder_1",
+                  "name": "Thu muc lien ket",
+                  "mimeType": "application/vnd.google-apps.shortcut",
+                  "modifiedTime": "2026-12-28T01:00:00Z",
+                  "parents": ["root"],
+                  "shortcutDetails": {
+                    "targetId": "real_folder_99",
+                    "targetMimeType": "application/vnd.google-apps.folder"
+                  }
+                },
+                {
+                  "id": "sc_img_1",
+                  "name": "Anh chia se.jpg",
+                  "mimeType": "application/vnd.google-apps.shortcut",
+                  "thumbnailLink": "https://lh3.googleusercontent.com/drive-storage/abc=s220",
+                  "shortcutDetails": {
+                    "targetId": "real_img_77",
+                    "targetMimeType": "image/jpeg"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = GoogleDriveClient.parseFilesJson(sampleJson, fallbackParentId = "root")
+        assertEquals(2, items.size)
+
+        val folderShortcut = items[0]
+        assertTrue(folderShortcut.isShortcut)
+        assertTrue(folderShortcut.effectiveIsFolder)
+        assertEquals("sc_folder_1", folderShortcut.id)
+        assertEquals("real_folder_99", folderShortcut.effectiveId)
+        assertEquals("https://drive.google.com/drive/folders/real_folder_99", folderShortcut.webUrl)
+
+        val imgShortcut = items[1]
+        assertTrue(imgShortcut.isShortcut)
+        assertFalse(imgShortcut.effectiveIsFolder)
+        assertEquals("real_img_77", imgShortcut.effectiveId)
+        assertEquals("image/jpeg", imgShortcut.effectiveMimeType)
+        assertEquals("https://lh3.googleusercontent.com/drive-storage/abc=s220", imgShortcut.thumbnailUrl)
+        assertEquals("https://drive.google.com/file/d/real_img_77/view", imgShortcut.webUrl)
+    }
 }

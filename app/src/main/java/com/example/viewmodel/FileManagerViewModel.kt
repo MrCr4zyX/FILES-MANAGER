@@ -882,7 +882,8 @@ class FileManagerViewModel(
                         items = emptyList(),
                         searchQuery = "",
                         isAuthenticating = false,
-                        errorMessage = null
+                        errorMessage = null,
+                        activeAccessToken = null
                     )
                 )
             }
@@ -907,10 +908,12 @@ class FileManagerViewModel(
             }
             cloudDriveRepository.listFiles(account, folderId, query).fold(
                 onSuccess = { list ->
+                    val token = cloudDriveRepository.getValidAccessToken(account).getOrNull()
                     _uiState.update { state ->
                         state.copy(
                             cloudDriveState = state.cloudDriveState.copy(
                                 items = list,
+                                activeAccessToken = token,
                                 isLoading = false,
                                 errorMessage = null
                             )
@@ -939,16 +942,23 @@ class FileManagerViewModel(
     }
 
     fun openCloudFolder(item: CloudFileItem) {
-        if (!item.isFolder) return
+        if (!item.effectiveIsFolder) return
+        val targetFolderId = item.effectiveId
         _uiState.update { state ->
             state.copy(
                 cloudDriveState = state.cloudDriveState.copy(
-                    breadcrumbs = state.cloudDriveState.breadcrumbs + CloudBreadcrumb(item.id, item.name),
+                    breadcrumbs = state.cloudDriveState.breadcrumbs + CloudBreadcrumb(targetFolderId, item.name),
                     searchQuery = ""
                 )
             )
         }
         refreshCloudDrive()
+    }
+
+    suspend fun loadCloudTextPreview(item: CloudFileItem): Result<String> {
+        val account = _uiState.value.cloudDriveState.activeAccount
+            ?: return Result.failure(IllegalStateException("Chưa chọn tài khoản Google Drive."))
+        return cloudDriveRepository.fetchTextPreview(account, item)
     }
 
     fun navigateCloudBreadcrumb(index: Int) {
