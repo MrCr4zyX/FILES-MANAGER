@@ -46,7 +46,6 @@ import com.example.audio.RepeatMode
 import com.example.cloud.CloudOAuthManager
 import com.example.cloud.CloudProvider
 import com.example.cloud.GoogleDriveClient
-import com.example.cloud.OneDriveClient
 import com.example.model.ClipboardOperation
 import com.example.model.ConflictResolution
 import com.example.model.SearchDateFilter
@@ -1619,7 +1618,7 @@ class ProFilesStabilityTest {
     }
 
     @Test
-    fun `cloud oauth pkce and google drive and onedrive json parsers work accurately`() {
+    fun `cloud oauth pkce and google drive json parsers work accurately`() {
         val verifier = CloudOAuthManager.generateCodeVerifier()
         assertTrue(verifier.length >= 43)
         val challenge = CloudOAuthManager.computeS256Challenge(verifier)
@@ -1637,15 +1636,6 @@ class ProFilesStabilityTest {
         assertTrue(googleUrl.contains("code_challenge_method=S256"))
         assertTrue(googleUrl.contains("state=state123"))
 
-        val oneDriveUrl = CloudOAuthManager.buildAuthorizationUrl(
-            provider = CloudProvider.ONEDRIVE,
-            clientId = "test-ms-id",
-            codeChallenge = challenge,
-            state = "state456"
-        )
-        assertTrue(oneDriveUrl.startsWith("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"))
-        assertTrue(oneDriveUrl.contains("code_challenge_method=S256"))
-
         // Google Drive parsers & sanitization
         val gAccount = GoogleDriveClient.parseAboutJson(
             """{"user":{"displayName":"Nguyen Van A","emailAddress":"a@gmail.com"},"storageQuota":{"usage":"1048576","limit":"16106127360"}}"""
@@ -1662,25 +1652,6 @@ class ProFilesStabilityTest {
         assertTrue(gFiles[0].isFolder)
         assertEquals(".docx", GoogleDriveClient.resolveExportSpec(gFiles[1].mimeType)?.fileExtension)
         assertEquals("evil.txt", GoogleDriveClient.sanitizeRemoteFileName("../../evil.txt"))
-
-        // OneDrive parsers
-        val odAccount = OneDriveClient.parseProfileAndQuotaJson(
-            meJson = """{"displayName":"Tran B","mail":"b@outlook.com"}""",
-            driveJson = """{"quota":{"used":500000,"total":5368709120}}"""
-        )
-        assertEquals(CloudProvider.ONEDRIVE, odAccount.provider)
-        assertEquals("b@outlook.com", odAccount.email)
-        assertEquals(500000L, odAccount.usedBytes)
-
-        val odItems = OneDriveClient.parseItemsJson(
-            """{"value":[{"id":"i1","name":"photo.jpg","size":4096,"file":{"mimeType":"image/jpeg"}},{"id":"i2","name":"Work","folder":{"childCount":3}}]}""",
-            fallbackParentId = "root"
-        )
-        assertEquals(2, odItems.size)
-        assertTrue("Folders should sort first", odItems[0].isFolder)
-        assertEquals("Work", odItems[0].name)
-        assertEquals("photo.jpg", odItems[1].name)
-        assertTrue(oneDriveUrl.contains("prompt=select_account"))
         assertTrue(googleUrl.contains("select_account"))
     }
 
@@ -1692,7 +1663,7 @@ class ProFilesStabilityTest {
         // Store a pending OAuth session directly in SharedPreferences
         val prefs = context.getSharedPreferences("pro_files_cloud_oauth_store", Context.MODE_PRIVATE)
         prefs.edit()
-            .putString("pending_oauth_provider", CloudProvider.ONEDRIVE.id)
+            .putString("pending_oauth_provider", CloudProvider.GOOGLE_DRIVE.id)
             .putString("pending_oauth_state", "valid_state_abc")
             .putString("pending_oauth_verifier", "verifier_xyz")
             .putLong("pending_oauth_created_at", System.currentTimeMillis())
@@ -1700,7 +1671,7 @@ class ProFilesStabilityTest {
 
         // Spoofed error redirect with wrong state must fail with SecurityException and preserve pending state
         val spoofed = android.net.Uri.parse(
-            "com.aistudio.tepsach.vqmrkx://oauth/onedrive?error=access_denied&state=wrong_state"
+            "com.aistudio.tepsach.vqmrkx://oauth/google?error=access_denied&state=wrong_state"
         )
         val spoofResult = manager.handleRedirectUri(spoofed)
         assertTrue(spoofResult.isFailure)
@@ -1712,23 +1683,40 @@ class ProFilesStabilityTest {
             .putLong("pending_oauth_created_at", System.currentTimeMillis() - 15L * 60L * 1000L)
             .apply()
         val expiredUri = android.net.Uri.parse(
-            "com.aistudio.tepsach.vqmrkx://oauth/onedrive?code=abc&state=valid_state_abc"
+            "com.aistudio.tepsach.vqmrkx://oauth/google?code=abc&state=valid_state_abc"
         )
         val expiredResult = manager.handleRedirectUri(expiredUri)
         assertTrue(expiredResult.isFailure)
         assertNull(prefs.getString("pending_oauth_state", null))
 
-        // NativeGoogleAuthHelper error classification
+        // NativeGoogleAuthHelper error classification & Web Client ID validation
         val devErr = com.google.android.gms.common.api.ApiException(
             com.google.android.gms.common.api.Status(com.google.android.gms.common.api.CommonStatusCodes.DEVELOPER_ERROR)
         )
         assertTrue(com.example.cloud.NativeGoogleAuthHelper.isConfigurationError(devErr))
         assertTrue(com.example.cloud.NativeGoogleAuthHelper.formatAuthErrorMessage(devErr).contains("SHA-1"))
 
+        val unregErr = com.google.android.gms.common.api.ApiException(
+            com.google.android.gms.common.api.Status(8, "Unknown error [status=UNREGISTERED_ON_API_CONSOLE]")
+        )
+        assertTrue(com.example.cloud.NativeGoogleAuthHelper.isConfigurationError(unregErr))
+        assertTrue(com.example.cloud.NativeGoogleAuthHelper.formatAuthErrorMessage(unregErr).contains("SHA-1"))
+
         val canceled = com.google.android.gms.common.api.ApiException(
             com.google.android.gms.common.api.Status(12501)
         )
         assertFalse(com.example.cloud.NativeGoogleAuthHelper.isConfigurationError(canceled))
         assertTrue(com.example.cloud.NativeGoogleAuthHelper.formatAuthErrorMessage(canceled).contains("hủy"))
+
+        assertTrue(
+            com.example.cloud.NativeGoogleAuthHelper.isValidGoogleWebClientId(
+                "450311768751-b8ql9d7ipm09g3e5rujk0eu88ui87kc5.apps.googleusercontent.com"
+            )
+        )
+        assertFalse(
+            com.example.cloud.NativeGoogleAuthHelper.isValidGoogleWebClientId(
+                "com.aistudio.tepsach.vqmrkx://oauth/google"
+            )
+        )
     }
 }

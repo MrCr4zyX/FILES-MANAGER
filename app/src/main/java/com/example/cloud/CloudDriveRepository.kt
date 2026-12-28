@@ -12,7 +12,7 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Unified repository managing Google Drive & Microsoft OneDrive OAuth sessions and file operations.
+ * Repository managing Google Drive OAuth sessions and file operations.
  */
 class CloudDriveRepository(context: Context) {
 
@@ -20,14 +20,13 @@ class CloudDriveRepository(context: Context) {
     private val httpClient = CloudOAuthManager.defaultOkHttpClient()
     val oauthManager = CloudOAuthManager(appContext, httpClient)
     private val googleDriveClient = GoogleDriveClient(httpClient)
-    private val oneDriveClient = OneDriveClient(httpClient)
 
     private val _accounts = MutableStateFlow(oauthManager.loadAccounts())
     val accounts: StateFlow<List<CloudAccount>> = _accounts.asStateFlow()
     private val refreshMutex = Mutex()
 
     fun isProviderConfigured(provider: CloudProvider): Boolean =
-        provider == CloudProvider.GOOGLE_DRIVE || oauthManager.isClientIdConfigured(provider)
+        provider == CloudProvider.GOOGLE_DRIVE
 
     fun startOAuth(provider: CloudProvider): Result<PendingOAuthRequest> =
         oauthManager.beginAuthorization(provider)
@@ -37,8 +36,9 @@ class CloudDriveRepository(context: Context) {
         accessToken: String
     ): Result<CloudAccount> = runCatching {
         val fetched = googleDriveClient.fetchAccountProfile(accessToken).getOrElse { err ->
-            // Clear potentially bad/stale token so the next attempt fetches a fresh one from Google.
+            // Clear potentially bad/stale token and credential cache so the next attempt starts clean.
             NativeGoogleAuthHelper.clearCachedToken(appContext, accessToken)
+            NativeGoogleAuthHelper.clearCredentialState(appContext)
             throw err
         }
         val effectiveEmail = fetched.email.takeIf { it.isNotBlank() }
@@ -69,10 +69,7 @@ class CloudDriveRepository(context: Context) {
 
     suspend fun completeOAuthRedirect(uri: Uri): Result<CloudAccount> = runCatching {
         val (provider, tokens) = oauthManager.handleRedirectUri(uri).getOrThrow()
-        val account = when (provider) {
-            CloudProvider.GOOGLE_DRIVE -> googleDriveClient.fetchAccountProfile(tokens.accessToken).getOrThrow()
-            CloudProvider.ONEDRIVE -> oneDriveClient.fetchAccountProfile(tokens.accessToken).getOrThrow()
-        }
+        val account = googleDriveClient.fetchAccountProfile(tokens.accessToken).getOrThrow()
         oauthManager.saveAccountAndTokens(account, tokens)
         _accounts.value = oauthManager.loadAccounts()
         account
@@ -96,10 +93,7 @@ class CloudDriveRepository(context: Context) {
         folderId: String,
         searchQuery: String = ""
     ): Result<List<CloudFileItem>> = withValidToken(account) { token ->
-        when (account.provider) {
-            CloudProvider.GOOGLE_DRIVE -> googleDriveClient.listFiles(token, folderId, searchQuery)
-            CloudProvider.ONEDRIVE -> oneDriveClient.listFiles(token, folderId, searchQuery)
-        }
+        googleDriveClient.listFiles(token, folderId, searchQuery)
     }
 
     suspend fun createFolder(
@@ -107,10 +101,7 @@ class CloudDriveRepository(context: Context) {
         parentId: String,
         folderName: String
     ): Result<CloudFileItem> = withValidToken(account) { token ->
-        when (account.provider) {
-            CloudProvider.GOOGLE_DRIVE -> googleDriveClient.createFolder(token, parentId, folderName)
-            CloudProvider.ONEDRIVE -> oneDriveClient.createFolder(token, parentId, folderName)
-        }
+        googleDriveClient.createFolder(token, parentId, folderName)
     }
 
     suspend fun uploadFile(
@@ -120,10 +111,7 @@ class CloudDriveRepository(context: Context) {
     ): Result<CloudFileItem> = withValidToken(account) { token ->
         val ext = localFile.extension.lowercase(Locale.ROOT)
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
-        when (account.provider) {
-            CloudProvider.GOOGLE_DRIVE -> googleDriveClient.uploadFile(token, parentId, localFile, mime)
-            CloudProvider.ONEDRIVE -> oneDriveClient.uploadFile(token, parentId, localFile)
-        }
+        googleDriveClient.uploadFile(token, parentId, localFile, mime)
     }
 
     suspend fun downloadFile(
@@ -132,10 +120,7 @@ class CloudDriveRepository(context: Context) {
         destinationDir: File,
         onProgress: ((Float) -> Unit)? = null
     ): Result<File> = withValidToken(account) { token ->
-        when (account.provider) {
-            CloudProvider.GOOGLE_DRIVE -> googleDriveClient.downloadFile(token, item, destinationDir, onProgress)
-            CloudProvider.ONEDRIVE -> oneDriveClient.downloadFile(token, item, destinationDir, onProgress)
-        }
+        googleDriveClient.downloadFile(token, item, destinationDir, onProgress)
     }
 
     suspend fun renameFile(
@@ -143,20 +128,14 @@ class CloudDriveRepository(context: Context) {
         fileId: String,
         newName: String
     ): Result<Unit> = withValidToken(account) { token ->
-        when (account.provider) {
-            CloudProvider.GOOGLE_DRIVE -> googleDriveClient.renameFile(token, fileId, newName)
-            CloudProvider.ONEDRIVE -> oneDriveClient.renameFile(token, fileId, newName)
-        }
+        googleDriveClient.renameFile(token, fileId, newName)
     }
 
     suspend fun deleteFile(
         account: CloudAccount,
         fileId: String
     ): Result<Unit> = withValidToken(account) { token ->
-        when (account.provider) {
-            CloudProvider.GOOGLE_DRIVE -> googleDriveClient.deleteFile(token, fileId)
-            CloudProvider.ONEDRIVE -> oneDriveClient.deleteFile(token, fileId)
-        }
+        googleDriveClient.deleteFile(token, fileId)
     }
 
     private suspend fun <T> withValidToken(

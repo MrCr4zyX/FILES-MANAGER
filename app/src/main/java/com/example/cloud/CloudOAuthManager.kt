@@ -31,7 +31,7 @@ data class PendingOAuthRequest(
 
 /**
  * Handles OAuth 2.0 Authorization Code + PKCE (S256) with CSRF state verification
- * and Android Keystore AES-256-GCM encrypted token persistence for Google Drive & OneDrive.
+ * and Android Keystore AES-256-GCM encrypted token persistence for Google Drive.
  */
 class CloudOAuthManager(
     private val context: Context,
@@ -42,11 +42,7 @@ class CloudOAuthManager(
     }
 
     fun getClientId(provider: CloudProvider): String {
-        val raw = when (provider) {
-            CloudProvider.GOOGLE_DRIVE -> BuildConfig.GOOGLE_DRIVE_CLIENT_ID
-            CloudProvider.ONEDRIVE -> BuildConfig.ONEDRIVE_CLIENT_ID
-        }.trim()
-        return raw
+        return BuildConfig.GOOGLE_DRIVE_CLIENT_ID.trim()
     }
 
     fun isClientIdConfigured(provider: CloudProvider): Boolean {
@@ -59,10 +55,7 @@ class CloudOAuthManager(
         ) {
             return false
         }
-        return when (provider) {
-            CloudProvider.ONEDRIVE -> ONEDRIVE_UUID_REGEX.matches(id)
-            CloudProvider.GOOGLE_DRIVE -> id.endsWith(".apps.googleusercontent.com", ignoreCase = true) || id.length >= 20
-        }
+        return id.endsWith(".apps.googleusercontent.com", ignoreCase = true) || id.length >= 20
     }
 
     fun beginAuthorization(provider: CloudProvider): Result<PendingOAuthRequest> = runCatching {
@@ -163,11 +156,6 @@ class CloudOAuthManager(
                 .add("code", code)
                 .add("redirect_uri", provider.redirectUri)
                 .add("code_verifier", codeVerifier)
-                .apply {
-                    if (provider == CloudProvider.ONEDRIVE) {
-                        add("scope", provider.scope)
-                    }
-                }
                 .build()
 
             val request = Request.Builder()
@@ -201,11 +189,6 @@ class CloudOAuthManager(
                 .add("client_id", clientId)
                 .add("grant_type", "refresh_token")
                 .add("refresh_token", refreshToken)
-                .apply {
-                    if (provider == CloudProvider.ONEDRIVE) {
-                        add("scope", provider.scope)
-                    }
-                }
                 .build()
 
             val request = Request.Builder()
@@ -337,10 +320,8 @@ class CloudOAuthManager(
 
     private fun tokenPrefKey(accountId: String): String = "enc_tok_$accountId"
 
-    private fun tokenEndpoint(provider: CloudProvider): String = when (provider) {
-        CloudProvider.GOOGLE_DRIVE -> "https://oauth2.googleapis.com/token"
-        CloudProvider.ONEDRIVE -> "https://login.microsoftonline.com/common/oauth2/v2.0/token"
-    }
+    private fun tokenEndpoint(provider: CloudProvider): String =
+        "https://oauth2.googleapis.com/token"
 
     private fun getOrCreateKeystoreKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -397,9 +378,6 @@ class CloudOAuthManager(
         private const val PENDING_OAUTH_TTL_MILLIS = 10L * 60L * 1000L
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "pro_files_cloud_token_aes_key"
-        private val ONEDRIVE_UUID_REGEX = Regex(
-            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-        )
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -428,11 +406,7 @@ class CloudOAuthManager(
             codeChallenge: String,
             state: String
         ): String {
-            val base = when (provider) {
-                CloudProvider.GOOGLE_DRIVE -> "https://accounts.google.com/o/oauth2/v2/auth"
-                CloudProvider.ONEDRIVE -> "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
-            }
-            val builder = Uri.parse(base).buildUpon()
+            return Uri.parse("https://accounts.google.com/o/oauth2/v2/auth").buildUpon()
                 .appendQueryParameter("client_id", clientId)
                 .appendQueryParameter("redirect_uri", provider.redirectUri)
                 .appendQueryParameter("response_type", "code")
@@ -440,14 +414,10 @@ class CloudOAuthManager(
                 .appendQueryParameter("code_challenge", codeChallenge)
                 .appendQueryParameter("code_challenge_method", "S256")
                 .appendQueryParameter("state", state)
-            if (provider == CloudProvider.GOOGLE_DRIVE) {
-                builder.appendQueryParameter("access_type", "offline")
-                builder.appendQueryParameter("prompt", "consent select_account")
-            } else {
-                builder.appendQueryParameter("response_mode", "query")
-                builder.appendQueryParameter("prompt", "select_account")
-            }
-            return builder.build().toString()
+                .appendQueryParameter("access_type", "offline")
+                .appendQueryParameter("prompt", "consent select_account")
+                .build()
+                .toString()
         }
 
         fun parseTokenResponse(

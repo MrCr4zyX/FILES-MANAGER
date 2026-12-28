@@ -1004,7 +1004,6 @@ private fun WorkspaceTabPageContent(
             CloudDriveScreen(
                 state = state.cloudDriveState,
                 isGoogleConfigured = viewModel.isCloudProviderConfigured(CloudProvider.GOOGLE_DRIVE),
-                isOneDriveConfigured = viewModel.isCloudProviderConfigured(CloudProvider.ONEDRIVE),
                 onConnectProvider = { provider, openUrl -> viewModel.connectCloudProvider(provider, openUrl) },
                 onSelectAccount = { viewModel.selectCloudAccount(it) },
                 onDisconnectAccount = { viewModel.disconnectCloudAccount(it) },
@@ -2574,7 +2573,7 @@ private fun AppNavigationDrawerContent(
                 modifier = Modifier.padding(horizontal = 12.dp)
             )
             NavigationDrawerItem(
-                label = { Text("Cloud Drive (Google / OneDrive)") },
+                label = { Text("Cloud Drive (Google Drive)") },
                 selected = state.activeTab.kind == TabKind.CLOUD_DRIVE,
                 onClick = onOpenCloudDrive,
                 icon = { Icon(Icons.Filled.Cloud, contentDescription = null) },

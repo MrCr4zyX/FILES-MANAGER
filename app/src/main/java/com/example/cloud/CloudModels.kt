@@ -15,14 +15,6 @@ enum class CloudProvider(
         redirectUri = "com.aistudio.tepsach.vqmrkx://oauth/google",
         scope = "https://www.googleapis.com/auth/drive",
         rootFolderId = "root"
-    ),
-    ONEDRIVE(
-        id = "onedrive",
-        displayName = "Microsoft OneDrive",
-        subtitleVi = "Lưu trữ đám mây Microsoft (Graph API)",
-        redirectUri = "com.aistudio.tepsach.vqmrkx://oauth/onedrive",
-        scope = "Files.ReadWrite.All User.Read offline_access",
-        rootFolderId = "root"
     );
 
     companion object {

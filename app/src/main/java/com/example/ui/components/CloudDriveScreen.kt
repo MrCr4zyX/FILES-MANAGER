@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -91,7 +90,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.BuildConfig
@@ -108,7 +106,6 @@ import kotlinx.coroutines.launch
 fun CloudDriveScreen(
     state: CloudDriveUiState,
     isGoogleConfigured: Boolean,
-    isOneDriveConfigured: Boolean,
     onConnectProvider: (CloudProvider, (String) -> Unit) -> Unit,
     onSelectAccount: (String) -> Unit,
     onDisconnectAccount: (String) -> Unit,
@@ -133,13 +130,11 @@ fun CloudDriveScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var showAddProviderDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var itemToRename by remember { mutableStateOf<CloudFileItem?>(null) }
     var itemToDelete by remember { mutableStateOf<CloudFileItem?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
     var pendingGoogleEmail by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingOneDriveAuthUrl by remember { mutableStateOf<String?>(null) }
 
     val uploadPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -175,9 +170,12 @@ fun CloudDriveScreen(
                                 false
                             )
                         !NativeGoogleAuthHelper.hasDriveScope(authResult) -> {
-                            scope.launch { NativeGoogleAuthHelper.clearCachedToken(context, token) }
+                            scope.launch {
+                                NativeGoogleAuthHelper.clearCachedToken(context, token)
+                                NativeGoogleAuthHelper.clearCredentialState(context)
+                            }
                             onNativeGoogleSignInError(
-                                "Bạn chưa cấp quyền truy cập Google Drive. Vui lòng đăng nhập lại và giữ tích chọn quyền Google Drive.",
+                                "Bạn chưa tích chọn quyền truy cập Google Drive trên màn hình xác nhận Google. Vui lòng chọn lại và giữ tích chọn quyền Google Drive.",
                                 false
                             )
                         }
@@ -216,8 +214,9 @@ fun CloudDriveScreen(
                                 val token = authResult.accessToken!!
                                 if (!NativeGoogleAuthHelper.hasDriveScope(authResult)) {
                                     NativeGoogleAuthHelper.clearCachedToken(context, token)
+                                    NativeGoogleAuthHelper.clearCredentialState(context)
                                     onNativeGoogleSignInError(
-                                        "Tài khoản chưa cấp quyền Google Drive. Vui lòng chọn lại và đồng ý quyền Drive.",
+                                        "Tài khoản chưa cấp quyền Google Drive. Vui lòng chọn lại và tích chọn quyền Drive.",
                                         false
                                     )
                                 } else {
@@ -267,65 +266,46 @@ fun CloudDriveScreen(
         }
     }
 
-    val openBrowserForOAuth: (String) -> Unit = { authUrl ->
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
-            context.startActivity(intent)
-        }.onFailure {
-            onCancelAuthentication()
-            onNativeGoogleSignInError(
-                "Không tìm thấy trình duyệt để hoàn tất đăng nhập OAuth.",
-                false
-            )
-        }
-    }
-
-    val triggerProviderLogin: (CloudProvider) -> Unit = { provider ->
-        if (provider == CloudProvider.GOOGLE_DRIVE) {
-            val webClientId = BuildConfig.GOOGLE_DRIVE_CLIENT_ID
-            if (NativeGoogleAuthHelper.isValidGoogleWebClientId(webClientId)) {
-                onSetAuthenticating(true)
-                scope.launch {
-                    try {
-                        NativeGoogleAuthHelper.signInWithGoogleCredentialManager(context, webClientId).fold(
-                            onSuccess = { credential ->
-                                val email = credential.id.trim()
-                                if (email.isBlank()) {
-                                    onNativeGoogleSignInError("Không thể đọc email tài khoản Google đã chọn.", false)
-                                } else {
-                                    authorizeSelectedGoogleAccount(email)
+    val triggerGoogleDriveLogin: () -> Unit = {
+        val webClientId = BuildConfig.GOOGLE_DRIVE_CLIENT_ID
+        if (NativeGoogleAuthHelper.isValidGoogleWebClientId(webClientId)) {
+            onSetAuthenticating(true)
+            scope.launch {
+                try {
+                    NativeGoogleAuthHelper.signInWithGoogleCredentialManager(context, webClientId).fold(
+                        onSuccess = { credential ->
+                            val email = credential.id.trim()
+                            if (email.isBlank()) {
+                                onNativeGoogleSignInError("Không thể đọc email tài khoản Google đã chọn.", false)
+                            } else {
+                                authorizeSelectedGoogleAccount(email)
+                            }
+                        },
+                        onFailure = { err ->
+                            when {
+                                NativeGoogleAuthHelper.isUserCancellation(err) -> {
+                                    onSetAuthenticating(false)
                                 }
-                            },
-                            onFailure = { err ->
-                                when {
-                                    NativeGoogleAuthHelper.isUserCancellation(err) -> {
-                                        onSetAuthenticating(false)
-                                    }
-                                    NativeGoogleAuthHelper.shouldFallbackFromCredentialManager(err) -> {
-                                        onSetAuthenticating(false)
-                                        launchLegacyGoogleAccountPicker()
-                                    }
-                                    else -> {
-                                        onNativeGoogleSignInError(
-                                            NativeGoogleAuthHelper.formatAuthErrorMessage(err),
-                                            NativeGoogleAuthHelper.isConfigurationError(err)
-                                        )
-                                    }
+                                NativeGoogleAuthHelper.shouldFallbackFromCredentialManager(err) -> {
+                                    onSetAuthenticating(false)
+                                    launchLegacyGoogleAccountPicker()
+                                }
+                                else -> {
+                                    onNativeGoogleSignInError(
+                                        NativeGoogleAuthHelper.formatAuthErrorMessage(err),
+                                        NativeGoogleAuthHelper.isConfigurationError(err)
+                                    )
                                 }
                             }
-                        )
-                    } catch (ce: kotlinx.coroutines.CancellationException) {
-                        onSetAuthenticating(false)
-                        throw ce
-                    }
+                        }
+                    )
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    onSetAuthenticating(false)
+                    throw ce
                 }
-            } else {
-                launchLegacyGoogleAccountPicker()
             }
         } else {
-            onConnectProvider(provider) { authUrl ->
-                pendingOneDriveAuthUrl = authUrl
-            }
+            launchLegacyGoogleAccountPicker()
         }
     }
 
@@ -348,7 +328,7 @@ fun CloudDriveScreen(
                 CloudLobbyIllustration(modifier = Modifier.size(210.dp))
                 Spacer(modifier = Modifier.height(22.dp))
                 Text(
-                    text = "Nhấn \"+\" để chọn và đăng nhập Cloud Drive",
+                    text = "Nhấn \"+\" để chọn và đăng nhập Google Drive",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.Normal,
@@ -387,7 +367,7 @@ fun CloudDriveScreen(
             }
 
             FloatingActionButton(
-                onClick = { showAddProviderDialog = true },
+                onClick = triggerGoogleDriveLogin,
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -399,7 +379,7 @@ fun CloudDriveScreen(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Add,
-                    contentDescription = "Thêm tài khoản Cloud Drive",
+                    contentDescription = "Đăng nhập Google Drive",
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -426,18 +406,14 @@ fun CloudDriveScreen(
                             onClick = { onSelectAccount(account.id) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = if (account.provider == CloudProvider.GOOGLE_DRIVE) {
-                                        Icons.Filled.Cloud
-                                    } else {
-                                        Icons.Filled.CloudQueue
-                                    },
+                                    imageVector = Icons.Filled.Cloud,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
                             },
                             label = {
                                 Text(
-                                    text = "${account.provider.displayName}: ${account.email.ifBlank { account.displayName }}",
+                                    text = account.email.ifBlank { account.displayName },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -447,7 +423,7 @@ fun CloudDriveScreen(
                     }
                     item(key = "add_account_chip") {
                         OutlinedButton(
-                            onClick = { showAddProviderDialog = true },
+                            onClick = triggerGoogleDriveLogin,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("cloud_add_another_account")
                         ) {
@@ -649,84 +625,15 @@ fun CloudDriveScreen(
         }
     }
 
-    // Clean "New Cloud Connection" Dialog matching example 1
-    if (showAddProviderDialog) {
-        Dialog(onDismissRequest = { showAddProviderDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("cloud_new_connection_dialog")
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                    Text(
-                        text = "Kết nối Cloud mới",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                    )
-                    CloudProviderDialogRow(
-                        provider = CloudProvider.ONEDRIVE,
-                        subtitle = if (isOneDriveConfigured) null else "Chưa cấu hình Client ID",
-                        onClick = {
-                            showAddProviderDialog = false
-                            triggerProviderLogin(CloudProvider.ONEDRIVE)
-                        }
-                    )
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                    CloudProviderDialogRow(
-                        provider = CloudProvider.GOOGLE_DRIVE,
-                        subtitle = null,
-                        onClick = {
-                            showAddProviderDialog = false
-                            triggerProviderLogin(CloudProvider.GOOGLE_DRIVE)
-                        }
-                    )
-                }
-            }
-        }
-    }
-
-    // In-app OneDrive OAuth Sign-In Dialog matching example 3
-    pendingOneDriveAuthUrl?.let { authUrl ->
-        OneDriveOAuthWebDialog(
-            authUrl = authUrl,
-            expectedRedirectScheme = BuildConfig.APPLICATION_ID,
-            onRedirectUri = { uri ->
-                pendingOneDriveAuthUrl = null
-                onOAuthRedirectUri(uri)
-            },
-            onOpenInExternalBrowser = { url ->
-                pendingOneDriveAuthUrl = null
-                openBrowserForOAuth(url)
-            },
-            onDismiss = {
-                pendingOneDriveAuthUrl = null
-                onCancelAuthentication()
-            }
-        )
-    }
-
     // Setup Guidance Dialog when Client ID placeholder isn't configured in Secrets panel yet
     state.setupGuidanceProvider?.let { provider ->
-        val secretKey = if (provider == CloudProvider.GOOGLE_DRIVE) {
-            "GOOGLE_DRIVE_CLIENT_ID"
-        } else {
-            "ONEDRIVE_CLIENT_ID"
-        }
         AlertDialog(
             onDismissRequest = onDismissSetupGuidance,
             title = { Text("Cần cấu hình OAuth cho ${provider.displayName}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Để đăng nhập tài khoản ${provider.displayName} thực tế, hãy mở mục Secrets trong AI Studio và thêm khóa sau:",
+                        text = "Để đăng nhập tài khoản ${provider.displayName}, hãy mở mục Secrets trong AI Studio và thêm khóa sau:",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Surface(
@@ -739,22 +646,18 @@ fun CloudDriveScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = secretKey,
+                                text = "GOOGLE_DRIVE_CLIENT_ID",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (provider == CloudProvider.ONEDRIVE) {
-                                    "Giá trị: Application (client) ID dạng UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)"
-                                } else {
-                                    "Giá trị: Client ID dạng ...apps.googleusercontent.com"
-                                },
+                                text = "Giá trị: Web Client ID dạng ...apps.googleusercontent.com",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "Redirect URI (dán trên trang quản trị, KHÔNG dán vào Secrets): ${provider.redirectUri}",
+                                text = "Redirect URI (dán trên Google Cloud Console, KHÔNG dán vào Secrets): ${provider.redirectUri}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -762,11 +665,7 @@ fun CloudDriveScreen(
                         }
                     }
                     Text(
-                        text = if (provider == CloudProvider.GOOGLE_DRIVE) {
-                            "Google Drive trong app dùng hộp thoại chọn tài khoản gốc trên máy. Nếu cấu hình Client ID dự phòng, hãy tạo OAuth Client ID trên Google Cloud Console và bật Google Drive API."
-                        } else {
-                            "Đăng ký ứng dụng trên Microsoft Entra (Azure Portal) → mục Overview chép Application (client) ID dán vào Secrets ($secretKey), còn Redirect URI ở trên dán vào mục Authentication → Mobile and desktop applications và bật quyền Files.ReadWrite.All, User.Read."
-                        },
+                        text = "Hãy tạo Web Client ID và Android OAuth Client ID (kèm Package Name + SHA-1) trong cùng dự án Google Cloud Console và bật Google Drive API.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1002,100 +901,6 @@ private fun CloudLobbyIllustration(modifier: Modifier = Modifier) {
             }
             drawPath(arrowPath, color = accent.copy(alpha = 0.92f))
         }
-    }
-}
-
-@Composable
-private fun CloudProviderDialogRow(
-    provider: CloudProvider,
-    subtitle: String?,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 14.dp)
-            .testTag("cloud_provider_card_${provider.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        if (provider == CloudProvider.GOOGLE_DRIVE) {
-            GoogleDriveTriangleIcon(modifier = Modifier.size(34.dp))
-        } else {
-            OneDriveCloudIcon(modifier = Modifier.size(34.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (provider == CloudProvider.ONEDRIVE) "OneDrive" else "Google Drive",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Icon(
-            imageVector = Icons.Filled.ChevronRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-            modifier = Modifier.size(20.dp)
-        )
-    }
-}
-
-@Composable
-private fun GoogleDriveTriangleIcon(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val leftGreen = Path().apply {
-            moveTo(w * 0.36f, h * 0.14f)
-            lineTo(w * 0.08f, h * 0.68f)
-            lineTo(w * 0.23f, h * 0.88f)
-            lineTo(w * 0.50f, h * 0.36f)
-            close()
-        }
-        val rightYellow = Path().apply {
-            moveTo(w * 0.36f, h * 0.14f)
-            lineTo(w * 0.64f, h * 0.14f)
-            lineTo(w * 0.92f, h * 0.68f)
-            lineTo(w * 0.64f, h * 0.68f)
-            close()
-        }
-        val bottomBlue = Path().apply {
-            moveTo(w * 0.23f, h * 0.88f)
-            lineTo(w * 0.77f, h * 0.88f)
-            lineTo(w * 0.92f, h * 0.68f)
-            lineTo(w * 0.36f, h * 0.68f)
-            close()
-        }
-        drawPath(leftGreen, Color(0xFF00AC47))
-        drawPath(rightYellow, Color(0xFFFFBA00))
-        drawPath(bottomBlue, Color(0xFF2684FC))
-    }
-}
-
-@Composable
-private fun OneDriveCloudIcon(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        drawCircle(Color(0xFF0364B8), radius = w * 0.26f, center = Offset(w * 0.36f, h * 0.52f))
-        drawCircle(Color(0xFF0078D4), radius = w * 0.24f, center = Offset(w * 0.58f, h * 0.44f))
-        drawRoundRect(
-            color = Color(0xFF28A8EA),
-            topLeft = Offset(w * 0.12f, h * 0.52f),
-            size = Size(w * 0.76f, h * 0.30f),
-            cornerRadius = CornerRadius(w * 0.15f, w * 0.15f)
-        )
     }
 }
 

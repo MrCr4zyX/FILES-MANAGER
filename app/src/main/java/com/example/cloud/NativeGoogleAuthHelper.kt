@@ -43,9 +43,7 @@ object NativeGoogleAuthHelper {
     const val GOOGLE_ACCOUNT_TYPE = "com.google"
 
     private val DRIVE_SCOPES: List<Scope> = listOf(
-        Scope(CloudProvider.GOOGLE_DRIVE.scope),
-        Scope("https://www.googleapis.com/auth/userinfo.email"),
-        Scope("https://www.googleapis.com/auth/userinfo.profile")
+        Scope(CloudProvider.GOOGLE_DRIVE.scope)
     )
 
     /**
@@ -169,13 +167,17 @@ object NativeGoogleAuthHelper {
     }
 
     /**
-     * Checks that the user actually kept the Google Drive scope enabled on the
-     * granular OAuth consent screen before saving the session.
+     * Checks that the user kept the Google Drive scope enabled on the consent screen.
+     * Note: Some Play services / OEM builds return an empty `grantedScopes` list alongside
+     * a valid token; in that case let the subsequent Drive API `/about` call verify permissions.
      */
     fun hasDriveScope(result: AuthorizationResult): Boolean {
+        val scopes = result.grantedScopes
+        if (scopes.isEmpty()) return true
         val required = CloudProvider.GOOGLE_DRIVE.scope
-        return result.grantedScopes.any { granted ->
-            granted == required || granted.equals(required, ignoreCase = true)
+        return scopes.any { granted ->
+            granted.equals(required, ignoreCase = true) ||
+                granted.contains("/auth/drive", ignoreCase = true)
         }
     }
 
