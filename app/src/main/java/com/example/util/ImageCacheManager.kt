@@ -1,14 +1,21 @@
 package com.example.util
 
 import android.content.Context
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
+import android.os.Build
 import coil.Coil
 import coil.ImageLoader
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.disk.DiskCache
+import coil.drawable.ScaleDrawable
 import coil.memory.MemoryCache
 import java.io.File
 
 /**
- * Manages Coil image/thumbnail cache limits (default 50 MB) and cleanup.
+ * Manages Coil image/thumbnail cache limits (default 50 MB), animated GIF/WebP decoders, and cleanup.
  * Uses a tiny SharedPreferences mirror alongside DataStore so Application startup can apply the
  * persisted disk cache cap synchronously before any screen loads images.
  */
@@ -40,10 +47,24 @@ object ImageCacheManager {
         return normalized
     }
 
-    fun buildImageLoader(context: Context, limitMb: Int = readSavedLimitMb(context)): ImageLoader {
+    fun buildImageLoader(context: Context, limitMb: Int = readSavedLimitMb(context)): ImageLoader =
+        buildImageLoaderForSdk(context = context, limitMb = limitMb, sdkInt = Build.VERSION.SDK_INT)
+
+    internal fun buildImageLoaderForSdk(
+        context: Context,
+        limitMb: Int = readSavedLimitMb(context),
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): ImageLoader {
         val normalizedMb = normalizeLimitMb(limitMb)
         val cacheDir = File(context.cacheDir, DISK_CACHE_DIR)
         return ImageLoader.Builder(context.applicationContext)
+            .components {
+                if (sdkInt >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
             .memoryCache {
                 MemoryCache.Builder(context.applicationContext)
                     .maxSizePercent(0.18)
@@ -57,6 +78,20 @@ object ImageCacheManager {
             }
             .respectCacheHeaders(false)
             .build()
+    }
+
+    /**
+     * Unwraps Coil container drawables ([ScaleDrawable], [DrawableWrapper])
+     * to locate an underlying [Animatable] instance for GIF playback control.
+     */
+    fun extractAnimatable(drawable: Drawable?, depth: Int = 0): Animatable? {
+        if (drawable == null || depth > 4) return null
+        return when (drawable) {
+            is ScaleDrawable -> extractAnimatable(drawable.child, depth + 1)
+            is DrawableWrapper -> extractAnimatable(drawable.drawable, depth + 1)
+            is Animatable -> drawable
+            else -> null
+        }
     }
 
     fun applyLimitMb(context: Context, limitMb: Int): Int {

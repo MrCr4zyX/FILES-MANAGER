@@ -98,6 +98,12 @@ data class FileItem(
     val isImagePreviewable: Boolean
         get() = !isDirectory && category == FileCategory.IMAGE && extension.lowercase(Locale.ROOT) != "svg"
 
+    val isGifImage: Boolean
+        get() = !isDirectory && (
+            extension.equals("gif", ignoreCase = true) ||
+                mimeType.equals("image/gif", ignoreCase = true)
+            )
+
     val isVideoPreviewable: Boolean
         get() = !isDirectory && category == FileCategory.VIDEO
 

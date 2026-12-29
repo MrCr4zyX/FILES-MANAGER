@@ -591,14 +591,26 @@ fun FileGridTileByPreset(
             ) {
                 when {
                     item.isImagePreviewable -> {
-                        AsyncImage(
-                            model = rememberThumbnailRequest(item.path, item.lastModified, 200),
-                            contentDescription = item.name,
-                            contentScale = ContentScale.Crop,
+                        Box(
                             modifier = Modifier
                                 .size(iconSize)
                                 .clip(RoundedCornerShape(10.dp))
-                        )
+                        ) {
+                            AsyncImage(
+                                model = rememberThumbnailRequest(item.path, item.lastModified, 200),
+                                contentDescription = item.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (item.isGifImage) {
+                                GifOverlayBadge(
+                                    compact = true,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(3.dp)
+                                )
+                            }
+                        }
                     }
 
                     item.isVideoPreviewable -> {
@@ -670,6 +682,14 @@ fun FolderOrFileIcon(
                     .fillMaxSize()
                     .clip(RoundedCornerShape(8.dp))
             )
+            if (item.isGifImage && size >= 36.dp) {
+                GifOverlayBadge(
+                    compact = true,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp)
+                )
+            }
         } else if (item.isVideoPreviewable) {
             VideoThumbnailBox(
                 item = item,

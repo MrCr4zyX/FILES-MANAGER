@@ -48,7 +48,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.drawable.MovieDrawable
 import coil.request.ImageRequest
+import coil.request.repeatCount
 import com.example.R
 import com.example.model.FileItem
 import com.example.ui.theme.CategoryDocumentColor
@@ -73,6 +75,7 @@ internal fun rememberThumbnailRequest(
         ImageRequest.Builder(context)
             .data(File(path))
             .size(sizePx)
+            .repeatCount(MovieDrawable.REPEAT_INFINITE)
             .crossfade(false)
             .memoryCacheKey(cacheKey)
             .diskCacheKey(cacheKey)
@@ -173,6 +176,14 @@ fun FileModernListRow(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
+                        if (item.isGifImage) {
+                            GifOverlayBadge(
+                                compact = true,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(3.dp)
+                            )
+                        }
                     }
 
                     item.isVideoPreviewable -> {
@@ -486,6 +497,14 @@ fun FileGalleryGridTile(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (item.isGifImage) {
+                    GifOverlayBadge(
+                        compact = false,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp)
+                    )
+                }
             }
 
             item.isVideoPreviewable -> {
@@ -550,6 +569,34 @@ fun FileGalleryGridTile(
                     .padding(5.dp)
             )
         }
+    }
+}
+
+@Composable
+internal fun GifOverlayBadge(
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    Surface(
+        shape = RoundedCornerShape(if (compact) 4.dp else 6.dp),
+        color = Color.Black.copy(alpha = 0.72f),
+        contentColor = Color.White,
+        modifier = modifier
+    ) {
+        Text(
+            text = "GIF",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = if (compact) 8.5.sp else 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.4.sp,
+                lineHeight = if (compact) 10.sp else 12.sp
+            ),
+            color = Color.White,
+            modifier = Modifier.padding(
+                horizontal = if (compact) 4.dp else 6.dp,
+                vertical = if (compact) 1.dp else 2.dp
+            )
+        )
     }
 }
 

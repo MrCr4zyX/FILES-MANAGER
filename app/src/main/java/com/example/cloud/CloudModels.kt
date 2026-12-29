@@ -68,6 +68,13 @@ data class CloudFileItem(
     /** True if this item is a real folder or a shortcut pointing to a folder. */
     val effectiveIsFolder: Boolean
         get() = isFolder || effectiveMimeType == GoogleDriveClient.FOLDER_MIME_TYPE
+
+    /** True if this item is an animated GIF image by MIME type or filename extension. */
+    val isGifImage: Boolean
+        get() = !effectiveIsFolder && (
+            effectiveMimeType.equals("image/gif", ignoreCase = true) ||
+                name.substringAfterLast('.', "").equals("gif", ignoreCase = true)
+            )
 }
 
 data class CloudBreadcrumb(

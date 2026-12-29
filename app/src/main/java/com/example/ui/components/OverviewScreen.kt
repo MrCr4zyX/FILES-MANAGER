@@ -389,7 +389,7 @@ private fun RecentFileChipCard(
             ImageRequest.Builder(context)
                 .data(File(item.path))
                 .size(120, 120)
-                .crossfade(true)
+                .crossfade(!item.isGifImage)
                 .build()
         } else {
             null

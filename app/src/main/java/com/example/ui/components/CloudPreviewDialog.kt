@@ -6,9 +6,11 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.drawable.Animatable
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
@@ -81,6 +83,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -112,12 +115,16 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
+import coil.drawable.MovieDrawable
 import coil.imageLoader
 import coil.request.ImageRequest
+import coil.request.repeatCount
+import coil.size.Size as CoilSize
 import com.example.cloud.CloudFileItem
 import com.example.cloud.CloudVideoStreamProxy
 import com.example.cloud.GoogleDriveClient
 import com.example.util.Formatters
+import com.example.util.ImageCacheManager
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -280,6 +287,14 @@ fun CloudItemThumbnail(
 
         if (item.isShortcut) {
             ShortcutMiniBadge(modifier = Modifier.align(Alignment.BottomEnd))
+        }
+        if (item.isGifImage) {
+            GifOverlayBadge(
+                compact = true,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(2.dp)
+            )
         }
     }
 }
@@ -469,6 +484,15 @@ fun CloudMediaCard(
                     ShortcutMiniBadge(
                         modifier = Modifier
                             .align(Alignment.TopStart)
+                            .padding(6.dp)
+                    )
+                }
+
+                if (item.isGifImage) {
+                    GifOverlayBadge(
+                        compact = false,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
                             .padding(6.dp)
                     )
                 }
@@ -725,89 +749,101 @@ fun CloudOnlinePreviewDialog(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val subtitle = buildList {
-                                add("${pagerState.currentPage + 1} / ${items.size}${if (hasMorePages) "+" else ""}")
-                                if (currentItem.isShortcut) add("Lối tắt")
-                                add("Xem trực tuyến")
-                                if (currentItem.sizeBytes > 0L) add(Formatters.formatFileSize(currentItem.sizeBytes))
-                            }.joinToString(" • ")
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.72f),
-                                maxLines = 1
-                            )
-                        }
-                        if (!currentItem.webUrl.isNullOrBlank()) {
-                            IconButton(onClick = { openInBrowser(currentItem) }) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = "Mở trên Google Drive",
-                                    tint = Color.White
-                                )
-                            }
-                        }
+                    val subtitle = buildList {
+                        add("${pagerState.currentPage + 1} / ${items.size}${if (hasMorePages) "+" else ""}")
+                        if (currentItem.isGifImage) add("GIF")
+                        if (currentItem.isShortcut) add("Lối tắt")
+                        add("Xem trực tuyến")
+                        if (currentItem.sizeBytes > 0L) add(Formatters.formatFileSize(currentItem.sizeBytes))
+                    }.joinToString(" • ")
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1
+                    )
+                }
+                if (!currentItem.webUrl.isNullOrBlank()) {
+                    IconButton(onClick = { openInBrowser(currentItem) }) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Mở trên Google Drive",
+                            tint = Color.White
+                        )
                     }
                 }
+            }
+        }
 
-                // Swipeable body (disables page swipe while zoomed or in fullscreen video)
-                HorizontalPager(
-                    state = pagerState,
-                    beyondViewportPageCount = 0,
-                    userScrollEnabled = !isCurrentImageZoomed && !activeVideoFullscreen,
-                    key = { index -> items[index].id },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("cloud_preview_pager")
-                ) { pageIndex ->
-                    val pageItem = items[pageIndex]
-                    val isCurrentPage = pagerState.currentPage == pageIndex
-                    val kind = remember(pageItem.id, pageItem.effectiveMimeType, pageItem.name) {
-                        classifyCloudPreview(pageItem)
-                    }
-                    val mediaUrl = remember(pageItem.effectiveId) {
-                        GoogleDriveClient.buildMediaUrl(pageItem.effectiveId)
-                    }
+        // Track paused/animated state per Cloud file ID
+        var pausedCloudGifIds by remember { mutableStateOf(emptySet<String>()) }
+        var detectedCloudAnimatedIds by remember { mutableStateOf(emptySet<String>()) }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = if (activeVideoFullscreen) 0.dp else 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        when (kind) {
-                            CloudPreviewKind.IMAGE -> {
-                                if (accessToken.isNullOrBlank()) {
+        // Swipeable body (disables page swipe while zoomed or in fullscreen video)
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 0,
+            userScrollEnabled = !isCurrentImageZoomed && !activeVideoFullscreen,
+            key = { index -> items[index].id },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("cloud_preview_pager")
+        ) { pageIndex ->
+            val pageItem = items[pageIndex]
+            val isCurrentPage = pagerState.currentPage == pageIndex
+            val kind = remember(pageItem.id, pageItem.effectiveMimeType, pageItem.name) {
+                classifyCloudPreview(pageItem)
+            }
+            val mediaUrl = remember(pageItem.effectiveId) {
+                GoogleDriveClient.buildMediaUrl(pageItem.effectiveId)
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = if (activeVideoFullscreen) 0.dp else 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                when (kind) {
+                    CloudPreviewKind.IMAGE -> {
+                        if (accessToken.isNullOrBlank()) {
+                            PreviewErrorState(
+                                "Thiếu phiên đăng nhập để tải ảnh trực tuyến.",
+                                pageItem.webUrl,
+                                { openInBrowser(pageItem) },
+                                { onDownload(pageItem) }
+                            )
+                        } else {
+                            ZoomableCloudImage(
+                                mediaUrl = mediaUrl,
+                                thumbnailFallbackUrl = remember(pageItem.thumbnailUrl) {
+                                    upgradeDriveThumbUrl(pageItem.thumbnailUrl, 800)
+                                },
+                                accessToken = accessToken,
+                                contentDescription = pageItem.name,
+                                isGif = pageItem.isGifImage,
+                                isCurrentPage = isCurrentPage,
+                                isAnimationPaused = (pageItem.id in pausedCloudGifIds) || !isCurrentPage,
+                                onAnimatableDetected = { isAnimatable ->
+                                    if (isAnimatable) {
+                                        detectedCloudAnimatedIds = detectedCloudAnimatedIds + pageItem.id
+                                    }
+                                },
+                                onZoomStateChanged = { zoomed ->
+                                    if (isCurrentPage) isCurrentImageZoomed = zoomed
+                                },
+                                errorContent = {
                                     PreviewErrorState(
-                                        "Thiếu phiên đăng nhập để tải ảnh trực tuyến.",
+                                        "Không thể xem ảnh trực tuyến. Bạn có thể mở trên Drive hoặc tải về.",
                                         pageItem.webUrl,
                                         { openInBrowser(pageItem) },
                                         { onDownload(pageItem) }
                                     )
-                                } else {
-                                    ZoomableCloudImage(
-                                        mediaUrl = mediaUrl,
-                                        thumbnailFallbackUrl = remember(pageItem.thumbnailUrl) {
-                                            upgradeDriveThumbUrl(pageItem.thumbnailUrl, 800)
-                                        },
-                                        accessToken = accessToken,
-                                        contentDescription = pageItem.name,
-                                        isCurrentPage = isCurrentPage,
-                                        onZoomStateChanged = { zoomed ->
-                                            if (isCurrentPage) isCurrentImageZoomed = zoomed
-                                        },
-                                        errorContent = {
-                                            PreviewErrorState(
-                                                "Không thể xem ảnh trực tuyến. Bạn có thể mở trên Drive hoặc tải về.",
-                                                pageItem.webUrl,
-                                                { openInBrowser(pageItem) },
-                                                { onDownload(pageItem) }
-                                            )
-                                        }
-                                    )
                                 }
-                            }
+                            )
+                        }
+                    }
 
                             CloudPreviewKind.VIDEO -> {
                                 if (!isCurrentPage) {
@@ -1079,6 +1115,57 @@ fun CloudOnlinePreviewDialog(
                     }
                 }
 
+                // Interactive GIF playback pill above download/footer actions
+                val isCurrentCloudGifOrAnimated =
+                    currentItem.isGifImage || currentItem.id in detectedCloudAnimatedIds
+                if (!activeVideoFullscreen && isCurrentCloudGifOrAnimated) {
+                    val isCloudGifPaused = currentItem.id in pausedCloudGifIds
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isCloudGifPaused) Color(0xCC1E293B) else Color(0xCC0EA5E9),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    pausedCloudGifIds = if (isCloudGifPaused) {
+                                        pausedCloudGifIds - currentItem.id
+                                    } else {
+                                        pausedCloudGifIds + currentItem.id
+                                    }
+                                }
+                                .testTag("cloud_gif_play_pause_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isCloudGifPaused) {
+                                        Icons.Filled.PlayArrow
+                                    } else {
+                                        Icons.Filled.Pause
+                                    },
+                                    contentDescription = if (isCloudGifPaused) "Phát ảnh động" else "Tạm dừng ảnh động",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (isCloudGifPaused) "GIF • Tạm dừng" else "GIF • Đang phát",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Footer actions (hidden during fullscreen video playback)
                 if (!activeVideoFullscreen) {
                     val isDownloadingCurrent = downloadingItemId == currentItem.id
@@ -1143,13 +1230,26 @@ private fun ZoomableCloudImage(
     thumbnailFallbackUrl: String?,
     accessToken: String,
     contentDescription: String,
+    isGif: Boolean,
     isCurrentPage: Boolean,
+    isAnimationPaused: Boolean,
+    onAnimatableDetected: (Boolean) -> Unit,
     onZoomStateChanged: (Boolean) -> Unit,
     errorContent: @Composable () -> Unit
 ) {
     val context = LocalContext.current
     var scale by remember(mediaUrl) { mutableFloatStateOf(1f) }
     var offset by remember(mediaUrl) { mutableStateOf(Offset.Zero) }
+    var cloudAnimatable by remember(mediaUrl) { mutableStateOf<Animatable?>(null) }
+
+    LaunchedEffect(cloudAnimatable, isAnimationPaused) {
+        val anim = cloudAnimatable ?: return@LaunchedEffect
+        if (isAnimationPaused) {
+            anim.stop()
+        } else {
+            anim.start()
+        }
+    }
 
     LaunchedEffect(isCurrentPage) {
         if (!isCurrentPage && (scale != 1f || offset != Offset.Zero)) {
@@ -1163,12 +1263,22 @@ private fun ZoomableCloudImage(
         onZoomStateChanged(scale > 1.02f)
     }
 
-    val request = remember(mediaUrl, accessToken) {
+    val request = remember(mediaUrl, accessToken, isGif) {
         ImageRequest.Builder(context)
             .data(mediaUrl)
             .addHeader("Authorization", "Bearer $accessToken")
-            .size(2048, 2048)
-            .crossfade(true)
+            .apply {
+                if (isGif) {
+                    size(CoilSize.ORIGINAL)
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                        allowHardware(false)
+                    }
+                } else {
+                    size(2048, 2048)
+                }
+            }
+            .repeatCount(MovieDrawable.REPEAT_INFINITE)
+            .crossfade(!isGif)
             .build()
     }
 
@@ -1231,6 +1341,11 @@ private fun ZoomableCloudImage(
             model = request,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
+            onSuccess = { success ->
+                val anim = ImageCacheManager.extractAnimatable(success.result.drawable)
+                cloudAnimatable = anim
+                onAnimatableDetected(anim != null)
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {

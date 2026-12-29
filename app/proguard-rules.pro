@@ -39,6 +39,7 @@
 -dontwarn org.openjsse.**
 
 # Coil
+-keep class coil.decode.** { *; }
 -dontwarn coil.**
 
 # DataStore Preferences / Protobuf lite

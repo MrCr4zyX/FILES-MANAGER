@@ -124,6 +124,11 @@ object ImageExifUtils {
         require(file.exists() && file.canWrite()) { "Không thể ghi vào tệp ảnh này." }
 
         val ext = file.extension.lowercase()
+        if (ext == "gif") {
+            throw UnsupportedOperationException(
+                "Không hỗ trợ lưu xoay trực tiếp ảnh GIF để giữ nguyên chuyển động."
+            )
+        }
         if (ext == "jpg" || ext == "jpeg") {
             val exif = ExifInterface(file.absolutePath)
             val current = exif.getAttributeInt(

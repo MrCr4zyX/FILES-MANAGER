@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.drawable.Animatable as PlatformAnimatable
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -73,8 +74,10 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
@@ -124,12 +127,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.heightIn
 import coil.compose.AsyncImage
+import coil.drawable.MovieDrawable
 import coil.request.ImageRequest
+import coil.request.repeatCount
+import coil.size.Size as CoilSize
 import com.example.R
 import com.example.audio.SavedAudioPlaylist
 import com.example.model.FileItem
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.util.Formatters
+import com.example.util.ImageCacheManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -377,6 +384,8 @@ private fun ImageGalleryViewer(
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDetailsDialog by remember { mutableStateOf(false) }
     var showAlbumDialog by remember { mutableStateOf(false) }
+    var pausedGifPaths by remember { mutableStateOf(emptySet<String>()) }
+    var detectedAnimatedPaths by remember { mutableStateOf(emptySet<String>()) }
 
     LaunchedEffect(pagerState, gallery) {
         snapshotFlow { pagerState.settledPage }
@@ -413,6 +422,9 @@ private fun ImageGalleryViewer(
     val isFavorite = displayedItem.path in favoritePaths
     val pendingRotationDeg = ((pageRotations[displayedItem.path] ?: 0f).roundToInt() % 360 + 360) % 360
     val hasPendingRotation = pendingRotationDeg != 0
+    val canSaveRotation = hasPendingRotation && !displayedItem.isGifImage
+    val isCurrentGifOrAnimated = displayedItem.isGifImage || displayedItem.path in detectedAnimatedPaths
+    val isCurrentAnimationPaused = displayedItem.path in pausedGifPaths
 
     LaunchedEffect(currentIndex, gallery.size) {
         if (gallery.size > 1) {
@@ -421,7 +433,7 @@ private fun ImageGalleryViewer(
     }
 
     val saveCurrentRotation: () -> Unit = {
-        if (hasPendingRotation && !isSavingRotation) {
+        if (canSaveRotation && !isSavingRotation) {
             val targetPath = displayedItem.path
             val targetItem = displayedItem
             val deg = pendingRotationDeg
@@ -450,11 +462,19 @@ private fun ImageGalleryViewer(
                 .testTag("image_gallery_pager")
         ) { pageIndex ->
             val pageItem = gallery[pageIndex]
+            val isPageActive = pageIndex == pagerState.currentPage
+            val isPagePaused = (pageItem.path in pausedGifPaths) || !isPageActive
             ZoomableGalleryImagePage(
                 item = pageItem,
                 rotationDegrees = pageRotations[pageItem.path] ?: 0f,
                 cacheBustVersion = cacheBustVersions[pageItem.path] ?: 0,
-                isActivePage = pageIndex == pagerState.currentPage,
+                isActivePage = isPageActive,
+                isAnimationPaused = isPagePaused,
+                onAnimatableDetected = { isAnimatable ->
+                    if (isAnimatable) {
+                        detectedAnimatedPaths = detectedAnimatedPaths + pageItem.path
+                    }
+                },
                 onToggleChrome = {
                     if (isSlideshowActive) isSlideshowActive = false
                     showChrome = !showChrome
@@ -589,41 +609,101 @@ private fun ImageGalleryViewer(
                     .navigationBarsPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (hasPendingRotation) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0xE60EA5E9),
+                if (isCurrentGifOrAnimated || canSaveRotation || (hasPendingRotation && displayedItem.isGifImage)) {
+                    Row(
                         modifier = Modifier
-                            .padding(bottom = 8.dp)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(enabled = !isSavingRotation, onClick = saveCurrentRotation)
-                            .testTag("image_save_rotation_chip")
+                            .padding(bottom = 8.dp, start = 12.dp, end = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isSavingRotation) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.Save,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
+                        if (isCurrentGifOrAnimated) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isCurrentAnimationPaused) Color(0xCC1E293B) else Color(0xCC0EA5E9),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        pausedGifPaths = if (isCurrentAnimationPaused) {
+                                            pausedGifPaths - displayedItem.path
+                                        } else {
+                                            pausedGifPaths + displayedItem.path
+                                        }
+                                    }
+                                    .testTag("gif_play_pause_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCurrentAnimationPaused) {
+                                            Icons.Filled.PlayArrow
+                                        } else {
+                                            Icons.Filled.Pause
+                                        },
+                                        contentDescription = if (isCurrentAnimationPaused) "Phát ảnh động" else "Tạm dừng ảnh động",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (isCurrentAnimationPaused) "GIF • Tạm dừng" else "GIF • Đang phát",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+
+                        if (canSaveRotation) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xE60EA5E9),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !isSavingRotation, onClick = saveCurrentRotation)
+                                    .testTag("image_save_rotation_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (isSavingRotation) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.Save,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isSavingRotation) "Đang lưu ảnh..." else "Lưu xoay (${pendingRotationDeg}°)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        } else if (hasPendingRotation && displayedItem.isGifImage) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xCC1E293B)
+                            ) {
+                                Text(
+                                    text = "Xoay xem tạm (${pendingRotationDeg}°)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                 )
                             }
-                            Text(
-                                text = if (isSavingRotation) "Đang lưu ảnh..." else "Lưu ảnh đã xoay (${pendingRotationDeg}°)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color.White
-                            )
                         }
                     }
                 }
@@ -647,6 +727,8 @@ private fun ImageGalleryViewer(
                                 ImageRequest.Builder(context)
                                     .data(File(thumbItem.path))
                                     .size(128)
+                                    .repeatCount(MovieDrawable.REPEAT_INFINITE)
+                                    .crossfade(false)
                                     .memoryCacheKey("${thumbItem.path}_thumb_$ver")
                                     .diskCacheKey("${thumbItem.path}_thumb_$ver")
                                     .build()
@@ -663,14 +745,24 @@ private fun ImageGalleryViewer(
                                         scope.launch { pagerState.animateScrollToPage(idx) }
                                     }
                             ) {
-                                AsyncImage(
-                                    model = thumbRequest,
-                                    contentDescription = thumbItem.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer { alpha = if (isSelected) 1f else 0.58f }
-                                )
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    AsyncImage(
+                                        model = thumbRequest,
+                                        contentDescription = thumbItem.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer { alpha = if (isSelected) 1f else 0.58f }
+                                    )
+                                    if (thumbItem.isGifImage) {
+                                        GifOverlayBadge(
+                                            compact = true,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(2.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -728,7 +820,7 @@ private fun ImageGalleryViewer(
                             onDismissRequest = { showMoreMenu = false },
                             containerColor = Color(0xFF141821)
                         ) {
-                            if (hasPendingRotation) {
+                            if (canSaveRotation) {
                                 DropdownMenuItem(
                                     text = { Text("Lưu ảnh đã xoay", color = Color(0xFF38BDF8)) },
                                     leadingIcon = { Icon(Icons.Filled.Save, contentDescription = null, tint = Color(0xFF38BDF8)) },
@@ -1031,21 +1123,43 @@ private fun ZoomableGalleryImagePage(
     rotationDegrees: Float,
     cacheBustVersion: Int,
     isActivePage: Boolean,
+    isAnimationPaused: Boolean,
+    onAnimatableDetected: (Boolean) -> Unit,
     onToggleChrome: () -> Unit,
     onScaleChange: (Float) -> Unit
 ) {
     val context = LocalContext.current
     var scale by remember(item.path) { mutableFloatStateOf(1f) }
     var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
-    val imageRequest = remember(item.path, cacheBustVersion) {
+    var pageAnimatable by remember(item.path, cacheBustVersion) { mutableStateOf<PlatformAnimatable?>(null) }
+    val imageRequest = remember(item.path, item.isGifImage, cacheBustVersion) {
         ImageRequest.Builder(context)
             .data(File(item.path))
-            .size(2048)
+            .apply {
+                if (item.isGifImage) {
+                    size(CoilSize.ORIGINAL)
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                        allowHardware(false)
+                    }
+                } else {
+                    size(2048)
+                }
+            }
+            .repeatCount(MovieDrawable.REPEAT_INFINITE)
             .allowRgb565(false)
             .memoryCacheKey("${item.path}_$cacheBustVersion")
             .diskCacheKey("${item.path}_$cacheBustVersion")
             .crossfade(false)
             .build()
+    }
+
+    LaunchedEffect(pageAnimatable, isAnimationPaused) {
+        val anim = pageAnimatable ?: return@LaunchedEffect
+        if (isAnimationPaused) {
+            anim.stop()
+        } else {
+            anim.start()
+        }
     }
 
     LaunchedEffect(isActivePage) {
@@ -1103,6 +1217,11 @@ private fun ZoomableGalleryImagePage(
             model = imageRequest,
             contentDescription = item.name,
             contentScale = ContentScale.Fit,
+            onSuccess = { success ->
+                val anim = ImageCacheManager.extractAnimatable(success.result.drawable)
+                pageAnimatable = anim
+                onAnimatableDetected(anim != null)
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer(
