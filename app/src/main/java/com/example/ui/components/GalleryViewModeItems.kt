@@ -228,7 +228,7 @@ fun FileModernListRow(
                 }
 
                 val sizeOrCount = if (item.isDirectory) {
-                    "${item.childCount} mục"
+                    if (item.childCount >= 0) "${item.childCount} mục" else "Thư mục"
                 } else {
                     Formatters.formatFileSize(item.sizeBytes)
                 }
@@ -403,7 +403,7 @@ fun FileWaterfallCard(
                     )
                     Text(
                         text = if (item.isDirectory) {
-                            "${item.childCount} mục"
+                            if (item.childCount >= 0) "${item.childCount} mục" else "Thư mục"
                         } else {
                             Formatters.formatFileSize(item.sizeBytes)
                         },

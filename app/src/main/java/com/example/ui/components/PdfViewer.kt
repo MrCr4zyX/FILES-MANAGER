@@ -99,12 +99,15 @@ private class PdfRenderSession(
     val pfd: ParcelFileDescriptor,
     val renderer: PdfRenderer,
     val pageCount: Int,
-    val pageAspects: List<Float>
+    val defaultAspect: Float
 ) {
     val mutex = Mutex()
+    private val aspects = java.util.concurrent.ConcurrentHashMap<Int, Float>()
     val cache = object : LruCache<Int, Bitmap>(24 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
+
+    fun aspectFor(pageIndex: Int): Float = aspects[pageIndex] ?: defaultAspect
 
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
         cache.get(pageIndex)?.takeIf { !it.isRecycled }?.let { return@withContext it }
@@ -112,8 +115,11 @@ private class PdfRenderSession(
             cache.get(pageIndex)?.takeIf { !it.isRecycled }?.let { return@withLock it }
             runCatching {
                 renderer.openPage(pageIndex).use { page ->
+                    val pw = page.width.coerceAtLeast(1).toFloat()
+                    val ph = page.height.coerceAtLeast(1).toFloat()
+                    aspects[pageIndex] = pw / ph
                     val width = targetWidthPx.coerceIn(480, 1440)
-                    val height = ((width.toFloat() / page.width.coerceAtLeast(1).toFloat()) * page.height)
+                    val height = ((width.toFloat() / pw) * ph)
                         .toInt()
                         .coerceIn(320, 2600)
                     val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -173,12 +179,14 @@ fun BuiltInPdfViewer(
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                 val renderer = PdfRenderer(pfd)
                 val count = renderer.pageCount
-                val aspects = (0 until count).map { idx ->
-                    renderer.openPage(idx).use { page ->
+                val firstAspect = if (count > 0) {
+                    renderer.openPage(0).use { page ->
                         page.width.coerceAtLeast(1).toFloat() / page.height.coerceAtLeast(1).toFloat()
                     }
+                } else {
+                    0.707f
                 }
-                PdfRenderSession(pfd, renderer, count, aspects)
+                PdfRenderSession(pfd, renderer, count, firstAspect)
             }
         }
         opened.fold(
@@ -398,11 +406,10 @@ fun BuiltInPdfViewer(
                                 count = activeSession.pageCount,
                                 key = { idx -> "${item.path}_page_$idx" }
                             ) { pageIndex ->
-                                val aspect = activeSession.pageAspects.getOrElse(pageIndex) { 0.707f }
                                 PdfPageCard(
                                     session = activeSession,
                                     pageIndex = pageIndex,
-                                    aspectRatio = aspect,
+                                    initialAspectRatio = activeSession.aspectFor(pageIndex),
                                     targetWidthPx = renderWidthPx,
                                     colorFilter = if (isNightInvert) nightInvertFilter else null
                                 )
@@ -521,14 +528,19 @@ fun BuiltInPdfViewer(
 private fun PdfPageCard(
     session: PdfRenderSession,
     pageIndex: Int,
-    aspectRatio: Float,
+    initialAspectRatio: Float,
     targetWidthPx: Int,
     colorFilter: ColorFilter?
 ) {
     var bitmap by remember(session, pageIndex) { mutableStateOf<Bitmap?>(null) }
+    var aspectRatio by remember(session, pageIndex) { mutableFloatStateOf(initialAspectRatio) }
 
     LaunchedEffect(session, pageIndex, targetWidthPx) {
-        bitmap = session.renderPage(pageIndex, targetWidthPx)
+        val rendered = session.renderPage(pageIndex, targetWidthPx)
+        bitmap = rendered
+        if (rendered != null && !rendered.isRecycled && rendered.height > 0) {
+            aspectRatio = rendered.width.toFloat() / rendered.height.toFloat()
+        }
     }
 
     Surface(

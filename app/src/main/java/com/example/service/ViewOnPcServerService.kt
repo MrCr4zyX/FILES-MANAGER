@@ -14,16 +14,21 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.DirectoryCache
+import com.example.data.index.FileIndexRepository
 import com.example.network.LocalFtpServer
 import com.example.network.LocalHttpFileServer
 import com.example.network.PcTransferHistoryEntry
 import com.example.network.ViewOnPcSettings
 import com.example.network.WifiNetworkUtils
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -44,6 +49,7 @@ object ViewOnPcServerController {
     private val _state = MutableStateFlow(ViewOnPcRuntimeState())
     val state: StateFlow<ViewOnPcRuntimeState> = _state.asStateFlow()
     private val lifecycleMutex = Mutex()
+    private val indexInvalidationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var ftpServer: LocalFtpServer? = null
@@ -68,11 +74,19 @@ object ViewOnPcServerController {
                     ?.takeIf { it.exists() && it.isDirectory }
                     ?: fallbackRootDir
 
+                val fileIndexRepository = FileIndexRepository(appContext)
+                val notifyFsChanged: (File) -> Unit = { changedDir ->
+                    DirectoryCache.invalidateSubtree(changedDir.absolutePath)
+                    indexInvalidationScope.launch {
+                        fileIndexRepository.markCoveringRootsIncomplete(changedDir)
+                    }
+                }
                 val ftp = LocalFtpServer(
                     settings = settings,
                     rootDir = resolvedRoot,
                     bindIpForPasv = ip,
-                    onEvent = ::appendHistory
+                    onEvent = ::appendHistory,
+                    onFilesystemChanged = notifyFsChanged
                 )
                 val ftpPort = ftp.start().getOrElse { err ->
                     val message = when (err) {
@@ -89,7 +103,8 @@ object ViewOnPcServerController {
                     val http = LocalHttpFileServer(
                         settings = settings,
                         rootDir = resolvedRoot,
-                        onEvent = ::appendHistory
+                        onEvent = ::appendHistory,
+                        onFilesystemChanged = notifyFsChanged
                     )
                     val webPort = http.start().getOrNull()
                     if (webPort != null) {

@@ -89,6 +89,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -544,7 +545,11 @@ fun FileActionsBottomSheet(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = if (item.isDirectory) {
-                        "Thư mục • ${item.childCount} mục • ${item.permissionsLabel}"
+                        if (item.childCount >= 0) {
+                            "Thư mục • ${item.childCount} mục • ${item.permissionsLabel}"
+                        } else {
+                            "Thư mục • ${item.permissionsLabel}"
+                        }
                     } else {
                         "${Formatters.formatFileSize(item.sizeBytes)} • ${item.mimeType}"
                     },
@@ -788,8 +793,18 @@ fun AppearanceSettingsDialog(
                             color = MaterialTheme.colorScheme.onSurface
                         )
 
-                        val wallpaperFile = preferences.customWallpaperPath?.let { File(it) }
-                        val hasCustomWallpaper = wallpaperFile != null && wallpaperFile.exists()
+                        val wallpaperMeta by produceState<Pair<File, Long>?>(
+                            initialValue = null,
+                            key1 = preferences.customWallpaperPath
+                        ) {
+                            value = withContext(Dispatchers.IO) {
+                                preferences.customWallpaperPath
+                                    ?.let { File(it) }
+                                    ?.takeIf { it.exists() }
+                                    ?.let { it to it.lastModified() }
+                            }
+                        }
+                        val hasCustomWallpaper = wallpaperMeta != null
 
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -812,11 +827,13 @@ fun AppearanceSettingsDialog(
                                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (hasCustomWallpaper) {
+                                    val activeWallpaperMeta = wallpaperMeta
+                                    if (activeWallpaperMeta != null) {
+                                        val (activeWallpaperFile, activeWallpaperMtime) = activeWallpaperMeta
                                         val previewContext = androidx.compose.ui.platform.LocalContext.current
-                                        val previewReq = remember(wallpaperFile.absolutePath, wallpaperFile.lastModified()) {
+                                        val previewReq = remember(activeWallpaperFile.absolutePath, activeWallpaperMtime) {
                                             coil.request.ImageRequest.Builder(previewContext)
-                                                .data(wallpaperFile)
+                                                .data(activeWallpaperFile)
                                                 .size(160, 160)
                                                 .crossfade(false)
                                                 .build()
@@ -1421,10 +1438,13 @@ fun FileDetailsDialog(
                 DetailRow("Loại", if (item.isDirectory) "Thư mục" else item.mimeType)
                 val sizeLabel = if (item.isDirectory) {
                     val computed = folderStats
-                    if (computed != null) {
-                        "${item.childCount} mục con • ${Formatters.formatDetailedFileSize(computed.totalSizeBytes)}"
-                    } else {
-                        "${item.childCount} mục con"
+                    when {
+                        computed != null && item.childCount >= 0 ->
+                            "${item.childCount} mục con • ${Formatters.formatDetailedFileSize(computed.totalSizeBytes)}"
+                        computed != null ->
+                            "${computed.fileCount + computed.folderCount} mục • ${Formatters.formatDetailedFileSize(computed.totalSizeBytes)}"
+                        item.childCount >= 0 -> "${item.childCount} mục con"
+                        else -> "Đang tính..."
                     }
                 } else {
                     Formatters.formatDetailedFileSize(item.sizeBytes)

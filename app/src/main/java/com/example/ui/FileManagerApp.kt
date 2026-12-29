@@ -546,6 +546,7 @@ fun FileManagerApp(
                         onBreadcrumbClick = { viewModel.navigateDirectoryInActiveTab(it) },
                         onCloseSearch = { viewModel.closeSearchInActiveTab() },
                         onSearchQueryChange = { viewModel.onSearchQueryChanged(it) },
+                        onRefreshSearchDirect = { viewModel.refreshSearchDirectly() },
                         onUpdateSearchFilter = { viewModel.updateSearchFilter(it) },
                         onClearSearchFilters = { viewModel.clearSearchFilters() },
                         onClearSelection = { viewModel.clearSelection() },
@@ -1503,12 +1504,20 @@ private fun AtmosphericBackdrop(
     customWallpaperPath: String?,
     blurDp: Float
 ) {
-    val wallpaperFile = remember(customWallpaperPath) {
-        customWallpaperPath?.let { File(it) }?.takeIf { it.exists() }
+    val wallpaperMeta by produceState<Pair<File, Long>?>(
+        initialValue = null,
+        key1 = customWallpaperPath
+    ) {
+        value = withContext(Dispatchers.IO) {
+            customWallpaperPath
+                ?.let { File(it) }
+                ?.takeIf { it.exists() }
+                ?.let { it to it.lastModified() }
+        }
     }
 
-    if (wallpaperFile != null) {
-        val lastModified = remember(customWallpaperPath) { wallpaperFile.lastModified() }
+    if (wallpaperMeta != null) {
+        val (wallpaperFile, lastModified) = wallpaperMeta!!
         val blurBucket = (blurDp * 2f).toInt() / 2f
         val backdropBitmap by produceState<ImageBitmap?>(
             initialValue = null,
@@ -1625,6 +1634,7 @@ private fun EsStyleTopWorkspaceHeader(
     onBreadcrumbClick: (String) -> Unit,
     onCloseSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onRefreshSearchDirect: () -> Unit,
     onUpdateSearchFilter: (SearchFilterConfig) -> Unit,
     onClearSearchFilters: () -> Unit,
     onClearSelection: () -> Unit,
@@ -1843,6 +1853,16 @@ private fun EsStyleTopWorkspaceHeader(
                                 )
                             }
                         }
+                        IconButton(
+                            onClick = onRefreshSearchDirect,
+                            modifier = Modifier.testTag("search_direct_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = stringResource(R.string.action_refresh_search_direct),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                     AdvancedSearchFilterBar(
                         config = activeTab.searchFilter,
@@ -1887,7 +1907,10 @@ private fun EsStyleTopWorkspaceHeader(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                itemsIndexed(segments) { index, segment ->
+                                itemsIndexed(
+                                    items = segments,
+                                    key = { _, segment -> segment.fullPath }
+                                ) { index, segment ->
                                     val isLast = index == segments.lastIndex
                                     Text(
                                         text = segment.label,

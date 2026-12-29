@@ -30,7 +30,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 class LocalHttpFileServer(
     private val settings: ViewOnPcSettings,
     private val rootDir: File,
-    private val onEvent: (PcTransferHistoryEntry) -> Unit
+    private val onEvent: (PcTransferHistoryEntry) -> Unit,
+    private val onFilesystemChanged: (File) -> Unit = {}
 ) {
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
@@ -185,18 +186,44 @@ class LocalHttpFileServer(
                     sendResponse(output, "403 Forbidden", "text/plain; charset=utf-8", "Đường dẫn không hợp lệ.".toByteArray())
                     return
                 }
+                val tempFile = File(dir, ".upload_tmp_${java.util.UUID.randomUUID()}")
                 var remaining = contentLength
-                BufferedOutputStream(FileOutputStream(target), 64 * 1024).use { fout ->
-                    val buf = ByteArray(64 * 1024)
-                    while (remaining > 0L) {
-                        val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                        val read = input.read(buf, 0, toRead)
-                        if (read <= 0) break
-                        fout.write(buf, 0, read)
-                        remaining -= read
+                val uploadCompleted = try {
+                    BufferedOutputStream(FileOutputStream(tempFile), 64 * 1024).use { fout ->
+                        val buf = ByteArray(64 * 1024)
+                        while (remaining > 0L) {
+                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                            val read = input.read(buf, 0, toRead)
+                            if (read <= 0) break
+                            fout.write(buf, 0, read)
+                            remaining -= read
+                        }
+                        fout.flush()
                     }
-                    fout.flush()
+                    remaining == 0L
+                } catch (_: Throwable) {
+                    false
                 }
+                if (!uploadCompleted) {
+                    runCatching { tempFile.delete() }
+                    sendResponse(output, "400 Bad Request", "text/plain; charset=utf-8", "Tải lên bị gián đoạn.".toByteArray())
+                    return
+                }
+                var backupFile: File? = null
+                if (target.exists()) {
+                    val backup = File(dir, ".upload_bak_${java.util.UUID.randomUUID()}")
+                    if (target.renameTo(backup)) {
+                        backupFile = backup
+                    }
+                }
+                if (!tempFile.renameTo(target)) {
+                    backupFile?.let { if (!target.exists()) it.renameTo(target) }
+                    runCatching { tempFile.delete() }
+                    sendResponse(output, "500 Internal Server Error", "text/plain; charset=utf-8", "Không thể lưu tệp.".toByteArray())
+                    return
+                }
+                backupFile?.let { runCatching { it.delete() } }
+                onFilesystemChanged(target.parentFile ?: rootDir)
                 logEvent(clientIp, "Tải lên từ Web", target.name)
                 sendResponse(output, "200 OK", "text/plain; charset=utf-8", "OK".toByteArray())
             }

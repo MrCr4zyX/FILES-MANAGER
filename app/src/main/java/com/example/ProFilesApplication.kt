@@ -6,6 +6,8 @@ import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.example.audio.AudioPlaybackController
+import com.example.data.DirectoryCache
+import com.example.data.FileHashCache
 import com.example.ui.components.ApkIconCache
 import com.example.ui.components.PdfThumbnailCache
 import com.example.ui.components.VideoThumbnailCache
@@ -29,6 +31,8 @@ class ProFilesApplication : Application(), ImageLoaderFactory {
         val aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         if (aggressive || level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            DirectoryCache.trimMemory(aggressive)
+            FileHashCache.trimMemory(aggressive)
             VideoThumbnailCache.trimMemory(aggressive)
             ApkIconCache.trimMemory(aggressive)
             PdfThumbnailCache.trimMemory(aggressive)
@@ -43,6 +47,8 @@ class ProFilesApplication : Application(), ImageLoaderFactory {
     override fun onLowMemory() {
         @Suppress("DEPRECATION")
         super.onLowMemory()
+        DirectoryCache.trimMemory(aggressive = true)
+        FileHashCache.trimMemory(aggressive = true)
         VideoThumbnailCache.trimMemory(aggressive = true)
         ApkIconCache.trimMemory(aggressive = true)
         PdfThumbnailCache.trimMemory(aggressive = true)

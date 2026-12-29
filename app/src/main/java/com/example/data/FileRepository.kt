@@ -26,9 +26,11 @@ import com.example.model.SortOption
 import com.example.model.StorageFolderStat
 import com.example.model.StorageSummary
 import com.example.model.ZipEntryNode
+import com.example.data.index.FileIndexRepository
 import com.example.util.AdvancedSearchUtils
 import com.example.util.EmulatorSampleFilesSeeder
 import com.example.util.FileIntents
+import com.example.util.VietnameseTextNormalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -42,7 +44,20 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 
-class FileRepository(private val context: Context) {
+class FileRepository internal constructor(
+    private val context: Context,
+    private val directoryLister: (File) -> Array<File>? = { it.listFiles() },
+    private val inputStreamOpener: (File) -> java.io.InputStream = { it.inputStream() },
+    private val outputStreamOpener: (File) -> java.io.OutputStream = { it.outputStream() },
+    private val moveRenamer: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) }
+) {
+    constructor(context: Context) : this(
+        context = context,
+        directoryLister = { it.listFiles() },
+        inputStreamOpener = { it.inputStream() },
+        outputStreamOpener = { it.outputStream() },
+        moveRenamer = { src, dst -> src.renameTo(dst) }
+    )
 
     private val duplicateAndJunkScanner by lazy {
         DuplicateAndJunkScanner(
@@ -53,9 +68,28 @@ class FileRepository(private val context: Context) {
         )
     }
 
+    internal val fileIndexRepository by lazy {
+        FileIndexRepository(
+            context = context,
+            isRestrictedSubdir = ::isRestrictedAndroidSubdir
+        )
+    }
+
+    suspend fun indexStorageRoot(
+        rootDirectory: File,
+        storageId: String = "primary"
+    ): FileIndexRepository.IndexStats = fileIndexRepository.indexDirectoryTree(
+        rootDirectory = rootDirectory,
+        storageId = storageId
+    )
+
+    suspend fun markIndexIncompleteFor(directory: File) {
+        fileIndexRepository.markCoveringRootsIncomplete(directory)
+    }
+
     fun hasAllFilesAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
+            runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
         } else {
             val root = Environment.getExternalStorageDirectory()
             root.exists() && root.canRead()
@@ -90,13 +124,18 @@ class FileRepository(private val context: Context) {
         return "Local Data"
     }
 
+    @Volatile
+    private var emulatorSamplesSeeded = false
+
     suspend fun seedEmulatorSamplesIfNeeded() = withContext(Dispatchers.IO) {
+        if (emulatorSamplesSeeded) return@withContext
         val primary = getPrimaryRoot()
         EmulatorSampleFilesSeeder.seedIfNeeded(primary)
         val personal = getPersonalSpaceRoot()
         if (personal.absolutePath != primary.absolutePath) {
             EmulatorSampleFilesSeeder.seedIfNeeded(personal)
         }
+        emulatorSamplesSeeded = true
     }
 
     suspend fun getStorageSummary(root: File, hasFullAccess: Boolean): StorageSummary =
@@ -279,35 +318,47 @@ class FileRepository(private val context: Context) {
         showHidden: Boolean
     ): ComprehensiveStorageAnalysis = withContext(Dispatchers.IO) {
         val summary = getStorageSummary(root, hasAllFilesAccess())
-        val overview = computeAnalyzeOverview(root, filter, summary, showHidden)
 
         if (filter == AnalyzeFilter.INTERNAL) {
-            val foldersDeferred = async(Dispatchers.IO) {
-                analyzeTopFolders(root, showHidden)
+            val needFallbackOverview = !hasAllFilesAccess()
+            val unified = runUnifiedInternalScan(
+                root = root,
+                showHidden = showHidden,
+                computeFallbackCategoryTotals = needFallbackOverview
+            )
+            val overview = if (needFallbackOverview) {
+                val known = unified.imgBytes + unified.audBytes + unified.vidBytes +
+                    unified.docBytes + unified.apkBytes + unified.otherBytes
+                AnalyzeOverviewBreakdown(
+                    imagesBytes = unified.imgBytes,
+                    audioBytes = unified.audBytes,
+                    videosBytes = unified.vidBytes,
+                    documentsBytes = unified.docBytes,
+                    appsBytes = unified.apkBytes,
+                    othersBytes = (summary.usedBytes - (unified.imgBytes + unified.audBytes +
+                        unified.vidBytes + unified.docBytes + unified.apkBytes))
+                        .coerceAtLeast(unified.otherBytes),
+                    totalStorageBytes = summary.totalBytes,
+                    usedStorageBytes = summary.usedBytes.coerceAtLeast(known)
+                )
+            } else {
+                computeAnalyzeOverview(root, filter, summary, showHidden)
             }
-            val scanDeferred = async(Dispatchers.IO) {
-                scanLargeRecentAndEmpty(root, showHidden)
-            }
-            val dupDeferred = async(Dispatchers.IO) {
-                scanDuplicateClusters(rootDirectory = root, showHidden = showHidden)
-            }
-            val folders = foldersDeferred.await()
-            val (largeFiles, recentFiles, emptyFolders) = scanDeferred.await()
-            val dupClusters = dupDeferred.await()
 
             ComprehensiveStorageAnalysis(
                 filter = filter,
                 overview = overview.copy(
                     filteredBytes = summary.usedBytes,
-                    filteredFileCount = largeFiles.size + recentFiles.size
+                    filteredFileCount = unified.largeFiles.size + unified.recentFiles.size
                 ),
-                folderStats = folders,
-                largeFiles = largeFiles,
-                recentFiles = recentFiles,
-                emptyFolders = emptyFolders,
-                duplicateClusters = dupClusters
+                folderStats = unified.folderStats,
+                largeFiles = unified.largeFiles,
+                recentFiles = unified.recentFiles,
+                emptyFolders = unified.emptyFolders,
+                duplicateClusters = unified.duplicateClusters
             )
         } else if (filter == AnalyzeFilter.DUPLICATES) {
+            val overview = computeAnalyzeOverview(root, filter, summary, showHidden)
             val dupClusters = scanDuplicateClusters(
                 rootDirectory = root,
                 showHidden = showHidden,
@@ -329,6 +380,7 @@ class FileRepository(private val context: Context) {
                 duplicateClusters = dupClusters
             )
         } else {
+            val overview = computeAnalyzeOverview(root, filter, summary, showHidden)
             val quickFilter = when (filter) {
                 AnalyzeFilter.PICTURES -> QuickFilter.IMAGES
                 AnalyzeFilter.MUSIC -> QuickFilter.AUDIO
@@ -494,34 +546,120 @@ class FileRepository(private val context: Context) {
         }.getOrDefault(0L)
     }
 
-    private suspend fun scanLargeRecentAndEmpty(
+    private data class UnifiedInternalScanResult(
+        val folderStats: List<StorageFolderStat>,
+        val largeFiles: List<FileItem>,
+        val recentFiles: List<FileItem>,
+        val emptyFolders: List<FileItem>,
+        val duplicateClusters: List<DuplicateCluster>,
+        val imgBytes: Long = 0L,
+        val audBytes: Long = 0L,
+        val vidBytes: Long = 0L,
+        val docBytes: Long = 0L,
+        val apkBytes: Long = 0L,
+        val otherBytes: Long = 0L
+    )
+
+    /**
+     * Single-pass BFS scan feeding Top Folder Stats, Large Files, Recent Files, Empty Folders,
+     * Duplicate File Candidates, and (when lacking All Files Access) Overview Category Totals.
+     */
+    private suspend fun runUnifiedInternalScan(
         root: File,
-        showHidden: Boolean
-    ): Triple<List<FileItem>, List<FileItem>, List<FileItem>> {
+        showHidden: Boolean,
+        computeFallbackCategoryTotals: Boolean
+    ): UnifiedInternalScanResult {
+        if (!root.exists() || !root.canRead()) {
+            return UnifiedInternalScanResult(
+                folderStats = emptyList(),
+                largeFiles = emptyList(),
+                recentFiles = emptyList(),
+                emptyFolders = emptyList(),
+                duplicateClusters = emptyList()
+            )
+        }
+
         val protectedTopFolders = setOf(
             "android", "dcim", "download", "downloads", "documents",
             "pictures", "music", "movies", "alarms", "notifications", "ringtones", "podcasts"
         )
         val largeThreshold = 10L * 1024L * 1024L // 10 MB
         val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L
+        val minDupBytes = 4_096L
+        val maxDupBytes = 2_000_000_000L
 
         val largeCandidates = ArrayList<FileItem>(64)
         val recentCandidates = ArrayList<FileItem>(64)
         val emptyCandidates = ArrayList<FileItem>(64)
+        val sizeBuckets = HashMap<Long, MutableList<File>>()
+        val seenDupPaths = HashSet<String>()
 
-        if (!root.exists() || !root.canRead()) {
-            return Triple(emptyList(), emptyList(), emptyList())
-        }
+        class TopFolderAcc(val name: String, val path: String, var bytes: Long = 0L, var count: Int = 0)
+        val topAccMap = LinkedHashMap<String, TopFolderAcc>()
+
+        var imgBytes = 0L
+        var audBytes = 0L
+        var vidBytes = 0L
+        var docBytes = 0L
+        var apkBytes = 0L
+        var otherBytes = 0L
 
         val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
-        val queue = ArrayDeque<File>()
-        queue.add(root)
-        var visitedDirs = 0
-        val maxDirs = 2200
+        val queue = ArrayDeque<Pair<File, TopFolderAcc?>>()
 
+        val rootChildren = root.listFiles() ?: emptyArray()
+        for (entry in rootChildren) {
+            currentCoroutineContext().ensureActive()
+            val name = entry.name
+            if (!showHidden && (name.startsWith(".") || entry.isHidden)) continue
+            if (isRestrictedAndroidSubdir(entry)) continue
+            val isDir = entry.isDirectory
+            val acc = TopFolderAcc(name = name, path = entry.absolutePath)
+            topAccMap[entry.absolutePath] = acc
+            if (isDir) {
+                if (entry.canRead()) {
+                    queue.add(entry to acc)
+                }
+            } else {
+                val length = entry.length()
+                val modified = entry.lastModified()
+                acc.bytes = length
+                acc.count = 1
+                if (computeFallbackCategoryTotals) {
+                    val ext = entry.extension.lowercase(Locale.ROOT)
+                    when (FileCategory.fromFile(false, ext, null)) {
+                        FileCategory.IMAGE -> imgBytes += length
+                        FileCategory.AUDIO -> audBytes += length
+                        FileCategory.VIDEO -> vidBytes += length
+                        FileCategory.DOCUMENT -> docBytes += length
+                        FileCategory.APK -> apkBytes += length
+                        else -> otherBytes += length
+                    }
+                }
+                if (length >= largeThreshold) {
+                    largeCandidates.add(entry.toFileItem(skipChildCount = true, precomputedIsDir = false, cachedName = name))
+                }
+                if (modified >= thirtyDaysAgo && length > 0L) {
+                    recentCandidates.add(entry.toFileItem(skipChildCount = true, precomputedIsDir = false, cachedName = name))
+                }
+                val lowerName = name.lowercase(Locale.ROOT)
+                if (length in minDupBytes..maxDupBytes &&
+                    lowerName != ".tepsach_trash" && lowerName != ".trash" && lowerName != ".trashes" &&
+                    entry.canWrite()
+                ) {
+                    val canonical = runCatching { entry.canonicalPath }.getOrDefault(entry.absolutePath)
+                    if (seenDupPaths.add(canonical)) {
+                        sizeBuckets.getOrPut(length) { mutableListOf() }.add(entry)
+                    }
+                }
+            }
+        }
+
+        var visitedDirs = 1
+        val maxDirs = 2_500
         while (queue.isNotEmpty() && visitedDirs < maxDirs) {
             currentCoroutineContext().ensureActive()
-            val dir = queue.removeFirst()
+            val (dir, topAcc) = queue.removeFirst()
             visitedDirs++
 
             val children = dir.listFiles() ?: continue
@@ -531,40 +669,78 @@ class FileRepository(private val context: Context) {
                 val isProtected = dir.parentFile?.canonicalPath == rootCanonical &&
                     dir.name.lowercase(Locale.ROOT) in protectedTopFolders
                 if (!isRoot && !isProtected && dir.canWrite() && (showHidden || !dir.name.startsWith("."))) {
-                    emptyCandidates.add(dir.toFileItem())
+                    emptyCandidates.add(dir.toFileItem(skipChildCount = true, precomputedIsDir = true))
                 }
                 continue
             }
 
             for (child in children) {
-                if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                currentCoroutineContext().ensureActive()
+                val name = child.name
+                val lowerName = name.lowercase(Locale.ROOT)
+                val isTrashDir = lowerName == ".tepsach_trash" || lowerName == ".trash" || lowerName == ".trashes"
+                if (!showHidden && (name.startsWith(".") || child.isHidden)) continue
                 if (isRestrictedAndroidSubdir(child)) continue
-                if (child.isDirectory) {
-                    if (child.canRead()) queue.add(child)
+
+                val isDir = child.isDirectory
+                if (topAcc != null) {
+                    topAcc.count++
+                }
+                if (isDir) {
+                    if (!isTrashDir && child.canRead()) {
+                        queue.add(child to topAcc)
+                    }
                 } else {
                     val length = child.length()
                     val modified = child.lastModified()
+                    if (topAcc != null) {
+                        topAcc.bytes += length
+                    }
+                    if (computeFallbackCategoryTotals) {
+                        val ext = child.extension.lowercase(Locale.ROOT)
+                        when (FileCategory.fromFile(false, ext, null)) {
+                            FileCategory.IMAGE -> imgBytes += length
+                            FileCategory.AUDIO -> audBytes += length
+                            FileCategory.VIDEO -> vidBytes += length
+                            FileCategory.DOCUMENT -> docBytes += length
+                            FileCategory.APK -> apkBytes += length
+                            else -> otherBytes += length
+                        }
+                    }
                     if (length >= largeThreshold) {
-                        largeCandidates.add(child.toFileItem())
+                        largeCandidates.add(child.toFileItem(skipChildCount = true, precomputedIsDir = false, cachedName = name))
                     }
                     if (modified >= thirtyDaysAgo && length > 0L) {
-                        recentCandidates.add(child.toFileItem())
+                        recentCandidates.add(child.toFileItem(skipChildCount = true, precomputedIsDir = false, cachedName = name))
+                    }
+                    if (length in minDupBytes..maxDupBytes && !isTrashDir && child.canWrite()) {
+                        val canonical = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
+                        if (seenDupPaths.add(canonical)) {
+                            sizeBuckets.getOrPut(length) { mutableListOf() }.add(child)
+                        }
                     }
                 }
             }
         }
 
-        val sortedLarge = largeCandidates
+        val duplicateClusters = duplicateAndJunkScanner.buildDuplicateClustersFromBuckets(sizeBuckets)
+        val folderStats = topAccMap.values
+            .map { StorageFolderStat(name = it.name, path = it.path, sizeBytes = it.bytes, itemCount = it.count) }
             .sortedByDescending { it.sizeBytes }
-            .take(60)
-        val sortedRecent = recentCandidates
-            .sortedByDescending { it.lastModified }
-            .take(60)
-        val sortedEmpty = emptyCandidates
-            .sortedBy { it.name.lowercase(Locale.ROOT) }
-            .take(150)
 
-        return Triple(sortedLarge, sortedRecent, sortedEmpty)
+        return UnifiedInternalScanResult(
+            folderStats = folderStats,
+            largeFiles = largeCandidates.sortedByDescending { it.sizeBytes }.take(60),
+            recentFiles = recentCandidates.sortedByDescending { it.lastModified }.take(60),
+            emptyFolders = emptyCandidates.sortedBy { it.name.lowercase(Locale.ROOT) }.take(150),
+            duplicateClusters = duplicateClusters,
+            imgBytes = imgBytes,
+            audBytes = audBytes,
+            vidBytes = vidBytes,
+            docBytes = docBytes,
+            apkBytes = apkBytes,
+            otherBytes = otherBytes
+        )
     }
 
     private fun calculateFolderSize(dir: File, maxDepth: Int, depth: Int = 0): Pair<Long, Int> {
@@ -601,24 +777,45 @@ class FileRepository(private val context: Context) {
         directory: File,
         showHidden: Boolean,
         sortOption: SortOption,
-        sortDirection: SortDirection
+        sortDirection: SortDirection,
+        forceRefresh: Boolean = false
     ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
-        runCatching {
-            if (!directory.exists()) {
-                throw IllegalStateException("Thư mục không tồn tại: ${directory.name}")
-            }
-            if (!directory.canRead()) {
-                throw SecurityException("Không có quyền đọc thư mục này.")
-            }
-            val rawFiles = directory.listFiles()?.toList().orEmpty()
-            val mapped = ArrayList<FileItem>(rawFiles.size)
-            for (file in rawFiles) {
-                currentCoroutineContext().ensureActive()
-                if (showHidden || (!file.isHidden && !file.name.startsWith("."))) {
-                    mapped.add(file.toFileItem())
+        try {
+            if (!forceRefresh) {
+                DirectoryCache.get(directory, showHidden)?.let { cached ->
+                    return@withContext Result.success(sortItems(cached, sortOption, sortDirection))
                 }
             }
-            sortItems(mapped, sortOption, sortDirection)
+            if (!directory.exists()) {
+                DirectoryCache.invalidateDirectory(directory.absolutePath)
+                return@withContext Result.failure(
+                    IllegalStateException("Thư mục không tồn tại: ${directory.name}")
+                )
+            }
+            if (!directory.canRead()) {
+                return@withContext Result.failure(
+                    SecurityException("Không có quyền đọc thư mục này.")
+                )
+            }
+            val rawFiles = directory.listFiles()
+            val mapped = if (rawFiles.isNullOrEmpty()) {
+                emptyList()
+            } else {
+                val list = ArrayList<FileItem>(rawFiles.size)
+                for (file in rawFiles) {
+                    currentCoroutineContext().ensureActive()
+                    val name = file.name
+                    if (!showHidden && (name.startsWith(".") || file.isHidden)) continue
+                    list.add(file.toFileItem(skipChildCount = true, cachedName = name))
+                }
+                list
+            }
+            DirectoryCache.put(directory, showHidden, mapped)
+            Result.success(sortItems(mapped, sortOption, sortDirection))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -629,13 +826,33 @@ class FileRepository(private val context: Context) {
         sortOption: SortOption,
         sortDirection: SortDirection,
         maxResults: Int = 250,
-        filterConfig: SearchFilterConfig = SearchFilterConfig()
+        filterConfig: SearchFilterConfig = SearchFilterConfig(),
+        useIndex: Boolean = true
     ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val cleanQuery = query.trim().lowercase(Locale.ROOT)
-            if (cleanQuery.isBlank() && !filterConfig.hasActiveFilter) return@runCatching emptyList()
+            if (cleanQuery.isBlank() && !filterConfig.hasActiveFilter) {
+                return@withContext Result.success(emptyList())
+            }
 
+            // Fast path: Room FTS4 index (supports Vietnamese with/without diacritics).
+            if (useIndex && !filterConfig.searchInContent) {
+                val indexedResults = fileIndexRepository.searchIndexed(
+                    rootDirectory = rootDirectory,
+                    query = query,
+                    showHidden = showHidden,
+                    filterConfig = filterConfig,
+                    limit = maxResults
+                )
+                if (indexedResults != null) {
+                    return@withContext Result.success(sortItems(indexedResults, sortOption, sortDirection))
+                }
+            }
+
+            // Direct filesystem fallback (always available even before indexing finishes).
+            val normalizedQuery = VietnameseTextNormalizer.normalize(cleanQuery)
             val nowMillis = System.currentTimeMillis()
+            val needContentScan = filterConfig.searchInContent && cleanQuery.isNotEmpty()
             val results = mutableListOf<FileItem>()
             val queue = ArrayDeque<File>()
             queue.add(rootDirectory)
@@ -649,19 +866,41 @@ class FileRepository(private val context: Context) {
                 val children = current.listFiles() ?: continue
                 for (child in children) {
                     currentCoroutineContext().ensureActive()
-                    if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                    val name = child.name
+                    if (!showHidden && (name.startsWith(".") || child.isHidden)) continue
                     if (isRestrictedAndroidSubdir(child)) continue
-                    val item = child.toFileItem()
-                    if (AdvancedSearchUtils.matchesItem(child, item, cleanQuery, filterConfig, nowMillis)) {
-                        results.add(item)
-                        if (results.size >= maxResults) break
+
+                    val isDir = child.isDirectory
+                    // Fast reject by normalized filename before allocating FileItem or reading metadata.
+                    val nameMatches = normalizedQuery.isEmpty() ||
+                        VietnameseTextNormalizer.normalize(name).contains(normalizedQuery)
+                    val shouldInspectItem = nameMatches || needContentScan
+                    if (shouldInspectItem) {
+                        val item = child.toFileItem(
+                            skipChildCount = true,
+                            precomputedIsDir = isDir,
+                            cachedName = name
+                        )
+                        val matched = if (nameMatches) {
+                            AdvancedSearchUtils.matchesMetadataFilters(item, filterConfig, nowMillis)
+                        } else {
+                            AdvancedSearchUtils.matchesItem(child, item, cleanQuery, filterConfig, nowMillis)
+                        }
+                        if (matched) {
+                            results.add(item)
+                            if (results.size >= maxResults) break
+                        }
                     }
-                    if (child.isDirectory && child.canRead()) {
+                    if (isDir && child.canRead()) {
                         queue.add(child)
                     }
                 }
             }
-            sortItems(results, sortOption, sortDirection)
+            Result.success(sortItems(results, sortOption, sortDirection))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -712,7 +951,7 @@ class FileRepository(private val context: Context) {
                     if (child.isDirectory) {
                         if (child.canRead()) queue.add(child)
                     } else {
-                        val item = child.toFileItem()
+                        val item = child.toFileItem(skipChildCount = true, precomputedIsDir = false)
                         if (item.category == targetCategory) {
                             results.add(item)
                             if (results.size >= maxResults) break
@@ -721,7 +960,7 @@ class FileRepository(private val context: Context) {
                 }
             }
             sortItems(results, sortOption, sortDirection)
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     @Suppress("DEPRECATION")
@@ -817,17 +1056,18 @@ class FileRepository(private val context: Context) {
                 while (cursor.moveToNext() && results.size < maxResults) {
                     val path = if (dataCol >= 0) cursor.getString(dataCol) else null
                     if (path.isNullOrBlank()) continue
-                    val file = File(path)
-                    if (!file.exists() || file.isDirectory) continue
-                    val name = (if (nameCol >= 0) cursor.getString(nameCol) else null) ?: file.name
-                    val isHidden = file.isHidden || name.startsWith(".")
+                    val lastSlash = path.lastIndexOf('/')
+                    val fallbackName = if (lastSlash >= 0) path.substring(lastSlash + 1) else path
+                    val name = (if (nameCol >= 0) cursor.getString(nameCol) else null) ?: fallbackName
+                    val isHidden = name.startsWith(".") || path.contains("/.")
                     if (!showHidden && isHidden) continue
-                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else file.length()
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                    if (size <= 0L) continue
                     val dateSec = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
-                    val modifiedMillis = if (dateSec > 0L) dateSec * 1000L else file.lastModified()
+                    val modifiedMillis = if (dateSec > 0L) dateSec * 1000L else 0L
                     val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                     val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)
-                        ?: FileIntents.resolveMimeType(file)
+                        ?: FileIntents.resolveMimeType(isDirectory = false, extensionLower = ext)
 
                     results.add(
                         FileItem(
@@ -842,8 +1082,8 @@ class FileRepository(private val context: Context) {
                             category = category,
                             isHidden = isHidden,
                             canRead = true,
-                            canWrite = file.canWrite(),
-                            permissionsLabel = if (file.canWrite()) "-rw" else "-r-"
+                            canWrite = true,
+                            permissionsLabel = "-rw"
                         )
                     )
                 }
@@ -952,9 +1192,13 @@ class FileRepository(private val context: Context) {
             if (newDir.exists()) {
                 throw IllegalStateException("Thư mục \"$name\" đã tồn tại.")
             }
+            val parentMtimeBefore = parent.lastModified()
             if (!newDir.mkdirs()) {
                 throw IllegalStateException("Không thể tạo thư mục \"$name\". Kiểm tra quyền ghi.")
             }
+            DirectoryCache.invalidateDirectory(parent.absolutePath)
+            fileIndexRepository.upsertFile(newDir)
+            fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, parentMtimeBefore)
             newDir
         }
     }
@@ -969,7 +1213,11 @@ class FileRepository(private val context: Context) {
                 if (newFile.exists()) {
                     throw IllegalStateException("Tệp \"$finalName\" đã tồn tại.")
                 }
+                val parentMtimeBefore = parent.lastModified()
                 newFile.writeText(content)
+                DirectoryCache.invalidateDirectory(parent.absolutePath)
+                fileIndexRepository.upsertFile(newFile)
+                fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, parentMtimeBefore)
                 newFile
             }
         }
@@ -984,8 +1232,19 @@ class FileRepository(private val context: Context) {
             if (destination.exists()) {
                 throw IllegalStateException("Tên \"$newName\" đã được sử dụng.")
             }
+            val parentMtimeBefore = parent.lastModified()
             if (!source.renameTo(destination)) {
                 throw IllegalStateException("Đổi tên thất bại. Kiểm tra quyền truy cập tệp.")
+            }
+            DirectoryCache.invalidateSubtree(source.absolutePath)
+            DirectoryCache.invalidateDirectory(parent.absolutePath)
+            FileHashCache.invalidateSubtree(source.absolutePath)
+            fileIndexRepository.removeSubtree(source.absolutePath)
+            val indexedOk = fileIndexRepository.upsertSubtree(destination)
+            if (indexedOk) {
+                fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, parentMtimeBefore)
+            } else {
+                fileIndexRepository.markCoveringRootsIncomplete(parent)
             }
             destination
         }
@@ -995,17 +1254,30 @@ class FileRepository(private val context: Context) {
         runCatching {
             val trashDir = getTrashDirectory()
             var movedCount = 0
+            val affectedParents = LinkedHashMap<String, Pair<File, Long>>()
             for (path in paths) {
                 currentCoroutineContext().ensureActive()
                 val source = File(path)
                 if (!source.exists()) continue
+                val parentDir = source.parentFile
+                val parentMtimeBefore = parentDir?.lastModified() ?: 0L
                 if (source.canonicalPath.startsWith(trashDir.canonicalPath)) {
-                    if (source.deleteRecursively()) movedCount++
+                    if (source.deleteRecursively()) {
+                        movedCount++
+                        DirectoryCache.invalidateSubtree(source.absolutePath)
+                        FileHashCache.invalidateSubtree(source.absolutePath)
+                        fileIndexRepository.removeSubtree(source.absolutePath)
+                    }
                     continue
                 }
                 val target = resolveUniqueTarget(trashDir, source.name)
                 if (source.renameTo(target)) {
                     movedCount++
+                    DirectoryCache.invalidateSubtree(source.absolutePath)
+                    DirectoryCache.invalidateDirectory(trashDir.absolutePath)
+                    FileHashCache.invalidateSubtree(source.absolutePath)
+                    fileIndexRepository.removeSubtree(source.absolutePath)
+                    parentDir?.let { affectedParents.putIfAbsent(it.absolutePath, it to parentMtimeBefore) }
                 } else {
                     val copied = if (source.isDirectory) {
                         source.copyRecursively(target, overwrite = false)
@@ -1014,31 +1286,49 @@ class FileRepository(private val context: Context) {
                     }
                     if (copied && source.deleteRecursively()) {
                         movedCount++
+                        DirectoryCache.invalidateSubtree(source.absolutePath)
+                        DirectoryCache.invalidateDirectory(trashDir.absolutePath)
+                        FileHashCache.invalidateSubtree(source.absolutePath)
+                        fileIndexRepository.removeSubtree(source.absolutePath)
+                        parentDir?.let { affectedParents.putIfAbsent(it.absolutePath, it to parentMtimeBefore) }
                     }
                 }
+            }
+            affectedParents.values.forEach { (parent, mtimeBefore) ->
+                fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, mtimeBefore)
             }
             if (movedCount == 0 && paths.isNotEmpty()) {
                 throw IllegalStateException("Không thể chuyển vào Thùng rác. Kiểm tra quyền ghi.")
             }
             movedCount
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun deleteFilesPermanently(paths: Collection<String>): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             var deletedCount = 0
+            val affectedParents = LinkedHashMap<String, Pair<File, Long>>()
             for (path in paths) {
                 currentCoroutineContext().ensureActive()
                 val target = File(path)
+                val parentDir = target.parentFile
+                val parentMtimeBefore = parentDir?.lastModified() ?: 0L
                 if (target.exists() && target.deleteRecursively()) {
                     deletedCount++
+                    DirectoryCache.invalidateSubtree(target.absolutePath)
+                    FileHashCache.invalidateSubtree(target.absolutePath)
+                    fileIndexRepository.removeSubtree(target.absolutePath)
+                    parentDir?.let { affectedParents.putIfAbsent(it.absolutePath, it to parentMtimeBefore) }
                 }
+            }
+            affectedParents.values.forEach { (parent, mtimeBefore) ->
+                fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, mtimeBefore)
             }
             if (deletedCount == 0 && paths.isNotEmpty()) {
                 throw IllegalStateException("Không thể xóa tệp đã chọn. Kiểm tra quyền ghi.")
             }
             deletedCount
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun emptyTrash(): Result<Int> = withContext(Dispatchers.IO) {
@@ -1049,6 +1339,7 @@ class FileRepository(private val context: Context) {
             for (item in items) {
                 if (item.deleteRecursively()) deleted++
             }
+            DirectoryCache.invalidateSubtree(trashDir.absolutePath)
             deleted
         }
     }
@@ -1109,14 +1400,20 @@ class FileRepository(private val context: Context) {
                 "Thư mục đích không hợp lệ."
             }
             val destCanonical = destinationDir.canonicalPath
+            val destMtimeBefore = destinationDir.lastModified()
             val actionTitle = if (operation == ClipboardOperation.COPY) "Đang sao chép..." else "Đang di chuyển..."
 
+            val destDevId = runCatching { android.system.Os.stat(destinationDir.absolutePath).st_dev }.getOrNull()
             var totalBytes = 0L
             var totalItems = 0
             fun measureSource(file: File) {
                 if (!file.exists()) return
                 if (file.isDirectory) {
-                    file.listFiles()?.forEach { measureSource(it) }
+                    val children = directoryLister(file)
+                        ?: throw IllegalStateException("Không thể đọc thư mục \"${file.name}\".")
+                    for (child in children) {
+                        measureSource(child)
+                    }
                 } else {
                     totalBytes += file.length().coerceAtLeast(0L)
                 }
@@ -1125,7 +1422,12 @@ class FileRepository(private val context: Context) {
                 val f = File(path)
                 if (f.exists()) {
                     totalItems++
-                    measureSource(f)
+                    val isSameDeviceMove = operation == ClipboardOperation.MOVE &&
+                        destDevId != null &&
+                        runCatching { android.system.Os.stat(f.absolutePath).st_dev == destDevId }.getOrDefault(false)
+                    if (!isSameDeviceMove) {
+                        measureSource(f)
+                    }
                 }
             }
 
@@ -1134,7 +1436,7 @@ class FileRepository(private val context: Context) {
             var processedCount = 0
             var skippedCount = 0
             var lastReportMs = 0L
-            val buffer = ByteArray(64 * 1024)
+            val buffer = ByteArray(128 * 1024)
             val ctx = currentCoroutineContext()
 
             fun reportProgress(currentName: String, force: Boolean = false) {
@@ -1158,10 +1460,14 @@ class FileRepository(private val context: Context) {
             }
 
             fun copySingleFileStreaming(srcFile: File, dstFile: File) {
+                val existedBefore = dstFile.exists()
+                var createdFile = false
                 dstFile.parentFile?.mkdirs()
                 try {
-                    BufferedInputStream(srcFile.inputStream(), buffer.size).use { input ->
-                        BufferedOutputStream(dstFile.outputStream(), buffer.size).use { output ->
+                    inputStreamOpener(srcFile).use { rawIn ->
+                        val input = BufferedInputStream(rawIn, buffer.size)
+                        createdFile = !existedBefore
+                        BufferedOutputStream(outputStreamOpener(dstFile), buffer.size).use { output ->
                             var read: Int
                             while (input.read(buffer).also { read = it } != -1) {
                                 ctx.ensureActive()
@@ -1171,23 +1477,62 @@ class FileRepository(private val context: Context) {
                             }
                         }
                     }
-                } catch (ce: CancellationException) {
-                    runCatching { dstFile.delete() }
-                    throw ce
+                } catch (t: Throwable) {
+                    if (createdFile) {
+                        runCatching { dstFile.delete() }
+                    }
+                    throw t
                 }
             }
 
             fun copyRecursivelyStreaming(src: File, dst: File) {
                 ctx.ensureActive()
                 if (src.isDirectory) {
-                    if (!dst.exists()) dst.mkdirs()
-                    src.listFiles()?.forEach { child ->
-                        copyRecursivelyStreaming(child, File(dst, child.name))
+                    val createdDir = if (!dst.exists()) {
+                        if (!dst.mkdirs()) {
+                            throw IllegalStateException("Không thể tạo thư mục đích \"${dst.name}\".")
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                    try {
+                        val children = directoryLister(src)
+                            ?: throw IllegalStateException("Không thể đọc thư mục \"${src.name}\".")
+                        for (child in children) {
+                            copyRecursivelyStreaming(child, File(dst, child.name))
+                        }
+                    } catch (t: Throwable) {
+                        if (createdDir) {
+                            runCatching { dst.deleteRecursively() }
+                        }
+                        throw t
                     }
                 } else {
                     copySingleFileStreaming(src, dst)
                 }
             }
+
+            fun replaceSafelyWithTemp(staging: File, finalTarget: File) {
+                val backup = File(finalTarget.parentFile ?: destinationDir, ".tmp_old_${UUID.randomUUID()}")
+                val hadExisting = finalTarget.exists()
+                if (hadExisting && !finalTarget.renameTo(backup)) {
+                    throw IllegalStateException("Không thể ghi đè \"${finalTarget.name}\".")
+                }
+                if (!staging.renameTo(finalTarget)) {
+                    if (hadExisting && backup.exists()) {
+                        backup.renameTo(finalTarget)
+                    }
+                    throw IllegalStateException("Không thể hoàn tất ghi đè \"${finalTarget.name}\".")
+                }
+                if (hadExisting && backup.exists()) {
+                    backup.deleteRecursively()
+                }
+            }
+
+            val actualTargets = mutableListOf<Pair<File, Boolean>>()
+            val movedSources = mutableListOf<File>()
+            val movedParentMtimesBefore = LinkedHashMap<String, Pair<File, Long>>()
 
             reportProgress(sourcePaths.firstOrNull()?.let { File(it).name }.orEmpty(), force = true)
 
@@ -1208,45 +1553,160 @@ class FileRepository(private val context: Context) {
 
                 val directTarget = File(destinationDir, source.name)
                 val resolution = conflictOverrides[source.absolutePath] ?: defaultConflictResolution
+                val needsSafeOverwrite: Boolean
 
                 val targetFile: File = if (directTarget.exists()) {
-                    val isSameFile = runCatching { directTarget.canonicalPath == sourceCanonical }.getOrDefault(false)
+                    val targetCanonical = directTarget.canonicalPath
+                    val isSameFile = targetCanonical == sourceCanonical
+                    val sourceInsideTarget = sourceCanonical.startsWith("$targetCanonical${File.separator}")
                     when {
                         resolution == ConflictResolution.SKIP -> {
                             skippedCount++
                             continue
                         }
+                        resolution == ConflictResolution.OVERWRITE && sourceInsideTarget -> {
+                            throw IllegalStateException(
+                                "Không thể ghi đè \"${directTarget.name}\" vì nguồn nằm bên trong thư mục đích."
+                            )
+                        }
                         resolution == ConflictResolution.OVERWRITE && !isSameFile -> {
-                            if (!directTarget.deleteRecursively()) {
-                                throw IllegalStateException("Không thể ghi đè \"${directTarget.name}\".")
-                            }
+                            needsSafeOverwrite = true
                             directTarget
                         }
-                        else -> resolveUniqueTarget(destinationDir, source.name)
+                        else -> {
+                            needsSafeOverwrite = false
+                            resolveUniqueTarget(destinationDir, source.name)
+                        }
                     }
                 } else {
+                    needsSafeOverwrite = false
                     directTarget
                 }
 
                 reportProgress(source.name, force = true)
                 when (operation) {
                     ClipboardOperation.COPY -> {
-                        copyRecursivelyStreaming(source, targetFile)
+                        if (needsSafeOverwrite) {
+                            val staging = File(destinationDir, ".tmp_paste_${UUID.randomUUID()}")
+                            try {
+                                copyRecursivelyStreaming(source, staging)
+                                replaceSafelyWithTemp(staging, targetFile)
+                            } catch (t: Throwable) {
+                                runCatching { staging.deleteRecursively() }
+                                throw t
+                            }
+                        } else {
+                            val existedBefore = targetFile.exists()
+                            try {
+                                copyRecursivelyStreaming(source, targetFile)
+                            } catch (t: Throwable) {
+                                if (!existedBefore) {
+                                    runCatching { targetFile.deleteRecursively() }
+                                }
+                                throw t
+                            }
+                        }
+                        actualTargets.add(targetFile to needsSafeOverwrite)
                         processedCount++
                     }
 
                     ClipboardOperation.MOVE -> {
-                        val movedDirectly = source.renameTo(targetFile)
-                        if (movedDirectly) {
-                            bytesProcessed += if (targetFile.isDirectory) 0L else targetFile.length()
-                            processedCount++
-                            reportProgress(source.name, force = true)
-                        } else {
-                            copyRecursivelyStreaming(source, targetFile)
-                            if (source.deleteRecursively()) {
+                        val srcParent = source.parentFile
+                        val srcParentMtimeBefore = srcParent?.lastModified() ?: 0L
+                        if (needsSafeOverwrite) {
+                            // Try atomic move via backup swap first when on same filesystem.
+                            val backup = File(destinationDir, ".tmp_old_${UUID.randomUUID()}")
+                            val backedUp = targetFile.renameTo(backup)
+                            if (backedUp && moveRenamer(source, targetFile)) {
+                                backup.deleteRecursively()
+                                bytesProcessed += if (targetFile.isDirectory) 0L else targetFile.length()
                                 processedCount++
+                                movedSources.add(source)
+                                srcParent?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to srcParentMtimeBefore) }
+                                actualTargets.add(targetFile to true)
+                                reportProgress(source.name, force = true)
+                            } else {
+                                if (backedUp && backup.exists() && !targetFile.exists()) {
+                                    backup.renameTo(targetFile)
+                                }
+                                val staging = File(destinationDir, ".tmp_paste_${UUID.randomUUID()}")
+                                try {
+                                    copyRecursivelyStreaming(source, staging)
+                                    replaceSafelyWithTemp(staging, targetFile)
+                                    actualTargets.add(targetFile to true)
+                                    if (source.deleteRecursively()) {
+                                        processedCount++
+                                        movedSources.add(source)
+                                        srcParent?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to srcParentMtimeBefore) }
+                                    }
+                                } catch (t: Throwable) {
+                                    runCatching { staging.deleteRecursively() }
+                                    throw t
+                                }
+                            }
+                        } else {
+                            val movedDirectly = moveRenamer(source, targetFile)
+                            if (movedDirectly) {
+                                bytesProcessed += if (targetFile.isDirectory) 0L else targetFile.length()
+                                processedCount++
+                                movedSources.add(source)
+                                srcParent?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to srcParentMtimeBefore) }
+                                actualTargets.add(targetFile to false)
+                                reportProgress(source.name, force = true)
+                            } else {
+                                val existedBefore = targetFile.exists()
+                                try {
+                                    copyRecursivelyStreaming(source, targetFile)
+                                } catch (t: Throwable) {
+                                    if (!existedBefore) {
+                                        runCatching { targetFile.deleteRecursively() }
+                                    }
+                                    throw t
+                                }
+                                actualTargets.add(targetFile to false)
+                                if (source.deleteRecursively()) {
+                                    processedCount++
+                                    movedSources.add(source)
+                                    srcParent?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to srcParentMtimeBefore) }
+                                }
                             }
                         }
+                    }
+                }
+            }
+
+            DirectoryCache.invalidateDirectory(destinationDir.absolutePath)
+            FileHashCache.invalidateSubtree(destinationDir.absolutePath)
+            if (operation == ClipboardOperation.MOVE) {
+                movedSources.forEach { moved ->
+                    DirectoryCache.invalidateSubtree(moved.absolutePath)
+                    FileHashCache.invalidateSubtree(moved.absolutePath)
+                    fileIndexRepository.removeSubtree(moved.absolutePath)
+                }
+            }
+            var allTargetsIndexed = true
+            for ((actualTarget, overwritten) in actualTargets) {
+                if (overwritten) {
+                    fileIndexRepository.removeSubtree(actualTarget.absolutePath)
+                }
+                if (actualTarget.exists()) {
+                    if (!fileIndexRepository.upsertSubtree(actualTarget)) {
+                        allTargetsIndexed = false
+                    }
+                }
+            }
+            if (actualTargets.isNotEmpty() || movedSources.isNotEmpty()) {
+                if (allTargetsIndexed) {
+                    fileIndexRepository.syncDirectoryStampOrMarkIncomplete(destinationDir, destMtimeBefore)
+                    movedParentMtimesBefore.values.forEach { (parent, mtimeBefore) ->
+                        if (parent.canonicalPath != destCanonical) {
+                            fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, mtimeBefore)
+                        }
+                    }
+                } else {
+                    fileIndexRepository.markCoveringRootsIncomplete(destinationDir)
+                    movedParentMtimesBefore.values.forEach { (parent, _) ->
+                        fileIndexRepository.markCoveringRootsIncomplete(parent)
                     }
                 }
             }
@@ -1256,7 +1716,7 @@ class FileRepository(private val context: Context) {
                 skippedCount = skippedCount,
                 destinationPath = destinationDir.absolutePath
             )
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun readTextPreview(file: File, maxBytes: Int = 128 * 1024): Result<String> =
@@ -1289,6 +1749,10 @@ class FileRepository(private val context: Context) {
                     "Không có quyền ghi đè tệp này."
                 }
                 file.writeText(content)
+                DirectoryCache.invalidatePathAndParent(file.absolutePath)
+                FileHashCache.invalidatePath(file.absolutePath)
+                fileIndexRepository.upsertFile(file)
+                Unit
             }
         }
 
@@ -1306,7 +1770,18 @@ class FileRepository(private val context: Context) {
     )
 
     suspend fun cleanJunkPaths(paths: Collection<String>): Result<Pair<Int, Long>> =
-        duplicateAndJunkScanner.cleanJunkPaths(paths)
+        duplicateAndJunkScanner.cleanJunkPaths(paths).onSuccess {
+            val parents = LinkedHashSet<String>()
+            paths.forEach {
+                DirectoryCache.invalidateSubtree(it)
+                FileHashCache.invalidateSubtree(it)
+                fileIndexRepository.removeSubtree(it)
+                File(it).parentFile?.absolutePath?.let(parents::add)
+            }
+            parents.forEach { parentPath ->
+                fileIndexRepository.markCoveringRootsIncomplete(File(parentPath))
+            }
+        }
 
     suspend fun scanDuplicateClusters(
         rootDirectory: File,
@@ -1358,7 +1833,7 @@ class FileRepository(private val context: Context) {
         return normalized.endsWith("/Android/data") || normalized.endsWith("/Android/obb")
     }
 
-    private fun sortItems(
+    internal fun sortItems(
         items: List<FileItem>,
         sortOption: SortOption,
         sortDirection: SortDirection
@@ -1394,7 +1869,12 @@ class FileRepository(private val context: Context) {
             resolveUniqueTarget = ::resolveUniqueTarget,
             selectedEntryNames = selectedEntryNames,
             onProgress = onProgress
-        )
+        ).onSuccess {
+            DirectoryCache.invalidateSubtree(destinationDir.absolutePath)
+            fileIndexRepository.markCoveringRootsIncomplete(destinationDir)
+        }.onFailure {
+            fileIndexRepository.markCoveringRootsIncomplete(destinationDir)
+        }
 
     suspend fun extractZipEntryForPreview(
         zipFile: File,
@@ -1411,15 +1891,23 @@ class FileRepository(private val context: Context) {
         rawZipName: String,
         destinationDir: File,
         onProgress: ((FileOperationProgress) -> Unit)? = null
-    ): Result<File> =
-        ZipArchiveHelper.compressToZip(
+    ): Result<File> {
+        val destMtimeBefore = destinationDir.lastModified()
+        return ZipArchiveHelper.compressToZip(
             sourcePaths = sourcePaths,
             rawZipName = rawZipName,
             destinationDir = destinationDir,
             validateFileName = ::validateFileName,
             resolveUniqueTarget = ::resolveUniqueTarget,
             onProgress = onProgress
-        )
+        ).onSuccess { outZip ->
+            DirectoryCache.invalidateDirectory(destinationDir.absolutePath)
+            fileIndexRepository.upsertFile(outZip)
+            fileIndexRepository.syncDirectoryStampOrMarkIncomplete(destinationDir, destMtimeBefore)
+        }.onFailure {
+            fileIndexRepository.markCoveringRootsIncomplete(destinationDir)
+        }
+    }
 
     suspend fun batchRenameFiles(renamePairs: List<Pair<String, String>>): Result<Int> =
         withContext(Dispatchers.IO) {
@@ -1433,6 +1921,13 @@ class FileRepository(private val context: Context) {
                     val target = File(parent, validNew)
                     verifyInsideDirectory(parent, target)
                     Triple(src, File(parent, ".tmp_batch_${UUID.randomUUID()}"), target)
+                }
+
+                val parentMtimesBefore = LinkedHashMap<String, Pair<File, Long>>()
+                activePairs.forEach { (src, _, _) ->
+                    src.parentFile?.let { parent ->
+                        parentMtimesBefore.putIfAbsent(parent.absolutePath, parent to parent.lastModified())
+                    }
                 }
 
                 val movedToTemp = mutableListOf<Triple<File, File, File>>()
@@ -1449,6 +1944,27 @@ class FileRepository(private val context: Context) {
                         check(temp.renameTo(target)) { "Không thể hoàn tất tên ${target.name}" }
                         count++
                     }
+                    activePairs.forEach { (src, _, target) ->
+                        DirectoryCache.invalidateSubtree(src.absolutePath)
+                        DirectoryCache.invalidateSubtree(target.absolutePath)
+                        FileHashCache.invalidateSubtree(src.absolutePath)
+                        FileHashCache.invalidateSubtree(target.absolutePath)
+                        fileIndexRepository.removeSubtree(src.absolutePath)
+                    }
+                    val incompleteParents = HashSet<String>()
+                    activePairs.forEach { (_, _, target) ->
+                        if (!fileIndexRepository.upsertSubtree(target)) {
+                            target.parentFile?.absolutePath?.let(incompleteParents::add)
+                        }
+                    }
+                    parentMtimesBefore.forEach { (parentPath, pair) ->
+                        val (parent, mtimeBefore) = pair
+                        if (parentPath in incompleteParents) {
+                            fileIndexRepository.markCoveringRootsIncomplete(parent)
+                        } else {
+                            fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, mtimeBefore)
+                        }
+                    }
                     count
                 } catch (t: Throwable) {
                     movedToTemp.forEach { (src, temp, _) ->
@@ -1458,27 +1974,39 @@ class FileRepository(private val context: Context) {
                     }
                     throw t
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
-    fun buildFileItem(path: String): FileItem? {
+    fun buildFileItem(path: String, includeChildCount: Boolean = true): FileItem? {
         val file = File(path)
-        return if (file.exists()) file.toFileItem() else null
+        return if (file.exists()) file.toFileItem(skipChildCount = !includeChildCount) else null
     }
 
-    private fun File.toFileItem(): FileItem {
-        val isDir = isDirectory
-        val ext = if (isDir) "" else extension.lowercase(Locale.ROOT)
-        val mime = FileIntents.resolveMimeType(this)
-        val children = if (isDir && canRead()) list()?.size ?: 0 else 0
-        val permLabel = buildString {
+    private fun File.toFileItem(
+        skipChildCount: Boolean = true,
+        precomputedIsDir: Boolean? = null,
+        cachedName: String? = null
+    ): FileItem {
+        val isDir = precomputedIsDir ?: isDirectory
+        val rawName = cachedName ?: name
+        val readable = canRead()
+        val writable = canWrite()
+        val ext = if (isDir) "" else rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val mime = FileIntents.resolveMimeType(isDir, ext)
+        val children = when {
+            !isDir -> 0
+            skipChildCount -> -1
+            readable -> list()?.size ?: 0
+            else -> 0
+        }
+        val permLabel = buildString(3) {
             append(if (isDir) 'd' else '-')
-            append(if (canRead()) 'r' else '-')
-            append(if (canWrite()) 'w' else '-')
+            append(if (readable) 'r' else '-')
+            append(if (writable) 'w' else '-')
         }
         return FileItem(
             path = absolutePath,
-            name = name.ifBlank { absolutePath },
+            name = rawName.ifBlank { absolutePath },
             isDirectory = isDir,
             sizeBytes = if (isDir) 0L else length(),
             lastModified = lastModified(),
@@ -1486,9 +2014,9 @@ class FileRepository(private val context: Context) {
             extension = ext,
             mimeType = mime,
             category = FileCategory.fromFile(isDir, ext, mime),
-            isHidden = isHidden || name.startsWith("."),
-            canRead = canRead(),
-            canWrite = canWrite(),
+            isHidden = rawName.startsWith(".") || isHidden,
+            canRead = readable,
+            canWrite = writable,
             permissionsLabel = permLabel
         )
     }

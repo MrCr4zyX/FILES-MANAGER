@@ -98,6 +98,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import com.example.util.WallpaperImageOptimizer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -165,7 +167,14 @@ fun BuiltInAudioPlayerScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val audioState by AudioPlaybackController.state.collectAsStateWithLifecycle()
+    val audioMetaFlow = remember {
+        AudioPlaybackController.state
+            .map { it.copy(positionMs = 0) }
+            .distinctUntilChanged()
+    }
+    val audioState by audioMetaFlow.collectAsStateWithLifecycle(
+        initialValue = AudioPlaybackController.state.value.copy(positionMs = 0)
+    )
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
 
     // Request POST_NOTIFICATIONS on Android 13+ so background notification controls appear
@@ -680,10 +689,22 @@ private fun PlayingTabPage(
     val lyricsListState = rememberLazyListState()
     val speedOptions = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f) }
 
-    val shownPositionMs = if (isSeeking) seekPreviewMs else audioState.positionMs
     val durationMs = audioState.durationMs
-    val activeLyricIdx = remember(audioState.lyricsLines, shownPositionMs) {
-        LrcParser.findActiveLineIndex(audioState.lyricsLines, shownPositionMs)
+    val lyricIdxFlow = remember(audioState.lyricsLines) {
+        AudioPlaybackController.state
+            .map { LrcParser.findActiveLineIndex(audioState.lyricsLines, it.positionMs) }
+            .distinctUntilChanged()
+    }
+    val playbackLyricIdx by lyricIdxFlow.collectAsStateWithLifecycle(
+        initialValue = LrcParser.findActiveLineIndex(
+            audioState.lyricsLines,
+            AudioPlaybackController.state.value.positionMs
+        )
+    )
+    val activeLyricIdx = if (isSeeking) {
+        LrcParser.findActiveLineIndex(audioState.lyricsLines, seekPreviewMs)
+    } else {
+        playbackLyricIdx
     }
 
     LaunchedEffect(activeLyricIdx, showLyrics) {
@@ -1113,56 +1134,20 @@ private fun PlayingTabPage(
             }
         }
 
-        // Scrubber slider with timestamps directly underneath on left & right (matching screenshot 1)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(top = 2.dp)
-        ) {
-            Slider(
-                value = if (durationMs > 0) shownPositionMs.coerceIn(0, durationMs).toFloat() else 0f,
-                onValueChange = {
-                    isSeeking = true
-                    seekPreviewMs = it.toInt()
-                },
-                onValueChangeFinished = {
-                    AudioPlaybackController.seekTo(seekPreviewMs)
-                    isSeeking = false
-                },
-                valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
-                colors = SliderDefaults.colors(
-                    thumbColor = Color(0xFF3B82F6),
-                    activeTrackColor = Color(0xFF3B82F6),
-                    inactiveTrackColor = Color.White.copy(alpha = 0.30f)
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = formatAudioTime(shownPositionMs),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp
-                    ),
-                    color = Color.White.copy(alpha = 0.78f)
-                )
-                Text(
-                    text = formatAudioTime(durationMs),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp
-                    ),
-                    color = Color.White.copy(alpha = 0.78f)
-                )
+        // Isolated scrubber so 250ms positionMs ticks never recompose the rest of the player screen.
+        AudioPlaybackScrubber(
+            durationMs = durationMs,
+            isSeeking = isSeeking,
+            seekPreviewMs = seekPreviewMs,
+            onSeekPreviewChange = {
+                isSeeking = true
+                seekPreviewMs = it
+            },
+            onSeekCommit = {
+                AudioPlaybackController.seekTo(seekPreviewMs)
+                isSeeking = false
             }
-        }
+        )
 
         // Bottom transport row matching screenshot 1 & 2:
         // [Unified Shuffle/Loop Menu]   [|<]   [|| / ▶]   [>|]   [Playlist]
@@ -2105,6 +2090,69 @@ private fun extractDominantColor(bitmap: Bitmap?): Color? {
             blue = ((b / count) * 0.65f).toInt().coerceIn(18, 220)
         )
     }.getOrNull()
+}
+
+@Composable
+private fun AudioPlaybackScrubber(
+    durationMs: Int,
+    isSeeking: Boolean,
+    seekPreviewMs: Int,
+    onSeekPreviewChange: (Int) -> Unit,
+    onSeekCommit: () -> Unit
+) {
+    val positionFlow = remember {
+        AudioPlaybackController.state
+            .map { it.positionMs }
+            .distinctUntilChanged()
+    }
+    val positionMs by positionFlow.collectAsStateWithLifecycle(
+        initialValue = AudioPlaybackController.state.value.positionMs
+    )
+    val shownPositionMs = if (isSeeking) seekPreviewMs else positionMs
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(top = 2.dp)
+    ) {
+        Slider(
+            value = if (durationMs > 0) shownPositionMs.coerceIn(0, durationMs).toFloat() else 0f,
+            onValueChange = { onSeekPreviewChange(it.toInt()) },
+            onValueChangeFinished = onSeekCommit,
+            valueRange = 0f..(durationMs.coerceAtLeast(1).toFloat()),
+            colors = SliderDefaults.colors(
+                thumbColor = Color(0xFF3B82F6),
+                activeTrackColor = Color(0xFF3B82F6),
+                inactiveTrackColor = Color.White.copy(alpha = 0.30f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = formatAudioTime(shownPositionMs),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 12.sp
+                ),
+                color = Color.White.copy(alpha = 0.78f)
+            )
+            Text(
+                text = formatAudioTime(durationMs),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 12.sp
+                ),
+                color = Color.White.copy(alpha = 0.78f)
+            )
+        }
+    }
 }
 
 private fun formatAudioTime(ms: Int): String {

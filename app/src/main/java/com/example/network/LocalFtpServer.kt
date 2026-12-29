@@ -35,7 +35,8 @@ class LocalFtpServer(
     private val settings: ViewOnPcSettings,
     private val rootDir: File,
     private val bindIpForPasv: String,
-    private val onEvent: (PcTransferHistoryEntry) -> Unit
+    private val onEvent: (PcTransferHistoryEntry) -> Unit,
+    private val onFilesystemChanged: (File) -> Unit = {}
 ) {
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
@@ -69,6 +70,13 @@ class LocalFtpServer(
                 } catch (_: Exception) {
                     break
                 }
+                if (activeSockets.size >= MAX_CLIENTS) {
+                    runCatching {
+                        client.getOutputStream().write("421 Too many connections\r\n".toByteArray(Charsets.US_ASCII))
+                        client.close()
+                    }
+                    continue
+                }
                 activeSockets.add(client)
                 launch {
                     try {
@@ -81,6 +89,10 @@ class LocalFtpServer(
             }
         }
         boundPort
+    }
+
+    companion object {
+        private const val MAX_CLIENTS = 16
     }
 
     fun stop() {
@@ -103,6 +115,10 @@ class LocalFtpServer(
         val charset = resolveCharset()
         val reader = BufferedReader(InputStreamReader(client.getInputStream(), charset))
         val writer = BufferedWriter(OutputStreamWriter(client.getOutputStream(), charset))
+        val unixDateFormat = SimpleDateFormat("MMM dd HH:mm", Locale.US)
+        val mdtmDateFormat = SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
 
         fun send(line: String) {
             writer.write(line)
@@ -329,8 +345,8 @@ class LocalFtpServer(
                                                 for (entry in files) {
                                                     val line = when (cmd) {
                                                         "NLST" -> entry.name
-                                                        "MLSD" -> formatMlsdEntry(entry)
-                                                        else -> formatUnixListEntry(entry)
+                                                        "MLSD" -> formatMlsdEntry(entry, mdtmDateFormat)
+                                                        else -> formatUnixListEntry(entry, unixDateFormat)
                                                     }
                                                     out.write(line)
                                                     out.write("\r\n")
@@ -357,7 +373,7 @@ class LocalFtpServer(
                             "MDTM" -> {
                                 val target = WifiNetworkUtils.resolveConfinedPath(rootDir, currentVirtualDir, arg)
                                 if (target != null && target.exists()) {
-                                    send("213 ${formatMdtm(target.lastModified())}")
+                                    send("213 ${formatMdtm(target.lastModified(), mdtmDateFormat)}")
                                 } else {
                                     send("550 File not found")
                                 }
@@ -445,6 +461,7 @@ class LocalFtpServer(
                                                     }
                                                 }
                                             }
+                                            onFilesystemChanged(target.parentFile ?: rootDir)
                                             logEvent("Tải lên từ PC", target.name)
                                             send("226 Transfer complete")
                                         } catch (_: Exception) {
@@ -457,6 +474,7 @@ class LocalFtpServer(
                             "DELE" -> {
                                 val target = WifiNetworkUtils.resolveConfinedPath(rootDir, currentVirtualDir, arg)
                                 if (target != null && target.exists() && target.isFile && target.delete()) {
+                                    onFilesystemChanged(target.parentFile ?: rootDir)
                                     logEvent("Xóa tệp", target.name)
                                     send("250 File deleted")
                                 } else {
@@ -467,6 +485,7 @@ class LocalFtpServer(
                             "MKD", "XMKD" -> {
                                 val target = WifiNetworkUtils.resolveConfinedPath(rootDir, currentVirtualDir, arg)
                                 if (target != null && !target.exists() && target.mkdirs()) {
+                                    onFilesystemChanged(target.parentFile ?: rootDir)
                                     logEvent("Tạo thư mục", target.name)
                                     send("257 \"${WifiNetworkUtils.toVirtualPath(rootDir, target)}\" created")
                                 } else {
@@ -477,6 +496,7 @@ class LocalFtpServer(
                             "RMD", "XRMD" -> {
                                 val target = WifiNetworkUtils.resolveConfinedPath(rootDir, currentVirtualDir, arg)
                                 if (target != null && target != rootDir.canonicalFile && target.exists() && target.isDirectory && target.deleteRecursively()) {
+                                    onFilesystemChanged(target.parentFile ?: rootDir)
                                     logEvent("Xóa thư mục", target.name)
                                     send("250 Directory removed")
                                 } else {
@@ -500,6 +520,8 @@ class LocalFtpServer(
                                 pendingRenameFrom = null
                                 val to = WifiNetworkUtils.resolveConfinedPath(rootDir, currentVirtualDir, arg)
                                 if (from != null && to != null && !to.exists() && from.renameTo(to)) {
+                                    onFilesystemChanged(from.parentFile ?: rootDir)
+                                    onFilesystemChanged(to.parentFile ?: rootDir)
                                     logEvent("Đổi tên", "${from.name} → ${to.name}")
                                     send("250 Rename successful")
                                 } else {
@@ -530,25 +552,23 @@ class LocalFtpServer(
         return bindIpForPasv.takeIf { it.count { c -> c == '.' } == 3 } ?: InetAddress.getLoopbackAddress().hostAddress ?: "127.0.0.1"
     }
 
-    private fun formatUnixListEntry(file: File): String {
-        val perms = if (file.isDirectory) "drwxr-xr-x" else "-rw-r--r--"
-        val size = if (file.isDirectory) 0L else file.length()
-        val df = SimpleDateFormat("MMM dd HH:mm", Locale.US)
+    private fun formatUnixListEntry(file: File, df: SimpleDateFormat): String {
+        val isDir = file.isDirectory
+        val perms = if (isDir) "drwxr-xr-x" else "-rw-r--r--"
+        val size = if (isDir) 0L else file.length()
         val dateStr = df.format(Date(file.lastModified()))
         return "$perms 1 user group $size $dateStr ${file.name}"
     }
 
-    private fun formatMlsdEntry(file: File): String {
-        val type = if (file.isDirectory) "dir" else "file"
-        val size = if (file.isDirectory) 0L else file.length()
-        val modify = formatMdtm(file.lastModified())
+    private fun formatMlsdEntry(file: File, df: SimpleDateFormat): String {
+        val isDir = file.isDirectory
+        val type = if (isDir) "dir" else "file"
+        val size = if (isDir) 0L else file.length()
+        val modify = formatMdtm(file.lastModified(), df)
         return "type=$type;size=$size;modify=$modify; ${file.name}"
     }
 
-    private fun formatMdtm(timeMillis: Long): String {
-        val df = SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+    private fun formatMdtm(timeMillis: Long, df: SimpleDateFormat): String {
         return df.format(Date(timeMillis))
     }
 }

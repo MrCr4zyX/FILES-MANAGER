@@ -22,10 +22,15 @@ object FileIntents {
     }
 
     fun resolveMimeType(file: File): String {
-        if (file.isDirectory) return "resource/folder"
-        val ext = file.extension.lowercase(Locale.ROOT)
-        if (ext.isBlank()) return "*/*"
-        return when (ext) {
+        val isDir = file.isDirectory
+        val ext = if (isDir) "" else file.extension.lowercase(Locale.ROOT)
+        return resolveMimeType(isDir, ext)
+    }
+
+    fun resolveMimeType(isDirectory: Boolean, extensionLower: String): String {
+        if (isDirectory) return "resource/folder"
+        if (extensionLower.isBlank()) return "*/*"
+        return when (extensionLower) {
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"
@@ -48,7 +53,7 @@ object FileIntents {
             "json" -> "application/json"
             "pdf" -> "application/pdf"
             "zip" -> "application/zip"
-            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extensionLower) ?: "*/*"
         }
     }
 

@@ -6,6 +6,7 @@ import com.example.model.CleanerGroup
 import com.example.model.CleanerItem
 import com.example.model.DuplicateCluster
 import com.example.util.Formatters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -281,7 +282,7 @@ class DuplicateAndJunkScanner(
         buildDuplicateClustersFromBuckets(sizeBuckets)
     }
 
-    private suspend fun buildDuplicateClustersFromBuckets(
+    internal suspend fun buildDuplicateClustersFromBuckets(
         sizeBuckets: Map<Long, List<File>>
     ): List<DuplicateCluster> {
         val duplicateClusters = mutableListOf<DuplicateCluster>()
@@ -294,7 +295,13 @@ class DuplicateAndJunkScanner(
                 val byPartial = mutableMapOf<String, MutableList<File>>()
                 for (file in candidates) {
                     currentCoroutineContext().ensureActive()
-                    val partial = computePartialFingerprintSha256(file, fileSize) ?: continue
+                    val mtime = file.lastModified()
+                    val cacheKey = FileHashCache.keyFor(file, fileSize, mtime)
+                    val partial = FileHashCache.getPartial(cacheKey)
+                        ?: computePartialFingerprintSha256(file, fileSize)?.also {
+                            FileHashCache.putPartial(cacheKey, it)
+                        }
+                        ?: continue
                     byPartial.getOrPut(partial) { mutableListOf() }.add(file)
                 }
                 byPartial.values.filter { it.size >= 2 }
@@ -307,7 +314,13 @@ class DuplicateAndJunkScanner(
                 val byHash = mutableMapOf<String, MutableList<File>>()
                 for (file in group) {
                     currentCoroutineContext().ensureActive()
-                    val hash = computeQuickSha256(file) ?: continue
+                    val mtime = file.lastModified()
+                    val cacheKey = FileHashCache.keyFor(file, fileSize, mtime)
+                    val hash = FileHashCache.getFull(cacheKey)
+                        ?: computeQuickSha256(file)?.also {
+                            FileHashCache.putFull(cacheKey, it)
+                        }
+                        ?: continue
                     byHash.getOrPut(hash) { mutableListOf() }.add(file)
                 }
                 for ((fullHash, identicalFiles) in byHash) {
@@ -385,8 +398,8 @@ class DuplicateAndJunkScanner(
         )
     }
 
-    private fun computePartialFingerprintSha256(file: File, fileSize: Long): String? {
-        return runCatching {
+    private suspend fun computePartialFingerprintSha256(file: File, fileSize: Long): String? {
+        return try {
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(HASH_CHUNK_BYTES)
             RandomAccessFile(file, "r").use { raf ->
@@ -396,6 +409,7 @@ class DuplicateAndJunkScanner(
                     (fileSize - HASH_CHUNK_BYTES).coerceAtLeast(0L)
                 )
                 for (offset in offsets) {
+                    currentCoroutineContext().ensureActive()
                     raf.seek(offset)
                     val read = raf.read(buffer)
                     if (read > 0) {
@@ -404,21 +418,30 @@ class DuplicateAndJunkScanner(
                 }
             }
             bytesToHex(digest.digest())
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
     }
 
-    private fun computeQuickSha256(file: File): String? {
-        return runCatching {
+    private suspend fun computeQuickSha256(file: File): String? {
+        return try {
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(HASH_CHUNK_BYTES)
             file.inputStream().use { input ->
                 var read: Int
                 while (input.read(buffer).also { read = it } != -1) {
+                    currentCoroutineContext().ensureActive()
                     digest.update(buffer, 0, read)
                 }
             }
             bytesToHex(digest.digest())
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun bytesToHex(bytes: ByteArray): String {

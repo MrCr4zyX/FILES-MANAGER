@@ -20,6 +20,7 @@ import com.example.cloud.CloudProvider
 import com.example.cloud.CloudUploadStatus
 import com.example.cloud.CloudUploadTask
 import com.example.cloud.GoogleDriveClient
+import com.example.data.DirectoryCache
 import com.example.data.FileRepository
 import com.example.data.PreferencesRepository
 import com.example.network.ViewOnPcSettings
@@ -236,7 +237,9 @@ class FileManagerViewModel(
     val events: SharedFlow<FileManagerEvent> = _events.asSharedFlow()
 
     private val tabJobs = mutableMapOf<String, Job>()
+    private val tabLoadVersions = mutableMapOf<String, Long>()
     private var searchJob: Job? = null
+    private var searchVersion: Long = 0L
     private var countsJob: Job? = null
     private var cleanerJob: Job? = null
     private var analyzerJob: Job? = null
@@ -244,6 +247,10 @@ class FileManagerViewModel(
     private var activeTransferJob: Job? = null
     private var recentFilesJob: Job? = null
     private var favoritesJob: Job? = null
+    private var detailsJob: Job? = null
+    private var indexJob: Job? = null
+    private var lastIndexedRootPath: String = ""
+    private var lastIndexedAtMs: Long = 0L
     private var lastFavoritePaths: Set<String>? = null
     private var lastRecentQueryKey: Triple<List<String>, Boolean, Boolean>? = null
 
@@ -274,15 +281,15 @@ class FileManagerViewModel(
                     )
                 }
 
-                val sortingOrHiddenChanged = previous.sortOption != prefs.sortOption ||
-                    previous.sortDirection != prefs.sortDirection ||
-                    previous.showHiddenFiles != prefs.showHiddenFiles
+                val sortChanged = previous.sortOption != prefs.sortOption ||
+                    previous.sortDirection != prefs.sortDirection
+                val hiddenChanged = previous.showHiddenFiles != prefs.showHiddenFiles
 
-                if (sortingOrHiddenChanged) {
+                if (hiddenChanged) {
                     reloadAllContentTabs()
-                    if (previous.showHiddenFiles != prefs.showHiddenFiles) {
-                        refreshCategoryCounts()
-                    }
+                    refreshCategoryCounts()
+                } else if (sortChanged) {
+                    resortOpenTabsInMemory(prefs.sortOption, prefs.sortDirection)
                 }
             }
         }
@@ -372,6 +379,25 @@ class FileManagerViewModel(
                 recordedPaths = currentPrefs.recentFilePaths,
                 historyCleared = currentPrefs.recentHistoryCleared
             )
+            scheduleBackgroundIndexing(primaryRoot, force = permissionChanged)
+        }
+    }
+
+    private fun scheduleBackgroundIndexing(root: File, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val path = root.absolutePath
+        if (!force && path == lastIndexedRootPath && (now - lastIndexedAtMs) < 10L * 60_000L) {
+            return
+        }
+        if (!force && indexJob?.isActive == true && path == lastIndexedRootPath) {
+            return
+        }
+        indexJob?.cancel()
+        lastIndexedRootPath = path
+        lastIndexedAtMs = now
+        indexJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(1_200L)
+            fileRepository.indexStorageRoot(root)
         }
     }
 
@@ -1357,6 +1383,8 @@ class FileManagerViewModel(
             }
             cloudDriveRepository.downloadFile(account, item, destDir).fold(
                 onSuccess = { saved ->
+                    DirectoryCache.invalidateDirectory((saved.parentFile ?: destDir).absolutePath)
+                    fileRepository.markIndexIncompleteFor(saved.parentFile ?: destDir)
                     _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = null)) }
                     emitMessage("Đã tải xuống: ${saved.name} (${destDir.name})")
                     refreshStorageAndCounts()
@@ -1807,39 +1835,68 @@ class FileManagerViewModel(
         runActiveTabSearch(active.id, query, active.searchFilter, debounceMs = 220L)
     }
 
+    fun refreshSearchDirectly() {
+        val active = _uiState.value.activeTab
+        if (!active.isSearchActive) return
+        if (active.searchQuery.isBlank() && !active.searchFilter.hasActiveFilter) {
+            loadTabContent(active.id, forceRefresh = true)
+            return
+        }
+        runActiveTabSearch(
+            tabId = active.id,
+            query = active.searchQuery,
+            filterConfig = active.searchFilter,
+            debounceMs = 0L,
+            useIndex = false
+        )
+    }
+
     private fun runActiveTabSearch(
         tabId: String,
         query: String,
         filterConfig: SearchFilterConfig,
-        debounceMs: Long
+        debounceMs: Long,
+        useIndex: Boolean = true
     ) {
         searchJob?.cancel()
+        val requestVersion = ++searchVersion
         if (query.isBlank() && !filterConfig.hasActiveFilter) {
-            loadTabContent(tabId)
+            loadTabContent(tabId, forceRefresh = !useIndex)
             return
         }
         val active = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val requestedPath = active.currentPath
         searchJob = viewModelScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
+            if (requestVersion != searchVersion) return@launch
             updateTab(tabId) { it.copy(isLoading = true, errorMessage = null) }
             val prefs = _uiState.value.preferences
             val searchRoot = File(
-                active.currentPath.ifBlank {
+                requestedPath.ifBlank {
                     active.rootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
                 }
             )
+            if (!useIndex) {
+                fileRepository.markIndexIncompleteFor(searchRoot)
+            }
             fileRepository.searchFiles(
                 rootDirectory = searchRoot,
                 query = query,
                 showHidden = prefs.showHiddenFiles,
                 sortOption = prefs.sortOption,
                 sortDirection = prefs.sortDirection,
-                filterConfig = filterConfig
+                filterConfig = filterConfig,
+                useIndex = useIndex
             ).fold(
                 onSuccess = { results ->
-                    updateTab(tabId) { it.copy(items = results, isLoading = false, errorMessage = null) }
+                    if (requestVersion != searchVersion) return@launch
+                    updateTab(tabId) { currentTab ->
+                        if (currentTab.currentPath != requestedPath) currentTab
+                        else currentTab.copy(items = results, isLoading = false, errorMessage = null)
+                    }
                 },
                 onFailure = { error ->
+                    if (error is CancellationException || requestVersion != searchVersion) return@launch
                     updateTab(tabId) {
                         it.copy(
                             isLoading = false,
@@ -2377,10 +2434,25 @@ class FileManagerViewModel(
     }
 
     fun showDetails(item: FileItem) {
+        detailsJob?.cancel()
         _uiState.update { it.copy(detailsFile = item, multiDetailsItems = emptyList()) }
+        if (item.isDirectory && item.childCount < 0) {
+            val targetPath = item.path
+            detailsJob = viewModelScope.launch(Dispatchers.IO) {
+                val detailed = fileRepository.buildFileItem(targetPath, includeChildCount = true) ?: return@launch
+                _uiState.update { state ->
+                    if (state.detailsFile?.path == targetPath) {
+                        state.copy(detailsFile = detailed)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
     }
 
     fun closeDetails() {
+        detailsJob?.cancel()
         _uiState.update { it.copy(detailsFile = null) }
     }
 
@@ -3137,7 +3209,26 @@ class FileManagerViewModel(
             TabKind.CLEANER -> scanJunkFiles()
             TabKind.CLOUD_DRIVE -> refreshCloudDrive()
             TabKind.VIEW_ON_PC -> Unit
-            else -> reloadTabById(active.id)
+            else -> reloadTabById(active.id, forceRefresh = true)
+        }
+    }
+
+    private fun resortOpenTabsInMemory(sortOption: SortOption, sortDirection: SortDirection) {
+        _uiState.update { state ->
+            val resortedTabs = state.tabs.map { tab ->
+                if (tab.items.size <= 1 ||
+                    tab.kind == TabKind.HOMEPAGE ||
+                    tab.kind == TabKind.ANALYZER ||
+                    tab.kind == TabKind.CLEANER ||
+                    tab.kind == TabKind.VIEW_ON_PC ||
+                    tab.kind == TabKind.CLOUD_DRIVE
+                ) {
+                    tab
+                } else {
+                    tab.copy(items = fileRepository.sortItems(tab.items, sortOption, sortDirection))
+                }
+            }
+            state.copy(tabs = resortedTabs)
         }
     }
 
@@ -3148,27 +3239,33 @@ class FileManagerViewModel(
                 tab.kind != TabKind.VIEW_ON_PC &&
                 tab.kind != TabKind.CLOUD_DRIVE
             ) {
-                reloadTabById(tab.id)
+                reloadTabById(tab.id, forceRefresh = false)
             }
         }
     }
 
-    private fun reloadTabById(tabId: String) {
+    private fun reloadTabById(tabId: String, forceRefresh: Boolean = false) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         when (tab.kind) {
             TabKind.HOMEPAGE, TabKind.CLEANER, TabKind.VIEW_ON_PC, TabKind.CLOUD_DRIVE -> Unit
             TabKind.ANALYZER -> loadAnalyzerData()
             else -> {
-                if (tab.isSearchActive && tab.searchQuery.isNotBlank()) {
-                    onSearchQueryChanged(tab.searchQuery)
+                if (tab.isSearchActive && (tab.searchQuery.isNotBlank() || tab.searchFilter.hasActiveFilter)) {
+                    runActiveTabSearch(
+                        tabId = tab.id,
+                        query = tab.searchQuery,
+                        filterConfig = tab.searchFilter,
+                        debounceMs = 0L,
+                        useIndex = !forceRefresh
+                    )
                 } else {
-                    loadTabContent(tab.id)
+                    loadTabContent(tab.id, forceRefresh = forceRefresh)
                 }
             }
         }
     }
 
-    private fun loadTabContent(tabId: String) {
+    private fun loadTabContent(tabId: String, forceRefresh: Boolean = false) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         if (tab.kind == TabKind.HOMEPAGE ||
             tab.kind == TabKind.ANALYZER ||
@@ -3177,24 +3274,31 @@ class FileManagerViewModel(
         ) return
 
         tabJobs[tabId]?.cancel()
+        val requestVersion = (tabLoadVersions[tabId] ?: 0L) + 1L
+        tabLoadVersions[tabId] = requestVersion
+        val requestedPath = tab.currentPath
+        val requestedKind = tab.kind
+        val requestedFilter = tab.quickFilter ?: QuickFilter.IMAGES
+        val requestedRoot = tab.rootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
+
         tabJobs[tabId] = viewModelScope.launch {
             updateTab(tabId) { it.copy(isLoading = true, errorMessage = null) }
             val prefs = _uiState.value.preferences
-            val result = when (tab.kind) {
+            val result = when (requestedKind) {
                 TabKind.DIRECTORY, TabKind.RECYCLE_BIN -> {
                     fileRepository.listDirectory(
-                        directory = File(tab.currentPath),
+                        directory = File(requestedPath),
                         showHidden = prefs.showHiddenFiles,
                         sortOption = prefs.sortOption,
-                        sortDirection = prefs.sortDirection
+                        sortDirection = prefs.sortDirection,
+                        forceRefresh = forceRefresh
                     )
                 }
 
                 TabKind.CATEGORY -> {
-                    val filter = tab.quickFilter ?: QuickFilter.IMAGES
                     fileRepository.scanByCategory(
-                        rootDirectory = File(tab.rootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }),
-                        filter = filter,
+                        rootDirectory = File(requestedRoot),
+                        filter = requestedFilter,
                         showHidden = prefs.showHiddenFiles,
                         sortOption = prefs.sortOption,
                         sortDirection = prefs.sortDirection
@@ -3204,9 +3308,13 @@ class FileManagerViewModel(
                 else -> Result.success(emptyList())
             }
 
+            if (tabLoadVersions[tabId] != requestVersion) return@launch
             result.fold(
                 onSuccess = { list ->
                     updateTab(tabId) { currentTab ->
+                        if (currentTab.kind != requestedKind || currentTab.currentPath != requestedPath) {
+                            return@updateTab currentTab
+                        }
                         val activeGroup = currentTab.selectedFolderGroupPath
                         val keepGroup = activeGroup == WorkspaceTab.ALL_MEDIA_GROUP_KEY ||
                             (activeGroup != null && list.any { File(it.path).parent == activeGroup })
@@ -3219,12 +3327,19 @@ class FileManagerViewModel(
                     }
                 },
                 onFailure = { error ->
-                    updateTab(tabId) {
-                        it.copy(
-                            items = emptyList(),
-                            isLoading = false,
-                            errorMessage = error.message ?: "Không thể tải nội dung."
-                        )
+                    if (error is CancellationException || tabLoadVersions[tabId] != requestVersion) {
+                        return@launch
+                    }
+                    updateTab(tabId) { currentTab ->
+                        if (currentTab.kind != requestedKind || currentTab.currentPath != requestedPath) {
+                            currentTab
+                        } else {
+                            currentTab.copy(
+                                items = emptyList(),
+                                isLoading = false,
+                                errorMessage = error.message ?: "Không thể tải nội dung."
+                            )
+                        }
                     }
                 }
             )

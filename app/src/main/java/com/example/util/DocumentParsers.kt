@@ -1056,7 +1056,7 @@ object DocumentParsers {
 
     private fun decodeSampledBitmap(zip: ZipFile, entryName: String): Bitmap? = runCatching {
         val entry = zip.getEntry(entryName) ?: return null
-        val bytes = zip.getInputStream(entry).use { it.readBytes() }
+        val bytes = readZipEntryBytesCapped(zip, entry, maxBytes = 8 * 1024 * 1024) ?: return null
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         var sampleSize = 1
@@ -1066,6 +1066,23 @@ object DocumentParsers {
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }.getOrNull()
+
+    private fun readZipEntryBytesCapped(zip: ZipFile, entry: java.util.zip.ZipEntry, maxBytes: Int): ByteArray? {
+        if (entry.size > maxBytes.toLong()) return null
+        return zip.getInputStream(entry).use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
+    }
 
     private fun detectHeadingLevel(styleVal: String): Int {
         val lower = styleVal.lowercase(Locale.ROOT)

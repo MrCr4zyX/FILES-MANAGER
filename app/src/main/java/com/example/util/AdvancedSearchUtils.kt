@@ -63,7 +63,9 @@ object AdvancedSearchUtils {
     ): Boolean {
         if (!matchesMetadataFilters(item, config, nowMillis)) return false
         if (cleanLowerQuery.isEmpty()) return true
-        if (item.name.lowercase(Locale.ROOT).contains(cleanLowerQuery)) return true
+        val normQuery = VietnameseTextNormalizer.normalize(cleanLowerQuery)
+        val normName = VietnameseTextNormalizer.normalize(item.name)
+        if (normName.contains(normQuery)) return true
         if (config.searchInContent && isTextContentSearchable(file)) {
             return fileContentContainsQuery(file, cleanLowerQuery)
         }

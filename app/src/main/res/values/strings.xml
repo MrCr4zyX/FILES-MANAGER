@@ -6,6 +6,7 @@
     <string name="action_new">Mới</string>
     <string name="action_search">Tìm kiếm</string>
     <string name="action_refresh">Làm mới</string>
+    <string name="action_refresh_search_direct">Quét trực tiếp làm mới kết quả</string>
     <string name="action_view">Xem</string>
     <string name="action_more">Thêm</string>
     <string name="action_windows">Cửa sổ</string>
