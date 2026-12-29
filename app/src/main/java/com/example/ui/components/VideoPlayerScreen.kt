@@ -1,10 +1,12 @@
 package com.example.ui.components
 
+import android.Manifest
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -14,6 +16,9 @@ import android.util.Rational
 import android.view.WindowManager
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -207,6 +212,17 @@ fun BuiltInVideoPlayerScreen(
     }
 
     val speedOptions = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+    var pendingBgAudioPos by remember { mutableStateOf<Int?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        val targetPos = pendingBgAudioPos
+        pendingBgAudioPos = null
+        if (targetPos != null) {
+            onPlayAsBackgroundAudio(item, targetPos)
+        }
+    }
+
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var videoNaturalWidth by remember(item.path) { mutableIntStateOf(16) }
@@ -969,7 +985,23 @@ fun BuiltInVideoPlayerScreen(
                     }
                 }
                 IconButton(
-                    onClick = { onPlayAsBackgroundAudio(item, positionMs) },
+                    onClick = {
+                        val currentPos = runCatching { videoViewRef?.currentPosition }
+                            .getOrNull()
+                            ?.takeIf { it > 0 }
+                            ?: positionMs
+                        val needsNotifPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) != PackageManager.PERMISSION_GRANTED
+                        if (needsNotifPermission) {
+                            pendingBgAudioPos = currentPos
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            onPlayAsBackgroundAudio(item, currentPos)
+                        }
+                    },
                     modifier = Modifier.testTag("video_bg_audio_button")
                 ) {
                     Icon(

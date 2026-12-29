@@ -114,6 +114,8 @@ data class CloudDriveUiState(
     val isLoading: Boolean = false,
     val isAuthenticating: Boolean = false,
     val operationMessage: String? = null,
+    val downloadingItemId: String? = null,
+    val downloadProgress: Float? = null,
     val errorMessage: String? = null,
     val setupGuidanceProvider: CloudProvider? = null,
     val showGoogleSha1Dialog: Boolean = false,

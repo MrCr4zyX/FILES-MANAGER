@@ -419,11 +419,23 @@ fun FileManagerApp(
                 }
 
                 is FileManagerEvent.ShareFiles -> {
-                    FileIntents.shareFiles(context, event.files).onFailure { err ->
-                        snackbarHostState.showSnackbar(
-                            err.message ?: "Không thể chia sẻ tệp đã chọn."
-                        )
+                    val prepared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        FileIntents.prepareSharePayload(context, event.files)
                     }
+                    prepared.fold(
+                        onSuccess = { items ->
+                            FileIntents.launchPreparedShare(context, items).onFailure { err ->
+                                snackbarHostState.showSnackbar(
+                                    err.message ?: "Không thể chia sẻ tệp đã chọn."
+                                )
+                            }
+                        },
+                        onFailure = { err ->
+                            snackbarHostState.showSnackbar(
+                                err.message ?: "Không thể chia sẻ tệp đã chọn."
+                            )
+                        }
+                    )
                 }
             }
         }
@@ -1138,7 +1150,15 @@ private fun PreviewAndDetailsDialogsHost(
             videoAutoPlayNext = previewPrefs.videoAutoPlayNext,
             onSetVideoAutoPlayNext = { enabled -> viewModel.setVideoAutoPlayNext(enabled) },
             onSaveVideoPosition = { path, pos -> viewModel.saveVideoPosition(path, pos) },
-            onPlayVideoAsBackgroundAudio = { videoItem, pos -> viewModel.playVideoAsBackgroundAudio(context, videoItem, pos) },
+            onPlayVideoAsBackgroundAudio = { videoItem, pos ->
+                viewModel.playVideoAsBackgroundAudio(
+                    context = context,
+                    videoItem = videoItem,
+                    startPositionMs = pos,
+                    playlist = previewState.previewPlaylist,
+                    autoAdvance = previewPrefs.videoAutoPlayNext
+                )
+            },
             onSaveRotatedImage = { img, deg, onDone -> viewModel.saveRotatedImage(img, deg, onDone) },
             audioAutoAdvance = previewState.previewAudioAutoAdvance,
             savedPlaylists = previewState.savedPlaylists,

@@ -353,10 +353,14 @@ class GoogleDriveClient(
             val effectiveMime = item.effectiveMimeType
             val exportSpec = resolveExportSpec(effectiveMime)
             val safeBaseName = sanitizeRemoteFileName(item.name)
-            val targetName = if (exportSpec != null && !safeBaseName.lowercase(Locale.ROOT).endsWith(exportSpec.fileExtension)) {
-                "$safeBaseName${exportSpec.fileExtension}"
-            } else {
-                safeBaseName
+            val targetName = when {
+                exportSpec != null && !safeBaseName.lowercase(Locale.ROOT).endsWith(exportSpec.fileExtension) ->
+                    "$safeBaseName${exportSpec.fileExtension}"
+                exportSpec == null && !safeBaseName.contains('.') -> {
+                    val inferredExt = com.example.util.MediaStoreSync.extensionForMimeType(effectiveMime)
+                    if (inferredExt != null) "$safeBaseName$inferredExt" else safeBaseName
+                }
+                else -> safeBaseName
             }
             val targetFile = resolveUniqueLocalFile(destinationDir, targetName)
 

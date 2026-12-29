@@ -50,8 +50,6 @@ fun Folder3DIcon(
     val creaseShadow = Color.Black.copy(alpha = 0.18f * alpha)
     val docFront = Color.White.copy(alpha = 0.94f * alpha)
     val docBack = Color(0xFFE2E8F0).copy(alpha = 0.88f * alpha)
-    val grooveColor = Color.White.copy(alpha = 0.22f * alpha)
-    val grooveShadow = Color.Black.copy(alpha = 0.14f * alpha)
 
     Box(
         modifier = modifier.then(
@@ -176,26 +174,6 @@ fun Folder3DIcon(
                 size = Size(folderWidth, pocketHeight),
                 cornerRadius = CornerRadius(frontCorner, frontCorner),
                 style = Stroke(width = (w * 0.020f).coerceAtLeast(1f))
-            )
-
-            // Embossed horizontal detail pill/line on the front face
-            val grooveY = frontTopOffset + pocketHeight * 0.56f
-            val grooveStartX = left + folderWidth * 0.24f
-            val grooveEndX = right - folderWidth * 0.24f
-            val grooveStroke = (h * 0.032f).coerceAtLeast(1.2f)
-            drawLine(
-                color = grooveShadow,
-                start = Offset(grooveStartX, grooveY - grooveStroke * 0.35f),
-                end = Offset(grooveEndX, grooveY - grooveStroke * 0.35f),
-                strokeWidth = grooveStroke,
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = grooveColor,
-                start = Offset(grooveStartX, grooveY + grooveStroke * 0.45f),
-                end = Offset(grooveEndX, grooveY + grooveStroke * 0.45f),
-                strokeWidth = grooveStroke * 0.85f,
-                cap = StrokeCap.Round
             )
         }
 

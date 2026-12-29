@@ -627,17 +627,37 @@ fun CloudDriveScreen(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Text(
-                                text = state.operationMessage,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = state.operationMessage,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (state.downloadingItemId != null) {
+                                val progress = state.downloadProgress
+                                if (progress != null) {
+                                    LinearProgressIndicator(
+                                        progress = { progress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                            }
                         }
                     }
                 }
@@ -1078,6 +1098,10 @@ fun CloudDriveScreen(
             accessToken = state.activeAccessToken,
             hasMorePages = !state.nextPageToken.isNullOrBlank(),
             isLoadingMore = state.isLoadingMore,
+            operationMessage = state.operationMessage,
+            downloadingItemId = state.downloadingItemId,
+            downloadProgress = state.downloadProgress,
+            errorMessage = state.errorMessage,
             onRequestMoreItems = onLoadMore,
             onLoadTextPreview = onLoadTextPreview,
             onDownload = {

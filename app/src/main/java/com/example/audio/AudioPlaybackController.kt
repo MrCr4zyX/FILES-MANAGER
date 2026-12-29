@@ -125,7 +125,8 @@ object AudioPlaybackController {
 
         val cachedMeta = existing.trackMetadataCache[item.path]
         val fallbackTitle = cachedMeta?.title ?: item.name.substringBeforeLast('.').ifBlank { item.name }
-        val fallbackArtist = cachedMeta?.artist ?: "Tệp âm thanh cục bộ"
+        val defaultSourceLabel = if (item.isVideoPreviewable) "Video chạy nền" else "Tệp âm thanh cục bộ"
+        val fallbackArtist = cachedMeta?.artist ?: defaultSourceLabel
         val fallbackDisc = CdArtworkRenderer.createCdBitmap(loadDefaultNoteArt(ctx), sizePx = 192)
         _state.update { prev ->
             AudioPlaybackState(
@@ -831,18 +832,20 @@ object AudioPlaybackController {
 
     private fun extractLightweightMeta(item: FileItem): AudioTrackMeta {
         val fallbackTitle = item.name.substringBeforeLast('.').ifBlank { item.name }
+        val defaultArtist = if (item.isVideoPreviewable) "Video chạy nền" else "Nghệ sĩ không rõ"
+        val defaultFallbackArtist = if (item.isVideoPreviewable) "Video chạy nền" else "Tệp âm thanh cục bộ"
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(item.path)
             val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                 ?.takeIf { it.isNotBlank() } ?: fallbackTitle
             val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                ?.takeIf { it.isNotBlank() } ?: "Nghệ sĩ không rõ"
+                ?.takeIf { it.isNotBlank() } ?: defaultArtist
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toIntOrNull()?.coerceAtLeast(0) ?: 0
             AudioTrackMeta(title = title, artist = artist, durationMs = duration)
         } catch (_: Exception) {
-            AudioTrackMeta(title = fallbackTitle, artist = "Tệp âm thanh cục bộ", durationMs = 0)
+            AudioTrackMeta(title = fallbackTitle, artist = defaultFallbackArtist, durationMs = 0)
         } finally {
             runCatching { retriever.release() }
         }
@@ -850,7 +853,13 @@ object AudioPlaybackController {
 
     private fun extractTrackMetadata(item: FileItem): LoadedMeta {
         val fallbackTitle = item.name.substringBeforeLast('.').ifBlank { item.name }
-        val lyrics = runCatching { LrcParser.loadMatchingLrc(File(item.path)) }.getOrDefault(emptyList())
+        val defaultArtist = if (item.isVideoPreviewable) "Video chạy nền" else "Nghệ sĩ không rõ"
+        val defaultFallbackArtist = if (item.isVideoPreviewable) "Video chạy nền" else "Tệp âm thanh cục bộ"
+        val lyrics = if (item.isVideoPreviewable) {
+            emptyList()
+        } else {
+            runCatching { LrcParser.loadMatchingLrc(File(item.path)) }.getOrDefault(emptyList())
+        }
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(item.path)
@@ -859,11 +868,12 @@ object AudioPlaybackController {
                 ?: fallbackTitle
             val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                 ?.takeIf { it.isNotBlank() }
-                ?: "Nghệ sĩ không rõ"
+                ?: defaultArtist
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toIntOrNull()?.coerceAtLeast(0) ?: 0
             val artBytes = retriever.embeddedPicture
             val art = artBytes?.let { decodeSampledBitmap(it, maxDimPx = 1024) }
+                ?: if (item.isVideoPreviewable) extractVideoFrameBitmap(retriever, maxDimPx = 512) else null
             val discSource = art ?: appContext?.let { loadDefaultNoteArt(it) }
             val cd = CdArtworkRenderer.createCdBitmap(discSource, sizePx = 192)
             LoadedMeta(title = title, artist = artist, durationMs = duration, albumArt = art, cdDiscBitmap = cd, lyrics = lyrics)
@@ -871,7 +881,7 @@ object AudioPlaybackController {
             val discSource = appContext?.let { loadDefaultNoteArt(it) }
             LoadedMeta(
                 title = fallbackTitle,
-                artist = "Tệp âm thanh cục bộ",
+                artist = defaultFallbackArtist,
                 durationMs = 0,
                 albumArt = null,
                 cdDiscBitmap = CdArtworkRenderer.createCdBitmap(discSource, sizePx = 192),
@@ -880,6 +890,22 @@ object AudioPlaybackController {
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    private fun extractVideoFrameBitmap(retriever: MediaMetadataRetriever, maxDimPx: Int): Bitmap? {
+        return runCatching {
+            val raw = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+                ?: return null
+            val maxSide = maxOf(raw.width, raw.height)
+            if (maxSide <= maxDimPx || maxSide <= 0) return raw
+            val scale = maxDimPx.toFloat() / maxSide.toFloat()
+            val targetW = (raw.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (raw.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(raw, targetW, targetH, true)
+            if (scaled !== raw) raw.recycle()
+            scaled
+        }.getOrNull()
     }
 
     private fun loadDefaultNoteArt(context: Context): Bitmap? {

@@ -1370,9 +1370,17 @@ class FileManagerViewModel(
 
     fun downloadCloudFile(item: CloudFileItem) {
         val account = _uiState.value.cloudDriveState.activeAccount ?: return
+        if (_uiState.value.cloudDriveState.downloadingItemId == item.id) return
         viewModelScope.launch {
             _uiState.update {
-                it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = "Đang tải xuống ${item.name}..."))
+                it.copy(
+                    cloudDriveState = it.cloudDriveState.copy(
+                        operationMessage = "Đang tải xuống ${item.name}...",
+                        downloadingItemId = item.id,
+                        downloadProgress = if (item.sizeBytes > 0L) 0f else null,
+                        errorMessage = null
+                    )
+                )
             }
             val primaryRoot = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
             val preferredDir = File(primaryRoot, "Download/PRO_Files_Cloud")
@@ -1381,11 +1389,48 @@ class FileManagerViewModel(
             } else {
                 File(fileRepository.getPersonalSpaceRoot(), "CloudDownloads").apply { mkdirs() }
             }
-            cloudDriveRepository.downloadFile(account, item, destDir).fold(
+            var lastReportedPct = -1
+            var lastReportMs = 0L
+            cloudDriveRepository.downloadFile(
+                account = account,
+                item = item,
+                destinationDir = destDir,
+                onProgress = { fraction ->
+                    val clamped = fraction.coerceIn(0f, 1f)
+                    val pct = (clamped * 100f).toInt()
+                    val now = System.currentTimeMillis()
+                    if (pct != lastReportedPct && (pct == 100 || now - lastReportMs >= 80L)) {
+                        lastReportedPct = pct
+                        lastReportMs = now
+                        _uiState.update { state ->
+                            if (state.cloudDriveState.downloadingItemId != item.id) state
+                            else state.copy(
+                                cloudDriveState = state.cloudDriveState.copy(
+                                    operationMessage = "Đang tải xuống ${item.name}... ($pct%)",
+                                    downloadProgress = clamped
+                                )
+                            )
+                        }
+                    }
+                }
+            ).fold(
                 onSuccess = { saved ->
                     DirectoryCache.invalidateDirectory((saved.parentFile ?: destDir).absolutePath)
                     fileRepository.markIndexIncompleteFor(saved.parentFile ?: destDir)
-                    _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(operationMessage = null)) }
+                    com.example.util.MediaStoreSync.syncDownloadedFileToMediaStore(
+                        context = appContext,
+                        file = saved,
+                        hintMimeType = item.effectiveMimeType
+                    )
+                    _uiState.update {
+                        it.copy(
+                            cloudDriveState = it.cloudDriveState.copy(
+                                operationMessage = null,
+                                downloadingItemId = null,
+                                downloadProgress = null
+                            )
+                        )
+                    }
                     emitMessage("Đã tải xuống: ${saved.name} (${destDir.name})")
                     refreshStorageAndCounts()
                 },
@@ -1394,6 +1439,8 @@ class FileManagerViewModel(
                         it.copy(
                             cloudDriveState = it.cloudDriveState.copy(
                                 operationMessage = null,
+                                downloadingItemId = null,
+                                downloadProgress = null,
                                 errorMessage = err.message ?: "Tải xuống thất bại."
                             )
                         )
@@ -2256,13 +2303,25 @@ class FileManagerViewModel(
     fun reopenActiveAudioPlayer() {
         val audioState = AudioPlaybackController.state.value
         val activeItem = audioState.currentItem ?: return
+        val isVideo = activeItem.isVideoPreviewable
+        val resumePosMs = audioState.positionMs.coerceAtLeast(0)
+        if (isVideo) {
+            saveVideoPosition(activeItem.path, resumePosMs)
+            AudioPlaybackController.stopAndClear(appContext)
+        }
         _uiState.update {
+            val updatedPositions = if (isVideo) {
+                it.videoPositions + (activeItem.path to resumePosMs)
+            } else {
+                it.videoPositions
+            }
             it.copy(
                 previewFile = activeItem,
                 previewPlaylist = audioState.playlist.ifEmpty { listOf(activeItem) },
                 previewAudioAutoAdvance = audioState.autoAdvance,
                 previewTextContent = null,
-                isPreviewLoading = false
+                isPreviewLoading = false,
+                videoPositions = updatedPositions
             )
         }
     }
@@ -2399,19 +2458,33 @@ class FileManagerViewModel(
         }
     }
 
-    fun playVideoAsBackgroundAudio(context: Context, videoItem: FileItem, startPositionMs: Int) {
+    fun playVideoAsBackgroundAudio(
+        context: Context,
+        videoItem: FileItem,
+        startPositionMs: Int,
+        playlist: List<FileItem> = listOf(videoItem),
+        autoAdvance: Boolean = playlist.size > 1
+    ) {
+        val normalizedPlaylist = playlist
+            .filter { it.isVideoPreviewable || it.path == videoItem.path }
+            .ifEmpty { listOf(videoItem) }
+        val finalPlaylist = if (normalizedPlaylist.any { it.path == videoItem.path }) {
+            normalizedPlaylist
+        } else {
+            listOf(videoItem) + normalizedPlaylist
+        }
         AudioPlaybackController.playTrack(
             context = context,
             item = videoItem,
-            playlist = listOf(videoItem),
+            playlist = finalPlaylist,
             forceRestart = true,
-            autoAdvance = false,
+            autoAdvance = autoAdvance,
             playlistId = PLAYLIST_ID_UNSAVED,
             playlistLabel = PLAYLIST_LABEL_UNSAVED,
             startPositionMs = startPositionMs
         )
         closePreview()
-        emitMessage("Đang phát âm thanh nền: \"${videoItem.name}\"")
+        emitMessage("Đang phát nền: \"${videoItem.name}\"")
     }
 
     fun saveRotatedImage(item: FileItem, deltaDegrees: Int, onDone: (Boolean) -> Unit = {}) {

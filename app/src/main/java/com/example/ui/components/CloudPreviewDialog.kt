@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.Shortcut
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -570,6 +571,10 @@ fun CloudOnlinePreviewDialog(
     accessToken: String?,
     hasMorePages: Boolean = false,
     isLoadingMore: Boolean = false,
+    operationMessage: String? = null,
+    downloadingItemId: String? = null,
+    downloadProgress: Float? = null,
+    errorMessage: String? = null,
     onRequestMoreItems: () -> Unit = {},
     onLoadTextPreview: suspend (CloudFileItem) -> Result<String>,
     onDownload: (CloudFileItem) -> Unit,
@@ -586,6 +591,31 @@ fun CloudOnlinePreviewDialog(
     var isVideoFullscreen by remember { mutableStateOf(false) }
     val activeVideoFullscreen = isVideoFullscreen && currentKind == CloudPreviewKind.VIDEO
     val context = LocalContext.current
+    var wasDownloadingItemName by remember { mutableStateOf<String?>(null) }
+    var inlineFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    LaunchedEffect(downloadingItemId, errorMessage) {
+        if (downloadingItemId != null) {
+            val activeName = items.firstOrNull { it.id == downloadingItemId }?.name ?: currentItem.name
+            wasDownloadingItemName = activeName
+            inlineFeedback = null
+        } else if (wasDownloadingItemName != null) {
+            val finishedName = wasDownloadingItemName.orEmpty()
+            wasDownloadingItemName = null
+            val message = errorMessage?.takeIf { it.isNotBlank() }
+                ?: "Đã tải xuống: $finishedName"
+            val isError = !errorMessage.isNullOrBlank()
+            inlineFeedback = message to isError
+        }
+    }
+
+    LaunchedEffect(inlineFeedback) {
+        val currentFeedback = inlineFeedback ?: return@LaunchedEffect
+        if (!currentFeedback.second) {
+            delay(2800L)
+            if (inlineFeedback == currentFeedback) inlineFeedback = null
+        }
+    }
 
     // Restore default screen orientation whenever leaving the online Drive viewer
     DisposableEffect(Unit) {
@@ -968,8 +998,96 @@ fun CloudOnlinePreviewDialog(
                     }
                 }
 
+                // Download status / progress banner (visible above footer inside the fullscreen dialog)
+                val showDownloadBanner = downloadingItemId != null || inlineFeedback != null
+                if (!activeVideoFullscreen && showDownloadBanner) {
+                    val feedback = inlineFeedback
+                    val isErrorBanner = downloadingItemId == null && feedback?.second == true
+                    val bannerColor = when {
+                        isErrorBanner -> MaterialTheme.colorScheme.errorContainer
+                        downloadingItemId != null -> Color(0xFF1A2436)
+                        else -> Color(0xFF163022)
+                    }
+                    val contentTint = when {
+                        isErrorBanner -> MaterialTheme.colorScheme.onErrorContainer
+                        else -> Color.White
+                    }
+                    Surface(
+                        color = bannerColor,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag("cloud_preview_download_status")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (downloadingItemId != null) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Text(
+                                    text = if (downloadingItemId != null) {
+                                        operationMessage?.takeIf { it.isNotBlank() } ?: "Đang tải xuống..."
+                                    } else {
+                                        feedback?.first.orEmpty()
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = contentTint,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (downloadingItemId != null && downloadProgress != null) {
+                                    Text(
+                                        text = "${(downloadProgress.coerceIn(0f, 1f) * 100f).toInt()}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            if (downloadingItemId != null) {
+                                if (downloadProgress != null) {
+                                    LinearProgressIndicator(
+                                        progress = { downloadProgress.coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("cloud_preview_download_progress")
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("cloud_preview_download_progress")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Footer actions (hidden during fullscreen video playback)
                 if (!activeVideoFullscreen) {
+                    val isDownloadingCurrent = downloadingItemId == currentItem.id
+                    val downloadBtnLabel = when {
+                        isDownloadingCurrent && downloadProgress != null ->
+                            "Đang tải ${(downloadProgress.coerceIn(0f, 1f) * 100f).toInt()}%"
+                        isDownloadingCurrent -> "Đang tải..."
+                        else -> "Tải xuống"
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -991,13 +1109,26 @@ fun CloudOnlinePreviewDialog(
                         }
                         Button(
                             onClick = { onDownload(currentItem) },
+                            enabled = !isDownloadingCurrent,
+                            colors = ButtonDefaults.buttonColors(
+                                disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                                disabledContentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("cloud_preview_download_button")
                         ) {
-                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            if (isDownloadingCurrent) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Tải xuống", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(downloadBtnLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
