@@ -245,6 +245,7 @@ class FileManagerViewModel(
     private var analyzerJob: Job? = null
     private var analyzerOverviewJob: Job? = null
     private var activeTransferJob: Job? = null
+    internal var cloudDownloadJob: Job? = null
     private var recentFilesJob: Job? = null
     private var favoritesJob: Job? = null
     private var detailsJob: Job? = null
@@ -253,6 +254,16 @@ class FileManagerViewModel(
     private var lastIndexedAtMs: Long = 0L
     private var lastFavoritePaths: Set<String>? = null
     private var lastRecentQueryKey: Triple<List<String>, Boolean, Boolean>? = null
+
+    internal var cloudFileDownloader: suspend (CloudAccount, CloudFileItem, File, (Float) -> Unit) -> Result<File> =
+        { account, item, destinationDir, onProgress ->
+            cloudDriveRepository.downloadFile(account, item, destinationDir, onProgress)
+        }
+
+    internal var mediaStoreSyncRunner: (Context, File, String?) -> Unit =
+        { ctx, file, mime ->
+            com.example.util.MediaStoreSync.syncDownloadedFileToMediaStore(ctx, file, mime)
+        }
 
     init {
         observePreferences()
@@ -1370,32 +1381,54 @@ class FileManagerViewModel(
 
     fun downloadCloudFile(item: CloudFileItem) {
         val account = _uiState.value.cloudDriveState.activeAccount ?: return
-        if (_uiState.value.cloudDriveState.downloadingItemId == item.id) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    cloudDriveState = it.cloudDriveState.copy(
-                        operationMessage = "Đang tải xuống ${item.name}...",
-                        downloadingItemId = item.id,
-                        downloadProgress = if (item.sizeBytes > 0L) 0f else null,
-                        errorMessage = null
-                    )
-                )
-            }
-            val primaryRoot = File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
-            val preferredDir = File(primaryRoot, "Download/PRO_Files_Cloud")
-            val destDir = if (preferredDir.exists() || preferredDir.mkdirs()) {
-                preferredDir
+        val currentCloud = _uiState.value.cloudDriveState
+        val activeId = currentCloud.downloadingItemId
+        if (cloudDownloadJob?.isActive == true || activeId != null) {
+            val notice = if (activeId == item.id) {
+                "Tệp \"${item.name}\" đang được tải xuống, vui lòng đợi hoàn tất."
             } else {
-                File(fileRepository.getPersonalSpaceRoot(), "CloudDownloads").apply { mkdirs() }
+                "Đang có tệp khác đang tải xuống, vui lòng đợi hoàn tất."
             }
-            var lastReportedPct = -1
-            var lastReportMs = 0L
-            cloudDriveRepository.downloadFile(
-                account = account,
-                item = item,
-                destinationDir = destDir,
-                onProgress = { fraction ->
+            emitMessage(notice)
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                cloudDriveState = it.cloudDriveState.copy(
+                    operationMessage = "Đang tải xuống ${item.name}...",
+                    downloadingItemId = item.id,
+                    downloadProgress = if (item.sizeBytes > 0L) 0f else null,
+                    errorMessage = null
+                )
+            )
+        }
+
+        cloudDownloadJob = viewModelScope.launch {
+            var pendingError: String? = null
+            var downloadedSaved: File? = null
+            var resolvedDestDirName: String? = null
+            try {
+                val destDir = withContext(Dispatchers.IO) {
+                    val primaryRoot = File(
+                        _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
+                    )
+                    val preferredDir = File(primaryRoot, "Download/PRO_Files_Cloud")
+                    if (preferredDir.exists() || preferredDir.mkdirs()) {
+                        preferredDir
+                    } else {
+                        File(fileRepository.getPersonalSpaceRoot(), "CloudDownloads").apply { mkdirs() }
+                    }
+                }
+                resolvedDestDirName = destDir.name
+
+                var lastReportedPct = -1
+                var lastReportMs = 0L
+                val result = cloudFileDownloader(
+                    account,
+                    item,
+                    destDir
+                ) { fraction ->
                     val clamped = fraction.coerceIn(0f, 1f)
                     val pct = (clamped * 100f).toInt()
                     val now = System.currentTimeMillis()
@@ -1413,40 +1446,51 @@ class FileManagerViewModel(
                         }
                     }
                 }
-            ).fold(
-                onSuccess = { saved ->
-                    DirectoryCache.invalidateDirectory((saved.parentFile ?: destDir).absolutePath)
-                    fileRepository.markIndexIncompleteFor(saved.parentFile ?: destDir)
-                    com.example.util.MediaStoreSync.syncDownloadedFileToMediaStore(
-                        context = appContext,
-                        file = saved,
-                        hintMimeType = item.effectiveMimeType
-                    )
-                    _uiState.update {
-                        it.copy(
-                            cloudDriveState = it.cloudDriveState.copy(
-                                operationMessage = null,
-                                downloadingItemId = null,
-                                downloadProgress = null
-                            )
-                        )
+
+                result.fold(
+                    onSuccess = { saved ->
+                        withContext(Dispatchers.IO) {
+                            DirectoryCache.invalidateDirectory((saved.parentFile ?: destDir).absolutePath)
+                            fileRepository.markIndexIncompleteFor(saved.parentFile ?: destDir)
+                            mediaStoreSyncRunner(appContext, saved, item.effectiveMimeType)
+                        }
+                        downloadedSaved = saved
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) throw err
+                        pendingError = err.message ?: "Tải xuống thất bại."
                     }
-                    emitMessage("Đã tải xuống: ${saved.name} (${destDir.name})")
-                    refreshStorageAndCounts()
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            cloudDriveState = it.cloudDriveState.copy(
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                pendingError = t.message ?: "Tải xuống thất bại."
+            } finally {
+                val thisJob = kotlin.coroutines.coroutineContext[Job]
+                if (cloudDownloadJob === thisJob) {
+                    cloudDownloadJob = null
+                }
+                _uiState.update { state ->
+                    if (state.cloudDriveState.downloadingItemId != item.id) {
+                        state
+                    } else {
+                        state.copy(
+                            cloudDriveState = state.cloudDriveState.copy(
                                 operationMessage = null,
                                 downloadingItemId = null,
                                 downloadProgress = null,
-                                errorMessage = err.message ?: "Tải xuống thất bại."
+                                errorMessage = pendingError ?: state.cloudDriveState.errorMessage
                             )
                         )
                     }
                 }
-            )
+            }
+
+            val savedFile = downloadedSaved
+            if (savedFile != null) {
+                emitMessage("Đã tải xuống: ${savedFile.name} (${resolvedDestDirName.orEmpty()})")
+                refreshStorageAndCounts()
+            }
         }
     }
 
