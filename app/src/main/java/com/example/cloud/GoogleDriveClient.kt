@@ -356,10 +356,8 @@ class GoogleDriveClient(
             val targetName = when {
                 exportSpec != null && !safeBaseName.lowercase(Locale.ROOT).endsWith(exportSpec.fileExtension) ->
                     "$safeBaseName${exportSpec.fileExtension}"
-                exportSpec == null && !safeBaseName.contains('.') -> {
-                    val inferredExt = com.example.util.MediaStoreSync.extensionForMimeType(effectiveMime)
-                    if (inferredExt != null) "$safeBaseName$inferredExt" else safeBaseName
-                }
+                exportSpec == null ->
+                    com.example.util.MediaStoreSync.ensureFileNameHasExtension(safeBaseName, effectiveMime)
                 else -> safeBaseName
             }
             val targetFile = resolveUniqueLocalFile(destinationDir, targetName)
@@ -384,8 +382,10 @@ class GoogleDriveClient(
                 .get()
                 .build()
 
+            var responseMime: String? = null
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) throwForHttpError(res.code, res.body?.string().orEmpty(), "Tải xuống Google Drive thất bại")
+                responseMime = com.example.util.MediaStoreSync.normalizeMimeType(res.header("Content-Type"))
                 val body = res.body ?: throw IllegalStateException("Không nhận được dữ liệu tệp.")
                 val total = body.contentLength().takeIf { it > 0L } ?: item.sizeBytes
                 var copied = 0L
@@ -411,8 +411,33 @@ class GoogleDriveClient(
                     throw e
                 }
             }
+            val finalFile = if (exportSpec == null) {
+                val realMime = com.example.util.MediaStoreSync.resolveRealMimeType(
+                    targetFile,
+                    hintMimeType = responseMime ?: effectiveMime
+                )
+                val finalName = com.example.util.MediaStoreSync.ensureFileNameHasExtension(targetFile.name, realMime)
+                if (finalName != targetFile.name) {
+                    val renamed = resolveUniqueLocalFile(destinationDir, finalName)
+                    if (targetFile.renameTo(renamed)) {
+                        com.example.util.MediaStoreSync.logD(
+                            "[DRIVE_SYNC] Post-download appended extension: ${targetFile.name} -> ${renamed.name} mime=$realMime"
+                        )
+                        renamed
+                    } else {
+                        com.example.util.MediaStoreSync.logW(
+                            "[DRIVE_SYNC] Post-download rename failed: ${targetFile.name} -> ${renamed.name} mime=$realMime"
+                        )
+                        targetFile
+                    }
+                } else {
+                    targetFile
+                }
+            } else {
+                targetFile
+            }
             onProgress?.invoke(1f)
-            targetFile
+            finalFile
         }
     }
 

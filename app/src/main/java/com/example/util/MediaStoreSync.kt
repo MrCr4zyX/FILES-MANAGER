@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -7,20 +8,75 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Looper
 import android.provider.MediaStore
+import android.util.Log
 import java.io.File
 import java.io.FileInputStream
 import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Helpers to detect real MIME types, sync downloaded Cloud files with Android MediaStore
- * (so Gallery / Messenger pickers see them immediately), and sanitize filenames for sharing.
+ * (so Gallery / Messenger pickers see them immediately), resolve MediaStore URIs for sharing,
+ * and sanitize filenames for sharing.
  */
 object MediaStoreSync {
 
+    const val LOG_TAG = "PROFilesMedia"
+    const val DEFAULT_SCAN_TIMEOUT_MS = 3_000L
+
     private val NON_ASCII_MARKS = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val UNSAFE_FILE_CHARS = Regex("[^A-Za-z0-9_-]+")
+
+    private val KNOWN_IMAGE_EXTENSIONS = setOf(
+        "jpg", "jpeg", "jfif", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "tif", "tiff"
+    )
+    private val KNOWN_VIDEO_EXTENSIONS = setOf(
+        "mp4", "m4v", "mkv", "webm", "mov", "avi", "3gp", "3gpp", "flv", "wmv"
+    )
+    private val KNOWN_AUDIO_EXTENSIONS = setOf(
+        "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "amr"
+    )
+
+    internal var logSink: (level: String, tag: String, message: String) -> Unit = { level, tag, message ->
+        when (level) {
+            "W" -> Log.w(tag, message)
+            "E" -> Log.e(tag, message)
+            else -> Log.d(tag, message)
+        }
+    }
+
+    internal var mediaStoreQueryOverride: ((Context, File, String) -> Uri?)? = null
+    internal var mediaScannerOverride: ((Context, String, String?, Long) -> Uri?)? = null
+
+    internal fun logD(message: String) {
+        runCatching { logSink("D", LOG_TAG, message) }
+    }
+
+    internal fun logW(message: String) {
+        runCatching { logSink("W", LOG_TAG, message) }
+    }
+
+    internal fun logE(message: String, error: Throwable? = null) {
+        val full = if (error != null) "$message | error=${error::class.java.simpleName}: ${error.message}" else message
+        runCatching { logSink("E", LOG_TAG, full) }
+    }
+
+    fun resetTestHooks() {
+        logSink = { level, tag, message ->
+            when (level) {
+                "W" -> Log.w(tag, message)
+                "E" -> Log.e(tag, message)
+                else -> Log.d(tag, message)
+            }
+        }
+        mediaStoreQueryOverride = null
+        mediaScannerOverride = null
+    }
 
     fun normalizeMimeType(rawMime: String?): String? {
         val cleaned = rawMime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
@@ -225,18 +281,225 @@ object MediaStoreSync {
     }
 
     /**
+     * Checks whether [fileName] already ends with a recognized extension compatible with [mimeType].
+     * Correctly returns false for filenames containing dots that are NOT extensions (e.g., `trip.2026`).
+     */
+    fun hasValidExtensionForMime(fileName: String, mimeType: String?): Boolean {
+        val normalizedMime = normalizeMimeType(mimeType) ?: return fileName.lastIndexOf('.') in 1 until fileName.lastIndex
+        val expectedExt = extensionForMimeType(normalizedMime)
+        val dotIdx = fileName.lastIndexOf('.')
+        if (dotIdx <= 0 || dotIdx == fileName.lastIndex) return false
+        val currentExt = fileName.substring(dotIdx + 1).lowercase(Locale.ROOT)
+        if (currentExt.isBlank()) return false
+        return when {
+            normalizedMime.startsWith("image/") -> currentExt in KNOWN_IMAGE_EXTENSIONS
+            normalizedMime.startsWith("video/") -> currentExt in KNOWN_VIDEO_EXTENSIONS
+            normalizedMime.startsWith("audio/") -> currentExt in KNOWN_AUDIO_EXTENSIONS
+            expectedExt != null -> ".$currentExt" == expectedExt
+            else -> true
+        }
+    }
+
+    /**
+     * Appends the extension inferred from [mimeType] when [rawName] has no extension or its trailing
+     * dot-segment is not a valid extension for [mimeType] (e.g. `trip.2026` + `image/jpeg` -> `trip.2026.jpg`).
+     */
+    fun ensureFileNameHasExtension(rawName: String, mimeType: String?): String {
+        val expectedExt = extensionForMimeType(mimeType) ?: return rawName
+        return if (hasValidExtensionForMime(rawName, mimeType)) {
+            rawName
+        } else {
+            "$rawName$expectedExt"
+        }
+    }
+
+    internal fun findNoMediaFile(file: File): File? {
+        var dir = file.parentFile
+        var depth = 0
+        while (dir != null && depth < 4) {
+            val noMedia = File(dir, ".nomedia")
+            if (noMedia.exists()) return noMedia
+            if (dir.name.equals("0", ignoreCase = true) || dir.name.equals("emulated", ignoreCase = true)) break
+            dir = dir.parentFile
+            depth++
+        }
+        return null
+    }
+
+    private fun resolveUniqueRenamedFile(dir: File, desiredName: String): File {
+        val candidate = File(dir, desiredName)
+        if (!candidate.exists()) return candidate
+        val dot = desiredName.lastIndexOf('.')
+        val stem = if (dot > 0) desiredName.substring(0, dot) else desiredName
+        val ext = if (dot > 0) desiredName.substring(dot) else ""
+        var idx = 1
+        while (idx < 10_000) {
+            val next = File(dir, "$stem ($idx)$ext")
+            if (!next.exists()) return next
+            idx++
+        }
+        return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+    }
+
+    private fun ensureLocalFileHasExtension(file: File, mimeType: String, logPrefix: String): File {
+        if (!file.exists() || !file.isFile) return file
+        val desiredName = ensureFileNameHasExtension(file.name, mimeType)
+        if (desiredName == file.name) return file
+        val parent = file.parentFile ?: return file
+        val renamedTarget = resolveUniqueRenamedFile(parent, desiredName)
+        return if (file.renameTo(renamedTarget)) {
+            logD("$logPrefix Appended missing extension: ${file.absolutePath} -> ${renamedTarget.absolutePath} mime=$mimeType")
+            renamedTarget
+        } else {
+            logW("$logPrefix Failed to rename file to append extension: ${file.absolutePath} -> ${renamedTarget.absolutePath} mime=$mimeType")
+            file
+        }
+    }
+
+    /**
+     * Looks up an existing Android MediaStore `content://` URI for an image or video file.
+     * Checks both `canonicalPath` and `absolutePath` to handle `/sdcard` vs `/storage/emulated/0` symlinks.
+     */
+    fun findMediaStoreUri(context: Context, file: File, mimeType: String): Uri? {
+        val normalizedMime = normalizeMimeType(mimeType) ?: return null
+        val isImage = normalizedMime.startsWith("image/")
+        val isVideo = normalizedMime.startsWith("video/")
+        if (!isImage && !isVideo) return null
+
+        mediaStoreQueryOverride?.let { override ->
+            val found = override(context, file, normalizedMime)
+            logD("[SHARE] MediaStore lookup (override) path=${file.absolutePath} mime=$normalizedMime uri=${found ?: "null"}")
+            return found
+        }
+
+        val collection = if (isImage) {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        val candidates = listOfNotNull(
+            runCatching { file.canonicalPath }.getOrNull(),
+            file.absolutePath
+        ).distinct()
+
+        val resolver = context.applicationContext.contentResolver
+        for (path in candidates) {
+            val foundUri = runCatching {
+                val projection = arrayOf(MediaStore.MediaColumns._ID)
+                val selection = "${MediaStore.MediaColumns.DATA} = ?"
+                resolver.query(collection, projection, selection, arrayOf(path), null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val id = cursor.getLong(0)
+                        if (id > 0L) ContentUris.withAppendedId(collection, id) else null
+                    } else {
+                        null
+                    }
+                }
+            }.onFailure { err ->
+                logE("[SHARE] MediaStore query failed path=$path mime=$normalizedMime", err)
+            }.getOrNull()
+            if (foundUri != null) {
+                logD("[SHARE] MediaStore lookup HIT path=$path mime=$normalizedMime uri=$foundUri")
+                return foundUri
+            }
+        }
+        logD("[SHARE] MediaStore lookup MISS path=${file.absolutePath} mime=$normalizedMime")
+        return null
+    }
+
+    /**
+     * Triggers `MediaScannerConnection.scanFile` and waits up to [timeoutMs] (when off the main thread)
+     * for the resulting MediaStore `content://` URI. Always logs path, MIME type, and returned URI (`null` = failed).
+     */
+    fun scanFileAndAwaitUri(
+        context: Context,
+        file: File,
+        mimeType: String? = null,
+        timeoutMs: Long = DEFAULT_SCAN_TIMEOUT_MS,
+        logPrefix: String = "[DRIVE_SYNC]"
+    ): Uri? {
+        if (!file.exists() || !file.isFile) {
+            logW("$logPrefix MediaScanner skipped missing file path=${file.absolutePath}")
+            return null
+        }
+        val appContext = context.applicationContext
+        val scanPath = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        val normalizedMime = normalizeMimeType(mimeType)
+
+        mediaScannerOverride?.let { override ->
+            val result = override(appContext, scanPath, normalizedMime, timeoutMs)
+            if (result == null) {
+                val noMedia = findNoMediaFile(file)
+                logW("$logPrefix MediaScanner returned null (FAILED) path=$scanPath mime=${normalizedMime ?: "*/*"} noMedia=${noMedia?.absolutePath ?: "none"}")
+            } else {
+                logD("$logPrefix MediaScanner returned path=$scanPath mime=${normalizedMime ?: "*/*"} uri=$result")
+            }
+            return result
+        }
+
+        val mimeArray = normalizedMime?.let { arrayOf(it) }
+        val isMainThread = runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+        if (isMainThread) {
+            logW("$logPrefix MediaScanner called on main thread; running asynchronously path=$scanPath")
+            runCatching {
+                MediaScannerConnection.scanFile(appContext, arrayOf(scanPath), mimeArray) { scannedPath, uri ->
+                    if (uri == null) {
+                        val noMedia = findNoMediaFile(file)
+                        logW("$logPrefix MediaScanner returned null (FAILED) path=${scannedPath ?: scanPath} mime=${normalizedMime ?: "*/*"} noMedia=${noMedia?.absolutePath ?: "none"}")
+                    } else {
+                        logD("$logPrefix MediaScanner returned path=${scannedPath ?: scanPath} mime=${normalizedMime ?: "*/*"} uri=$uri")
+                    }
+                }
+            }.onFailure { err ->
+                logE("$logPrefix MediaScanner invocation failed path=$scanPath mime=${normalizedMime ?: "*/*"}", err)
+            }
+            return null
+        }
+
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<Uri?>(null)
+        val started = runCatching {
+            MediaScannerConnection.scanFile(appContext, arrayOf(scanPath), mimeArray) { scannedPath, uri ->
+                resultRef.set(uri)
+                if (uri == null) {
+                    val noMedia = findNoMediaFile(file)
+                    logW("$logPrefix MediaScanner returned null (FAILED) path=${scannedPath ?: scanPath} mime=${normalizedMime ?: "*/*"} noMedia=${noMedia?.absolutePath ?: "none"}")
+                } else {
+                    logD("$logPrefix MediaScanner returned path=${scannedPath ?: scanPath} mime=${normalizedMime ?: "*/*"} uri=$uri")
+                }
+                latch.countDown()
+            }
+        }.onFailure { err ->
+            logE("$logPrefix MediaScanner invocation failed path=$scanPath mime=${normalizedMime ?: "*/*"}", err)
+        }.isSuccess
+        if (!started) return null
+
+        val completed = runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!completed) {
+            logW("$logPrefix MediaScanner TIMED_OUT after ${timeoutMs}ms path=$scanPath mime=${normalizedMime ?: "*/*"}")
+            return null
+        }
+        return resultRef.get()
+    }
+
+    /**
      * Immediately indexes a downloaded Cloud file into Android MediaStore so Gallery and
      * messaging apps (Facebook Messenger, Zalo, etc.) see it right away.
      *
-     * When the file fell back to app-private storage on Android 10+ (so MediaScanner cannot index it),
-     * copies media files into the corresponding public MediaStore collection.
+     * Appends missing extensions from MIME/magic bytes when needed, invokes MediaScannerConnection,
+     * and logs the scanned path and returned URI (`null` = failed).
+     *
+     * Returns the resulting MediaStore [Uri] when available (or `null` if scanning/copying failed).
      */
     fun syncDownloadedFileToMediaStore(
         context: Context,
         file: File,
         hintMimeType: String? = null
-    ) {
-        if (!file.exists() || !file.isFile || file.length() <= 0L) return
+    ): Uri? {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) {
+            logW("[DRIVE_SYNC] Skipped invalid downloaded file path=${file.absolutePath} exists=${file.exists()} size=${file.length()}")
+            return null
+        }
         val appContext = context.applicationContext
         val mimeType = resolveRealMimeType(file, hintMimeType)
         val isMedia = mimeType.startsWith("image/") ||
@@ -245,20 +508,42 @@ object MediaStoreSync {
 
         if (isInAppPrivateStorage(appContext, file)) {
             if (isMedia && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                insertMediaStoreCopy(appContext, file, mimeType)
+                val copied = insertMediaStoreCopy(appContext, file, mimeType)
+                if (copied == null) {
+                    logW("[DRIVE_SYNC] Private storage MediaStore copy FAILED source=${file.absolutePath} mime=$mimeType uri=null")
+                } else {
+                    logD("[DRIVE_SYNC] Private storage copiedToMediaStore source=${file.absolutePath} mime=$mimeType uri=$copied")
+                }
+                return copied
             }
-            return
+            logD("[DRIVE_SYNC] Skipped private storage non-media path=${file.absolutePath} mime=$mimeType")
+            return null
         }
 
-        val scanPath = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
-        val mimeArray = if (mimeType != "*/*") arrayOf(mimeType) else null
-        runCatching {
-            MediaScannerConnection.scanFile(appContext, arrayOf(scanPath), mimeArray) { _, uri ->
-                if (uri == null && isMedia && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    insertMediaStoreCopy(appContext, file, mimeType)
-                }
-            }
+        val targetFile = if (isMedia) {
+            ensureLocalFileHasExtension(file, mimeType, "[DRIVE_SYNC]")
+        } else {
+            file
         }
+        val scannedUri = scanFileAndAwaitUri(
+            context = appContext,
+            file = targetFile,
+            mimeType = mimeType,
+            timeoutMs = 5_000L,
+            logPrefix = "[DRIVE_SYNC]"
+        )
+        if (scannedUri != null) return scannedUri
+
+        if (isMedia && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val insertedUri = insertMediaStoreCopy(appContext, targetFile, mimeType)
+            if (insertedUri == null) {
+                logW("[DRIVE_SYNC] Fallback insertMediaStoreCopy FAILED path=${targetFile.absolutePath} mime=$mimeType uri=null")
+            } else {
+                logD("[DRIVE_SYNC] Fallback insertMediaStoreCopy success path=${targetFile.absolutePath} mime=$mimeType uri=$insertedUri")
+            }
+            return insertedUri
+        }
+        return null
     }
 
     private fun insertMediaStoreCopy(context: Context, source: File, mimeType: String): Uri? {
@@ -276,10 +561,7 @@ object MediaStoreSync {
                         "${Environment.DIRECTORY_MUSIC}/PRO_Files_Cloud"
                 else -> return null
             }
-            val displayName = source.name.let { raw ->
-                val expectedExt = extensionForMimeType(mimeType)
-                if (expectedExt != null && !raw.contains('.')) "$raw$expectedExt" else raw
-            }
+            val displayName = ensureFileNameHasExtension(source.name, mimeType)
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
@@ -303,6 +585,8 @@ object MediaStoreSync {
                 resolver.delete(inserted, null, null)
                 throw t
             }
+        }.onFailure { err ->
+            logE("[DRIVE_SYNC] insertMediaStoreCopy threw exception source=${source.absolutePath} mime=$mimeType", err)
         }.getOrNull()
     }
 }

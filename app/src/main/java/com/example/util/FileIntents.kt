@@ -17,10 +17,17 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 
+enum class ShareUriSource {
+    MEDIASTORE_EXISTING,
+    MEDIASTORE_SCANNED,
+    FILE_PROVIDER_FALLBACK
+}
+
 data class PreparedShareItem(
     val uri: Uri,
     val displayName: String,
-    val mimeType: String
+    val mimeType: String,
+    val uriSource: ShareUriSource = ShareUriSource.FILE_PROVIDER_FALLBACK
 )
 
 object FileIntents {
@@ -93,12 +100,13 @@ object FileIntents {
     }
 
     /**
-     * Resolves real MIME types and stages image files with problematic names/extensions
-     * (e.g., uppercase `.JPG`, missing extensions, Vietnamese/space characters, or mismatched format)
-     * into `cacheDir/shared_media/` so FileProvider.getType() and receivers like Facebook Messenger
-     * receive a consistent, readable image URI.
+     * Resolves real MIME types and selects the safest share URI:
+     * 1. For public images/videos: prefer an existing Android MediaStore `content://` URI.
+     * 2. If not indexed yet: scan via `MediaScannerConnection` (with timeout) to obtain a MediaStore URI.
+     * 3. Only if MediaStore lookup and scan fail (or for private/non-media files): fall back to `FileProvider`,
+     *    staging problematic image names into `cacheDir/shared_media/`.
      *
-     * Call on a background dispatcher (IO) when sharing from UI.
+     * Logs the chosen URI source under tag `PROFilesMedia`. Call on `Dispatchers.IO`.
      */
     fun prepareSharePayload(context: Context, files: List<File>): Result<List<PreparedShareItem>> {
         return runCatching {
@@ -109,27 +117,73 @@ object FileIntents {
             pruneStaleShareCache(context)
             shareableFiles.map { file ->
                 val mimeType = MediaStoreSync.resolveRealMimeType(file)
-                val preferredFile = if (
-                    mimeType.startsWith("image/") &&
-                    file.length() in 1L..MAX_STAGE_IMAGE_BYTES &&
-                    !MediaStoreSync.isCleanAsciiFileName(file.name, mimeType)
-                ) {
-                    stageCleanImageCopy(context, file, mimeType) ?: file
-                } else {
-                    file
-                }
-                val (targetFile, uri) = try {
-                    preferredFile to getFileProviderUri(context, preferredFile)
-                } catch (_: IllegalArgumentException) {
-                    val staged = stageCleanImageCopy(context, file, mimeType)
-                        ?: throw IllegalArgumentException("Không thể tạo liên kết chia sẻ cho tệp này.")
-                    staged to getFileProviderUri(context, staged)
-                }
-                PreparedShareItem(
-                    uri = uri,
-                    displayName = targetFile.name,
-                    mimeType = mimeType
+                val isImageOrVideo = mimeType.startsWith("image/") || mimeType.startsWith("video/")
+                val isPrivate = MediaStoreSync.isInAppPrivateStorage(context, file)
+                MediaStoreSync.logD(
+                    "[SHARE] Preparing path=${file.absolutePath} size=${file.length()} mime=$mimeType isMedia=$isImageOrVideo isPrivate=$isPrivate"
                 )
+
+                val mediaStorePair: Pair<Uri, ShareUriSource>? = if (isImageOrVideo && !isPrivate && file.length() > 0L) {
+                    val existing = MediaStoreSync.findMediaStoreUri(context, file, mimeType)
+                    if (existing != null) {
+                        existing to ShareUriSource.MEDIASTORE_EXISTING
+                    } else {
+                        val scanned = MediaStoreSync.scanFileAndAwaitUri(
+                            context = context,
+                            file = file,
+                            mimeType = mimeType,
+                            timeoutMs = MediaStoreSync.DEFAULT_SCAN_TIMEOUT_MS,
+                            logPrefix = "[SHARE]"
+                        )
+                        if (scanned != null) {
+                            scanned to ShareUriSource.MEDIASTORE_SCANNED
+                        } else {
+                            null
+                        }
+                    }
+                } else {
+                    if (isImageOrVideo && isPrivate) {
+                        MediaStoreSync.logD("[SHARE] Skipping MediaStore (PRIVATE_STORAGE) path=${file.absolutePath}")
+                    }
+                    null
+                }
+
+                val prepared = if (mediaStorePair != null) {
+                    PreparedShareItem(
+                        uri = mediaStorePair.first,
+                        displayName = file.name,
+                        mimeType = mimeType,
+                        uriSource = mediaStorePair.second
+                    )
+                } else {
+                    val preferredFile = if (
+                        mimeType.startsWith("image/") &&
+                        file.length() in 1L..MAX_STAGE_IMAGE_BYTES &&
+                        !MediaStoreSync.isCleanAsciiFileName(file.name, mimeType)
+                    ) {
+                        stageCleanImageCopy(context, file, mimeType) ?: file
+                    } else {
+                        file
+                    }
+                    val (targetFile, uri) = try {
+                        preferredFile to getFileProviderUri(context, preferredFile)
+                    } catch (_: IllegalArgumentException) {
+                        val staged = stageCleanImageCopy(context, file, mimeType)
+                            ?: throw IllegalArgumentException("Không thể tạo liên kết chia sẻ cho tệp này.")
+                        staged to getFileProviderUri(context, staged)
+                    }
+                    PreparedShareItem(
+                        uri = uri,
+                        displayName = targetFile.name,
+                        mimeType = mimeType,
+                        uriSource = ShareUriSource.FILE_PROVIDER_FALLBACK
+                    )
+                }
+
+                MediaStoreSync.logD(
+                    "[SHARE] Resolved uriSource=${prepared.uriSource} name=${prepared.displayName} mime=${prepared.mimeType} scheme=${prepared.uri.scheme} authority=${prepared.uri.authority} uri=${prepared.uri}"
+                )
+                prepared
             }
         }
     }
@@ -171,6 +225,9 @@ object FileIntents {
         }
         return if (items.size == 1) {
             val item = items.first()
+            MediaStoreSync.logD(
+                "[SHARE] Chooser action=ACTION_SEND uriSource=${item.uriSource} mime=${item.mimeType} uri=${item.uri}"
+            )
             val clip = ClipData(
                 ClipDescription(item.displayName, arrayOf(item.mimeType)),
                 ClipData.Item(item.uri)
@@ -197,6 +254,9 @@ object FileIntents {
                     if (commonPrefix != null && commonPrefix != "*") "$commonPrefix/*" else "*/*"
                 }
             }
+            MediaStoreSync.logD(
+                "[SHARE] Chooser action=ACTION_SEND_MULTIPLE count=${items.size} aggregateMime=$aggregateMime sources=${items.joinToString(",") { it.uriSource.name }}"
+            )
             val clip = ClipData(
                 ClipDescription("Chia sẻ ${items.size} tệp", distinctMimes.toTypedArray()),
                 ClipData.Item(uris.first())
