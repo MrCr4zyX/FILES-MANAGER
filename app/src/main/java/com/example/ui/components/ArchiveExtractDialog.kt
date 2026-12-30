@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -104,7 +105,7 @@ fun ArchiveExtractDialog(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -119,7 +120,6 @@ fun ArchiveExtractDialog(
                     TextButton(onClick = { folder = policy.sourceParent }) {
                         Text("Về vị trí tệp", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = {
                             newFolderName = ""

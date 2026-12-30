@@ -655,7 +655,7 @@ fun CloudOnlinePreviewDialog(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Mở trên Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         Button(

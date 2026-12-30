@@ -128,7 +128,9 @@ fun CloudDriveScreen(
     onLoadTextPreview: suspend (CloudFileItem) -> Result<String> = {
         Result.failure(IllegalStateException("Chưa hỗ trợ xem trước trực tuyến."))
     },
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onResumePendingDownload: (String) -> Unit = {},
+    onDiscardPendingDownload: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -498,6 +500,17 @@ fun CloudDriveScreen(
                         onDismissTask = onDismissUploadTask,
                         onMinimize = { onSetUploadMinimized(true) }
                     )
+                }
+
+                if (state.downloadingItemId == null) {
+                    val pending = state.pendingDownloads.firstOrNull { it.accountId == activeAccount?.id }
+                    if (pending != null) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Chưa hoàn tất: ${pending.item.name}", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            TextButton(onClick = { onResumePendingDownload(pending.key) }) { Text("Tiếp tục") }
+                            TextButton(onClick = { onDiscardPendingDownload(pending.key) }) { Text("Bỏ") }
+                        }
+                    }
                 }
 
                 if (showSearchBar) {

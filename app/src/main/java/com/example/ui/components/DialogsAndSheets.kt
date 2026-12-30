@@ -587,7 +587,7 @@ fun FileActionsBottomSheet(
                 }
                 SheetActionRow(
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
-                    label = stringResource(R.string.action_open_external),
+                    label = if (item.isInstallablePackage) "Cài đặt ứng dụng" else stringResource(R.string.action_open_external),
                     onClick = { onDismiss(); onOpenExternal() }
                 )
                 SheetActionRow(

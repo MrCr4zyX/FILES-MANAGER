@@ -193,7 +193,7 @@ interface FileIndexDao {
         WHERE indexed_files_fts MATCH :ftsQuery
           AND (substr(f.path, 1, length(:rootPrefix) - 1) = substr(:rootPrefix, 1, length(:rootPrefix) - 1))
           AND (:showHidden = 1 OR f.is_hidden = 0)
-          AND (:category IS NULL OR f.category = :category)
+          AND (:category IS NULL OR CASE WHEN f.is_directory = 0 AND f.extension IN ('apk','aab','apks','xapk','apkm') THEN 'APK' ELSE f.category END = :category)
           AND (:minSize IS NULL OR (f.is_directory = 0 AND f.size_bytes >= :minSize))
           AND (:maxSize IS NULL OR (f.is_directory = 0 AND f.size_bytes <= :maxSize))
           AND (:minModified IS NULL OR f.last_modified >= :minModified)
@@ -218,7 +218,7 @@ interface FileIndexDao {
         WHERE (substr(path, 1, length(:rootPrefix) - 1) = substr(:rootPrefix, 1, length(:rootPrefix) - 1))
           AND (:showHidden = 1 OR is_hidden = 0)
           AND (:normalizedQuery = '' OR normalized_name LIKE :likeQuery OR extension = :normalizedQuery)
-          AND (:category IS NULL OR category = :category)
+          AND (:category IS NULL OR CASE WHEN is_directory = 0 AND extension IN ('apk','aab','apks','xapk','apkm') THEN 'APK' ELSE category END = :category)
           AND (:minSize IS NULL OR (is_directory = 0 AND size_bytes >= :minSize))
           AND (:maxSize IS NULL OR (is_directory = 0 AND size_bytes <= :maxSize))
           AND (:minModified IS NULL OR last_modified >= :minModified)

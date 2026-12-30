@@ -14,11 +14,28 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** State lives with the workspace tab, not with an offscreen pager composition. */
 internal class InstalledAppsTabState(val tabId: String, context: Context, private val scope: CoroutineScope) {
     val repository = InstalledAppRepository(context.applicationContext)
     val listState = LazyListState()
+    data class BackupHistoryEntry(val name: String, val location: String, val time: Long)
+    private val historyPrefs = context.applicationContext.getSharedPreferences("app_backup_history_v26", Context.MODE_PRIVATE)
+    var backupHistory by mutableStateOf<List<BackupHistoryEntry>>(runCatching {
+        val entries = JSONArray(historyPrefs.getString("entries", "[]") ?: "[]")
+        (0 until entries.length()).mapNotNull { i ->
+            entries.optJSONObject(i)?.let { BackupHistoryEntry(it.optString("name"), it.optString("location"), it.optLong("time")) }
+        }.take(100)
+    }.getOrDefault(emptyList()))
+        private set
+    private fun recordBackup(backup: ApkBackup) {
+        backupHistory = (listOf(BackupHistoryEntry(backup.name, backup.location, System.currentTimeMillis())) + backupHistory).take(100)
+        val json = JSONArray()
+        backupHistory.forEach { json.put(JSONObject().put("name", it.name).put("location", it.location).put("time", it.time)) }
+        historyPrefs.edit().putString("entries", json.toString()).apply()
+    }
     var apps by mutableStateOf<List<InstalledAppRecord>>(emptyList())
         private set
     var loading by mutableStateOf(false)
@@ -107,8 +124,10 @@ internal class InstalledAppsTabState(val tabId: String, context: Context, privat
                 for ((index, record) in records.withIndex()) {
                     status = "Đang sao lưu ${index + 1}/${records.size}: ${record.label}"
                     try {
-                        last = repository.backup(record)
+                        val saved = repository.backup(record)
+                        last = saved
                         done++
+                        runCatching { recordBackup(saved) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {

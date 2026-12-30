@@ -50,6 +50,7 @@ object PresentationAndEpubParsers {
 
     fun parseEpub(file: File): EpubBookContent {
         ZipFile(file).use { zip ->
+            DocumentParsers.ensurePreviewArchiveWithinLimit(zip)
             val opfPath = zip.getEntry("META-INF/container.xml")?.let { entry ->
                 zip.getInputStream(entry).use { parseContainerOpfPath(it) }
             }
@@ -113,6 +114,7 @@ object PresentationAndEpubParsers {
     private fun parsePptx(file: File): PresentationContent {
         val slides = mutableListOf<PresentationSlide>()
         ZipFile(file).use { zip ->
+            DocumentParsers.ensurePreviewArchiveWithinLimit(zip)
             val slideEntries = zip.entries().asSequence()
                 .map { it.name }
                 .filter { it.matches(Regex("""ppt/slides/slide\d+\.xml""")) }
@@ -266,6 +268,7 @@ object PresentationAndEpubParsers {
     private fun parseOdp(file: File): PresentationContent {
         val slides = mutableListOf<PresentationSlide>()
         ZipFile(file).use { zip ->
+            DocumentParsers.ensurePreviewArchiveWithinLimit(zip)
             val entry = zip.getEntry("content.xml")
                 ?: throw IllegalStateException("Tệp ODP thiếu content.xml.")
             zip.getInputStream(entry).use { stream ->

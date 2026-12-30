@@ -50,12 +50,17 @@ import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
+private val appIconCache = android.util.LruCache<String, ImageBitmap>(128)
+
 @Composable
 private fun AppIcon(pkg: String, updatedAt: Long) {
     val context = LocalContext.current
-    val icon by produceState<ImageBitmap?>(null, pkg, updatedAt) {
+    val key = "$pkg:$updatedAt"
+    val icon by produceState<ImageBitmap?>(appIconCache.get(key), key) {
         value = withContext(Dispatchers.IO) {
-            runCatching { context.packageManager.getApplicationIcon(pkg).toBitmap(48, 48).asImageBitmap() }.getOrNull()
+            appIconCache.get(key) ?: runCatching {
+                context.packageManager.getApplicationIcon(pkg).toBitmap(48, 48).asImageBitmap()
+            }.getOrNull()?.also { appIconCache.put(key, it) }
         }
     }
     val bitmap = icon
@@ -107,6 +112,7 @@ internal fun InstalledAppsScreen(
     val usageEnabled = state.usageEnabled
     var detail by remember(state) { mutableStateOf<InstalledAppRecord?>(null) }
     var sortMenu by remember(state) { mutableStateOf(false) }
+    var showBackupHistory by remember(state) { mutableStateOf(false) }
     var resumed by remember(lifecycle) {
         mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
@@ -295,6 +301,10 @@ internal fun InstalledAppsScreen(
                 )
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = state.listState) {
+                if (visible.isEmpty() && !loading && !busy) item {
+                    Text("Không tìm thấy ứng dụng.", modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 items(visible, key = { it.pkg }) { app ->
                     Row(
                         Modifier
@@ -377,6 +387,12 @@ internal fun InstalledAppsScreen(
                 ) {
                     Text("Tệp APK", style = MaterialTheme.typography.labelMedium)
                 }
+                if (!busy && selected.isEmpty()) {
+                    TextButton(onClick = { showBackupHistory = true },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                        Text("Lịch sử", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 if (busy) {
                     OutlinedButton(
                         onClick = { state.cancelBackup() },
@@ -384,7 +400,7 @@ internal fun InstalledAppsScreen(
                     ) {
                         Text("Dừng sao lưu", style = MaterialTheme.typography.labelMedium)
                     }
-                } else {
+                } else if (selected.isNotEmpty()) {
                     Button(
                         onClick = { state.backup(apps.filter { it.pkg in selected }) },
                         enabled = selected.isNotEmpty(),
@@ -396,6 +412,22 @@ internal fun InstalledAppsScreen(
                 }
             }
         }
+    }
+    if (isActive && showBackupHistory) {
+        AlertDialog(onDismissRequest = { showBackupHistory = false },
+            title = { Text("Lịch sử sao lưu APK") },
+            text = {
+                if (state.backupHistory.isEmpty()) Text("Chưa có bản sao lưu.")
+                else LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.backupHistory) { entry ->
+                        Text(entry.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(entry.location, style = MaterialTheme.typography.labelSmall)
+                        Text(dateLabel(entry.time), style = MaterialTheme.typography.labelSmall)
+                        HorizontalDivider()
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBackupHistory = false }) { Text("Đóng") } })
     }
     if (isActive) {
         detail?.let { app ->

@@ -21,6 +21,12 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Verify package manifest and split selection (host Java)
+        run: |
+          mkdir -p /tmp/profiles-package-tests
+          javac --release 11 -d /tmp/profiles-package-tests app/src/main/java/com/example/installer/*.java tools/VerifyPackageEngine.java
+          java -cp /tmp/profiles-package-tests VerifyPackageEngine
+
       - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:

@@ -92,13 +92,23 @@ object FileIntents {
             "md", "kt", "kts", "java", "gradle", "sh", "log", "yml", "yaml", "ini", "conf" -> "text/plain"
             "json" -> "application/json"
             "pdf" -> "application/pdf"
-            "zip" -> "application/zip"
+            "zip", "apks", "xapk", "apkm", "aab" -> "application/zip"
+            "apk" -> "application/vnd.android.package-archive"
             else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extensionLower) ?: "*/*"
         }
     }
 
     fun openFileExternally(context: Context, file: File): Result<Unit> {
         return runCatching {
+            val extension = file.extension.lowercase(Locale.ROOT)
+            if (extension in setOf("apks", "xapk", "apkm")) {
+                context.startActivity(Intent(context, com.example.installer.AdvancedPackageActivity::class.java).apply {
+                    putExtra("path", file.absolutePath)
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+                return@runCatching
+            }
+            if (extension == "aab") error("AAB là gói phát hành, không thể cài trực tiếp. Hãy chọn Xem / Giải nén.")
             val uri = getFileProviderUri(context, file)
             val mimeType = MediaStoreSync.resolveRealMimeType(file)
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -110,7 +120,11 @@ object FileIntents {
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
-                context.startActivity(chooser)
+                if (extension == "apk") {
+                    viewIntent.setDataAndType(uri, "application/vnd.android.package-archive")
+                    if (context !is Activity) viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(viewIntent)
+                } else context.startActivity(chooser)
             } catch (_: ActivityNotFoundException) {
                 throw IllegalStateException("Không tìm thấy ứng dụng hỗ trợ mở loại tệp này.")
             }

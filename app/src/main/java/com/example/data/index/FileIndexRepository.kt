@@ -544,8 +544,7 @@ class FileIndexRepository(
     }
 
     private fun toFileItem(entity: IndexedFileEntity): FileItem {
-        val category = runCatching { FileCategory.valueOf(entity.category) }
-            .getOrDefault(if (entity.isDirectory) FileCategory.FOLDER else FileCategory.OTHER)
+        val category = FileCategory.fromFile(entity.isDirectory, entity.extension, entity.mimeType)
         return FileItem(
             path = entity.path,
             name = entity.name,

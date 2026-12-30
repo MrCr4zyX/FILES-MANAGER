@@ -59,7 +59,6 @@ import coil.compose.AsyncImage
 import coil.drawable.MovieDrawable
 import coil.request.ImageRequest
 import coil.request.repeatCount
-import coil.size.Size as CoilSize
 import com.example.model.ThemeMode
 import com.example.ui.theme.TepSachTheme
 import com.example.util.FileIntents
@@ -114,7 +113,7 @@ private fun StandaloneImageViewerScreen(
             .data(file)
             .apply {
                 if (isGif) {
-                    size(CoilSize.ORIGINAL)
+                    size(if ((context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice) 1024 else 2048)
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) allowHardware(false)
                 }
             }

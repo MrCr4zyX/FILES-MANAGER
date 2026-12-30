@@ -276,6 +276,8 @@ internal fun WorkspaceTabPageContent(
                 onDismissUploadTask = { viewModel.dismissCloudUploadTask(it) },
                 onSetUploadMinimized = { viewModel.setCloudUploadMinimized(it) },
                 onDownloadFile = { viewModel.downloadCloudFile(it) },
+                onResumePendingDownload = { viewModel.resumePendingDriveDownload(it) },
+                onDiscardPendingDownload = { viewModel.discardPendingDriveDownload(it) },
                 onRenameFile = { item, newName -> viewModel.renameCloudFile(item, newName) },
                 onDeleteFile = { viewModel.deleteCloudFile(it) },
                 onNativeGoogleSignInSuccess = { email, token -> viewModel.completeNativeGoogleDriveSignIn(email, token) },

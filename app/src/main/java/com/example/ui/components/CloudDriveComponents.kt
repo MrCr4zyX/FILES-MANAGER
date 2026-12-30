@@ -202,7 +202,7 @@ internal fun CloudUploadQueuePanel(
                 }
                 val statusLabel = when (task.status) {
                     CloudUploadStatus.RUNNING -> "Đang tải lên • $pct%"
-                    CloudUploadStatus.PAUSED -> "Đã tạm dừng • $pct%"
+                    CloudUploadStatus.PAUSED -> task.errorMessage ?: "Đã tạm dừng • $pct%"
                     CloudUploadStatus.COMPLETED -> "Hoàn tất"
                     CloudUploadStatus.FAILED -> task.errorMessage ?: "Thất bại"
                     CloudUploadStatus.CANCELLED -> "Đã hủy"

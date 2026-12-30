@@ -455,7 +455,7 @@ class FileManagerViewModel(
     private var observedMediaDirty = false
 
     fun onObservedFileChange(directory: String?, mediaChanged: Boolean) {
-        directory?.let { dirtyObservedPaths.add(it); DirectoryCache.invalidateDirectory(it) }
+        directory?.let { dirtyObservedPaths.add(it); DirectoryCache.invalidateDirectory(it); DirectoryPageEngine.invalidate(it) }
         observedMediaDirty = observedMediaDirty || mediaChanged
         observerRefreshJob?.cancel()
         observerRefreshJob = viewModelScope.launch {
@@ -616,7 +616,7 @@ class FileManagerViewModel(
         }
 
         tabJobs.remove(tab.id)?.cancel()
-        directorySnapshots.remove(tab.id)
+        directorySnapshots.remove(tab.id)?.close()
         val newTabs = state.tabs.toMutableList().apply { removeAt(index) }
         val newIndex = when {
             state.activeTabIndex > index -> state.activeTabIndex - 1
@@ -1159,6 +1159,13 @@ class FileManagerViewModel(
 
     fun disconnectCloudAccount(accountId: String) {
         viewModelScope.launch {
+            cloudUploadControls.filterValues { it.account.id == accountId }.keys.toList().forEach(::cancelCloudUpload)
+            if (_uiState.value.cloudDriveState.activeAccount?.id == accountId) {
+                cloudDownloadJob?.cancel()
+                cloudDownloadJob?.join()
+            }
+            driveQueue.downloads().filter { it.accountId == accountId }.forEach { driveQueue.discardDownload(it.key) }
+            refreshPendingDownloads()
             cloudDriveRepository.disconnectAccount(accountId)
             withContext(Dispatchers.IO) {
                 com.example.cloud.CloudMediaEngine.clearCache(appContext)
@@ -1371,6 +1378,49 @@ class FileManagerViewModel(
     )
 
     private val cloudUploadControls = mutableMapOf<String, CloudUploadControl>()
+    private val driveQueue = com.example.cloud.DriveQueueStore(appContext)
+
+    init {
+        val accounts = cloudDriveRepository.accounts.value
+        val restored = driveQueue.records("up_").mapNotNull { (id, j) ->
+            runCatching {
+                val account = accounts.firstOrNull { it.id == j.getString("account") } ?: return@runCatching null
+                val uri = Uri.parse(j.getString("uri"))
+                val control = CloudUploadControl(uri, account, j.getString("folder"),
+                    j.getString("name"), j.getString("mime"), j.getLong("size"),
+                    j.optString("session").takeIf { it.isNotBlank() })
+                cloudUploadControls[id] = control
+                CloudUploadTask(id, account.id, control.folderId, control.fileName, control.totalBytes,
+                    status = CloudUploadStatus.PAUSED, errorMessage = "Đã khôi phục; nhấn Tiếp tục.")
+            }.getOrNull()
+        }
+        _uiState.update { state -> state.copy(cloudDriveState = state.cloudDriveState.copy(
+            uploadTasks = restored, pendingDownloads = driveQueue.downloads())) }
+    }
+
+    private fun releaseDriveGrant(uri: Uri?) {
+        if (uri == null || driveQueue.records("up_").any { it.second.optString("uri") == uri.toString() }) return
+        runCatching { appContext.contentResolver.releasePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
+
+    private fun refreshPendingDownloads() {
+        _uiState.update { it.copy(cloudDriveState = it.cloudDriveState.copy(pendingDownloads = driveQueue.downloads())) }
+    }
+
+    fun discardPendingDriveDownload(key: String) {
+        if (cloudDownloadJob?.isActive == true) return
+        runCatching { driveQueue.discardDownload(key); refreshPendingDownloads() }
+            .onFailure { emitMessage("Không thể xóa hàng đợi Drive.") }
+    }
+
+    fun resumePendingDriveDownload(key: String) {
+        val pending = driveQueue.downloads().firstOrNull { it.key == key } ?: return
+        if (_uiState.value.cloudDriveState.activeAccount?.id != pending.accountId) {
+            emitMessage("Hãy chọn đúng tài khoản Drive của tác vụ."); return
+        }
+        downloadCloudFile(pending.item)
+    }
+
 
     fun uploadUriToCloud(uri: Uri) {
         val cloudState = _uiState.value.cloudDriveState
@@ -1395,6 +1445,15 @@ class FileManagerViewModel(
             mimeType = meta.mimeType,
             totalBytes = meta.sizeBytes
         )
+        try {
+            appContext.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            driveQueue.put(taskId, org.json.JSONObject().put("account", account.id)
+                .put("uri", uri.toString()).put("folder", parentId).put("name", meta.fileName)
+                .put("mime", meta.mimeType).put("size", meta.sizeBytes).put("created", System.currentTimeMillis()))
+        } catch (_: Exception) {
+            emitMessage("Không thể lưu quyền đọc lâu dài cho tệp này. Hãy chọn tệp từ bộ nhớ thiết bị.")
+            return
+        }
         cloudUploadControls[taskId] = control
         _uiState.update { state ->
             state.copy(
@@ -1422,6 +1481,9 @@ class FileManagerViewModel(
     fun resumeCloudUpload(taskId: String) {
         val control = cloudUploadControls[taskId] ?: return
         val current = _uiState.value.cloudDriveState.uploadTasks.firstOrNull { it.id == taskId } ?: return
+        if (cloudDriveRepository.accounts.value.none { it.id == control.account.id }) {
+            emitMessage("Tài khoản Drive của tác vụ chưa kết nối."); return
+        }
         if (current.status != CloudUploadStatus.PAUSED && current.status != CloudUploadStatus.FAILED) return
         updateCloudUploadTask(taskId) {
             it.copy(status = CloudUploadStatus.RUNNING, errorMessage = null)
@@ -1430,7 +1492,11 @@ class FileManagerViewModel(
     }
 
     fun cancelCloudUpload(taskId: String) {
-        cloudUploadControls.remove(taskId)?.job?.cancel()
+        val control = cloudUploadControls[taskId]
+        runCatching { driveQueue.remove(taskId) }.onFailure { emitMessage("Không thể xóa hàng đợi Drive."); return }
+        cloudUploadControls.remove(taskId)
+        control?.job?.cancel()
+        releaseDriveGrant(control?.uri)
         _uiState.update { state ->
             state.copy(
                 cloudDriveState = state.cloudDriveState.copy(
@@ -1443,7 +1509,10 @@ class FileManagerViewModel(
     fun dismissCloudUploadTask(taskId: String) {
         val task = _uiState.value.cloudDriveState.uploadTasks.firstOrNull { it.id == taskId } ?: return
         if (task.status == CloudUploadStatus.RUNNING) return
+        val control = cloudUploadControls[taskId]
+        runCatching { driveQueue.remove(taskId) }.onFailure { emitMessage("Không thể xóa hàng đợi Drive."); return }
         cloudUploadControls.remove(taskId)
+        releaseDriveGrant(control?.uri)
         _uiState.update { state ->
             state.copy(
                 cloudDriveState = state.cloudDriveState.copy(
@@ -1468,7 +1537,10 @@ class FileManagerViewModel(
             previous?.join()
             currentCoroutineContext().ensureActive()
             var lastProgressAt = 0L
-            val result = cloudDriveRepository.uploadUriStream(
+            val result = try {
+                val currentSize = withContext(Dispatchers.IO) { resolveUploadMetadata(control.uri).sizeBytes }
+                require(control.totalBytes < 0 || currentSize == control.totalBytes) { "Kích thước tệp nguồn đã thay đổi; hãy chọn lại tệp." }
+                cloudDriveRepository.uploadUriStream(
                 account = control.account,
                 parentId = control.folderId,
                 uri = control.uri,
@@ -1476,7 +1548,7 @@ class FileManagerViewModel(
                 mimeType = control.mimeType,
                 totalBytes = control.totalBytes,
                 existingSessionUrl = control.sessionUrl,
-                onSessionCreated = { session -> control.sessionUrl = session },
+                onSessionCreated = { session -> driveQueue.updateSession(taskId, session); control.sessionUrl = session },
                 onProgress = { uploaded, total ->
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now - lastProgressAt >= 200L || (total > 0 && uploaded >= total)) {
@@ -1490,10 +1562,14 @@ class FileManagerViewModel(
                     }
                 }
             )
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Result.failure(e) }
             currentCoroutineContext().ensureActive()
             result.fold(
                 onSuccess = { uploadedItem ->
+                    runCatching { driveQueue.remove(taskId) }.onFailure { emitMessage("Đã tải lên nhưng chưa thể xóa nhật ký.") }
                     cloudUploadControls.remove(taskId)
+                    releaseDriveGrant(control.uri)
                     updateCloudUploadTask(taskId) { task ->
                         task.copy(
                             uploadedBytes = task.totalBytes.coerceAtLeast(uploadedItem.sizeBytes),
@@ -1591,6 +1667,11 @@ class FileManagerViewModel(
             return
         }
 
+        val queueKey = try { driveQueue.saveDownload(account, item) } catch (_: Exception) {
+            emitMessage("Không thể lưu hàng đợi tải xuống."); return
+        }
+        refreshPendingDownloads()
+
         _uiState.update {
             it.copy(
                 cloudDriveState = it.cloudDriveState.copy(
@@ -1655,6 +1736,10 @@ class FileManagerViewModel(
 
                 result.fold(
                     onSuccess = { saved ->
+                        downloadedSaved = saved
+                        // Transfer is complete even if index/gallery synchronization fails.
+                        runCatching { driveQueue.discardDownload(queueKey) }.onFailure { emitMessage("Đã lưu tệp nhưng chưa thể xóa nhật ký.") }
+                        refreshPendingDownloads()
                         withContext(Dispatchers.IO) {
                             DirectoryCache.invalidateDirectory((saved.parentFile ?: destDir).absolutePath)
                             fileRepository.markIndexIncompleteFor(saved.parentFile ?: destDir)
@@ -1662,7 +1747,6 @@ class FileManagerViewModel(
                             downloadedIsMedia = mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/")
                             mediaSyncSucceeded = mediaStoreSyncRunner(appContext, saved, mime) != null
                         }
-                        downloadedSaved = saved
                     },
                     onFailure = { err ->
                         if (err is CancellationException) throw err
@@ -1940,6 +2024,8 @@ class FileManagerViewModel(
         }
         if (fileItem.isDirectory) {
             openStorageInNewTab(path = fileItem.path, label = fileItem.name)
+        } else if (fileItem.isInstallablePackage) {
+            openExternally(fileItem)
         } else if (fileItem.isInAppPreviewable) {
             openPreview(fileItem)
         } else {
@@ -2109,7 +2195,7 @@ class FileManagerViewModel(
             return
         }
         tabJobs.remove(active.id)?.cancel()
-        directorySnapshots.remove(active.id)
+        directorySnapshots.remove(active.id)?.close()
         updateTab(active.id) { it.copy(isSearchActive = true, directoryPageTotal = null, isLoading = false) }
         _uiState.update { it.withClearedSelection() }
     }
@@ -2226,6 +2312,8 @@ class FileManagerViewModel(
         }
         if (item.isDirectory) {
             navigateDirectoryInActiveTab(item.path)
+        } else if (item.isInstallablePackage) {
+            openExternally(item)
         } else if (item.isInAppPreviewable) {
             openPreview(item)
         } else {
@@ -2423,6 +2511,8 @@ class FileManagerViewModel(
     fun openRecentOrFavoriteItem(item: FileItem) {
         if (item.isDirectory) {
             openStorageInNewTab(path = item.path, label = item.name)
+        } else if (item.isInstallablePackage) {
+            openExternally(item)
         } else if (item.isInAppPreviewable) {
             openPreview(item)
         } else {
@@ -2836,8 +2926,22 @@ class FileManagerViewModel(
         } else {
             _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
         }
+        val fromHomepage = active.kind == TabKind.HOMEPAGE
         viewModelScope.launch {
-            fileRepository.createTextFile(File(parentPath), name, content).fold(
+            val targetParent = if (fromHomepage) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val root = File(parentPath).canonicalFile
+                        val notes = File(root, "Pro Files Notes")
+                        if ((!notes.exists() && !notes.mkdirs()) || !notes.isDirectory ||
+                            notes.canonicalFile.parentFile != root || notes.canonicalFile != notes.absoluteFile) null else notes
+                    }.getOrNull()
+                } ?: run {
+                    emitMessage("Không thể tạo thư mục Pro Files Notes.")
+                    return@launch
+                }
+            } else File(parentPath)
+            fileRepository.createTextFile(targetParent, name, content).fold(
                 onSuccess = { created ->
                     reloadAllContentTabs()
                     refreshCategoryCounts()
@@ -3730,7 +3834,7 @@ class FileManagerViewModel(
                     if (current.currentPath != tab.currentPath || current.isSearchActive) current
                     else current.copy(items = current.items + page, isLoading = false)
                 }
-                if (start + page.size >= total) directorySnapshots.remove(tabId)
+                if (start + page.size >= total) directorySnapshots.remove(tabId)?.close()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 if (_uiState.value.activeTab.id == tabId) {
@@ -3762,16 +3866,16 @@ class FileManagerViewModel(
         tabJobs[tabId] = viewModelScope.launch {
             updateTab(tabId) { it.copy(isLoading = true, errorMessage = null) }
             val prefs = _uiState.value.preferences
-            directorySnapshots.remove(tabId)
+            directorySnapshots.remove(tabId)?.close()
             if (requestedKind == TabKind.DIRECTORY && !tab.isSearchActive) {
                 try {
                     val snapshot = fileRepository.openDirectorySnapshot(File(requestedPath),
-                        prefs.showHiddenFiles, prefs.sortOption, prefs.sortDirection)
+                        prefs.showHiddenFiles, prefs.sortOption, prefs.sortDirection, forceRefresh)
                     val items = fileRepository.readDirectoryPage(snapshot, 0, DirectoryPageEngine.PAGE_SIZE)
                     if (tabLoadVersions[tabId] != requestVersion) return@launch
                     val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return@launch
                     if (current.currentPath != requestedPath || current.isSearchActive) return@launch
-                    if (snapshot.total > items.size) directorySnapshots[tabId] = snapshot
+                    if (snapshot.total > items.size) directorySnapshots[tabId] = snapshot else snapshot.close()
                     updateTab(tabId) { it.copy(items = items, directoryPageTotal = snapshot.total,
                         isLoading = false, errorMessage = null) }
                     if (_uiState.value.activeTab.id == tabId) {

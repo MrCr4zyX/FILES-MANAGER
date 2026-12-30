@@ -775,9 +775,19 @@ class FileRepository internal constructor(
     }
 
     internal suspend fun openDirectorySnapshot(
-        directory: File, showHidden: Boolean, sortOption: SortOption, sortDirection: SortDirection
+        directory: File, showHidden: Boolean, sortOption: SortOption, sortDirection: SortDirection,
+        forceRefresh: Boolean = false
     ): DirectoryPageEngine.Snapshot = withContext(Dispatchers.IO) {
-        DirectoryPageEngine.scan(directory, showHidden, sortOption, sortDirection)
+        if (com.example.util.MediaStoreSync.isInAppPrivateStorage(context, directory)) {
+            DirectoryPageEngine.scan(directory, showHidden, sortOption, sortDirection, forceRefresh, allowCache = false)
+        } else {
+            try {
+                DirectoryPageEngine.scanSqlite(context.cacheDir, directory, showHidden, sortOption, sortDirection)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) {
+                DirectoryPageEngine.scan(directory, showHidden, sortOption, sortDirection, forceRefresh)
+            }
+        }
     }
 
     internal suspend fun readDirectoryPage(
@@ -1142,9 +1152,9 @@ class FileRepository internal constructor(
             "%.txt", "%.csv", "%.rtf", "%.odt", "%.epub", "%.mobi", "%.md", "%.xml", "%.log"
         )
 
+        private val APK_SQL_ARGS = arrayOf("%.apk", "%.aab", "%.apks", "%.xapk", "%.apkm")
         private val APK_SQL_SELECTION =
-            "${MediaStore.MediaColumns.SIZE} > 0 AND ($DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
-        private val APK_SQL_ARGS = arrayOf("%.apk", "%.aab")
+            "${MediaStore.MediaColumns.SIZE} > 0 AND (" + APK_SQL_ARGS.joinToString(" OR ") { "$DATA_COL LIKE ?" } + ")"
 
         private val ARCHIVE_SQL_SELECTION =
             "${MediaStore.MediaColumns.SIZE} > 0 AND ($DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ? OR $DATA_COL LIKE ?)"
@@ -1905,7 +1915,7 @@ class FileRepository internal constructor(
     }
 
     suspend fun listZipEntries(zipFile: File): Result<List<ZipEntryNode>> =
-        if (zipFile.extension.equals("rar", true)) PasswordArchiveHelper.list(zipFile)
+        if (zipFile.extension.equals("rar", true) || PasswordArchiveHelper.isPackageArchive(zipFile)) PasswordArchiveHelper.list(zipFile)
         else if (ExtendedArchiveHelper.supports(zipFile)) ExtendedArchiveHelper.list(zipFile)
         else {
             val legacy = ZipArchiveHelper.listZipEntries(zipFile)
@@ -1924,7 +1934,7 @@ class FileRepository internal constructor(
             if (mediaPaths.size < 2048 && MediaMutationSync.isPublicMediaPath(context, file)) mediaPaths.add(file.absolutePath)
         }
         return try {
-        (if (zipFile.extension.equals("rar", true) || (password != null && PasswordArchiveHelper.supports(zipFile)))
+        (if (zipFile.extension.equals("rar", true) || PasswordArchiveHelper.isPackageArchive(zipFile) || (password != null && PasswordArchiveHelper.supports(zipFile)))
             PasswordArchiveHelper.extract(zipFile, destinationDir, selectedEntryNames, password, onProgress, onExtracted = extracted)
         else if (ExtendedArchiveHelper.supports(zipFile))
             ExtendedArchiveHelper.extract(zipFile, destinationDir, selectedEntryNames, onProgress, password, onExtracted = extracted)
@@ -1953,7 +1963,7 @@ class FileRepository internal constructor(
         zipFile: File,
         entryName: String,
         password: String? = null
-    ): Result<File> = if (zipFile.extension.equals("rar", true) || (password != null && PasswordArchiveHelper.supports(zipFile)))
+    ): Result<File> = if (zipFile.extension.equals("rar", true) || PasswordArchiveHelper.isPackageArchive(zipFile) || (password != null && PasswordArchiveHelper.supports(zipFile)))
         PasswordArchiveHelper.preview(zipFile, entryName, context.cacheDir, password)
     else if (ExtendedArchiveHelper.supports(zipFile))
         ExtendedArchiveHelper.preview(zipFile, entryName, context.cacheDir, password)

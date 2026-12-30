@@ -408,7 +408,7 @@ fun ViewOnPcScreen(
                                 runtimeState.history.map { it.clientIp }.distinct().size
                             }
                             Text(
-                                text = "Phiên hiện tại: ${runtimeState.history.size} hoạt động • $uniqueClients thiết bị kết nối",
+                                text = "Nhật ký gần đây: ${runtimeState.history.size} hoạt động • $uniqueClients IP đã ghi nhận",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )

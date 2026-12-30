@@ -1140,7 +1140,7 @@ private fun ZoomableGalleryImagePage(
             .data(File(item.path))
             .apply {
                 if (item.isGifImage) {
-                    size(2048)
+                    size(if ((context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice) 1024 else 2048)
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                         allowHardware(false)
                     }

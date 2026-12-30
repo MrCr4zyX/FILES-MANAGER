@@ -41,6 +41,7 @@ object CloudMediaEngine {
 
     @Synchronized
     fun clearCache(context: Context) {
+        context.getSharedPreferences("cloud_video_positions_v26", Context.MODE_PRIVATE).edit().clear().apply()
         // Never release a cache which a live player may still reference.
         runCatching {
             val existing = cache
@@ -67,11 +68,35 @@ object CloudMediaEngine {
         }.getOrElse { http }
     }
 
+    // Only hashed, revision-scoped keys are persisted. Unknown revisions are never remembered.
+    fun savedPosition(context: Context, key: String?): Long {
+        if (key == null) return 0L
+        return context.getSharedPreferences("cloud_video_positions_v26", Context.MODE_PRIVATE)
+            .getLong(key, 0L).coerceAtLeast(0L)
+    }
+
+    @Synchronized fun savePosition(context: Context, key: String?, position: Long, duration: Long) {
+        if (key == null || duration <= 0L) return
+        val prefs = context.getSharedPreferences("cloud_video_positions_v26", Context.MODE_PRIVATE)
+        val edit = prefs.edit()
+        if (position < 1_000L || position >= duration - 2_000L) {
+            edit.remove(key).remove("t:$key")
+        } else {
+            edit.putLong(key, position).putLong("t:$key", System.currentTimeMillis())
+            val timestamps = prefs.all.filterKeys { it.startsWith("t:") }
+            val overflow = (timestamps.size + (if (timestamps.containsKey("t:$key")) 0 else 1) - 100).coerceAtLeast(0)
+            timestamps.entries.filter { it.key != "t:$key" }.sortedBy { it.value as? Long ?: 0L }
+                .take(overflow).forEach { edit.remove(it.key).remove(it.key.removePrefix("t:")) }
+        }
+        edit.apply()
+    }
+
     /** Must run on the main looper. */
     fun player(context: Context, source: DataSource.Factory, url: String, cacheKey: String?): ExoPlayer {
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val control = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(12_000, 30_000, 1_000, 2_500)
+            .setBufferDurationsMs(if (manager.isLowRamDevice) 8_000 else 12_000,
+                if (manager.isLowRamDevice) 20_000 else 40_000, 750, 2_500)
             .setTargetBufferBytes((if (manager.isLowRamDevice) 12 else 32) * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()

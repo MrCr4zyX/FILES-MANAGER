@@ -94,7 +94,6 @@ import coil.drawable.MovieDrawable
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.repeatCount
-import coil.size.Size as CoilSize
 import com.example.cloud.CloudMediaEngine
 import com.example.cloud.CloudVideoStreamProxy
 import com.example.util.ImageCacheManager
@@ -156,7 +155,7 @@ internal fun ZoomableCloudImage(
                     diskCachePolicy(CachePolicy.DISABLED)
                 }
                 if (isGif) {
-                    size(CoilSize.ORIGINAL)
+                    size(if ((context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice) 1024 else 2048)
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                         allowHardware(false)
                     }
@@ -335,6 +334,10 @@ internal fun OnlineCloudVideoPlayer(
     var isMuted by remember(mediaUrl) { mutableStateOf(false) }
     var durationMs by remember(mediaUrl) { mutableIntStateOf(0) }
     var positionMs by remember(mediaUrl) { mutableIntStateOf(0) }
+    var bufferedMs by remember(mediaUrl) { mutableIntStateOf(0) }
+    var retryPositionMs by remember(mediaUrl, revisionKey) {
+        mutableIntStateOf(CloudMediaEngine.savedPosition(context, revisionKey).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+    }
     var isScrubbing by remember(mediaUrl) { mutableStateOf(false) }
     var scrubMs by remember(mediaUrl) { mutableIntStateOf(0) }
     var controlsVisible by remember(mediaUrl) { mutableStateOf(true) }
@@ -387,10 +390,12 @@ internal fun OnlineCloudVideoPlayer(
             addListener(listener)
             volume = if (isMuted) 0f else 1f
             playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            if (retryPositionMs > 0) seekTo(retryPositionMs.toLong())
             prepare()
         }
         onDispose {
             lifecycle.removeObserver(observer)
+            if (player != null && player.duration > 0) CloudMediaEngine.savePosition(context, revisionKey, player.currentPosition, player.duration)
             player?.removeListener(listener)
             player?.release()
             if (playerRef === player) playerRef = null
@@ -405,6 +410,7 @@ internal fun OnlineCloudVideoPlayer(
             if (!isScrubbing) {
                 durationMs = player.duration.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
                 positionMs = player.currentPosition.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                bufferedMs = player.bufferedPosition.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
             }
             delay(if (player.isPlaying) 250L else 500L)
         }
@@ -424,7 +430,7 @@ internal fun OnlineCloudVideoPlayer(
             verticalArrangement = Arrangement.Center
         ) {
             Text(streamError.orEmpty(), color = Color.White, modifier = Modifier.padding(16.dp))
-            Button(onClick = { retry++ }) { Text("Thử lại") }
+            Button(onClick = { retryPositionMs = positionMs; retry++ }) { Text("Thử lại") }
             Button(onClick = onOpenInBrowser) { Text("Mở trên Drive") }
             OutlinedButton(onClick = onDownload) { Text("Tải xuống") }
         }
@@ -528,7 +534,7 @@ internal fun OnlineCloudVideoPlayer(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Đang đệm video...",
+                        text = if (durationMs > 0) "Đang đệm · ${(bufferedMs.toLong() * 100 / durationMs).coerceIn(0, 100)}%" else "Đang đệm video...",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White
                     )

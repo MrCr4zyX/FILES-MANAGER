@@ -89,6 +89,21 @@ object DocumentParsers {
         }
     }
 
+    internal fun ensurePreviewArchiveWithinLimit(zip: ZipFile) {
+        var bytes = 0L
+        require(zip.size() <= 20_000) { "Tài liệu có quá nhiều thành phần; hãy mở bằng ứng dụng chuyên dụng." }
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val entry = entries.nextElement()
+            if (entry.isDirectory) continue
+            require(entry.size >= 0L && entry.size <= 128L * 1024 * 1024 &&
+                entry.size <= 256L * 1024 * 1024 - bytes) {
+                "Tài liệu quá lớn để xem trực tiếp; hãy mở bằng ứng dụng chuyên dụng."
+            }
+            bytes += entry.size
+        }
+    }
+
     fun parseWordDocument(file: File): WordDocumentContent {
         val ext = file.extension.lowercase(Locale.ROOT)
         return when (ext) {
@@ -118,6 +133,7 @@ object DocumentParsers {
     private fun parseDocx(file: File): WordDocumentContent {
         val blocks = mutableListOf<WordBlock>()
         ZipFile(file).use { zip ->
+            ensurePreviewArchiveWithinLimit(zip)
             val docEntry = zip.getEntry("word/document.xml")
                 ?: throw IllegalStateException("Tệp DOCX thiếu nội dung word/document.xml.")
 
@@ -331,6 +347,7 @@ object DocumentParsers {
     private fun parseOdt(file: File): WordDocumentContent {
         val blocks = mutableListOf<WordBlock>()
         ZipFile(file).use { zip ->
+            ensurePreviewArchiveWithinLimit(zip)
             val contentEntry = zip.getEntry("content.xml")
                 ?: throw IllegalStateException("Tệp ODT thiếu content.xml.")
             zip.getInputStream(contentEntry).use { stream ->
@@ -435,6 +452,7 @@ object DocumentParsers {
     // ------------------------------------------------------------------------
 
     private fun parseRtf(file: File): WordDocumentContent {
+        ensureLegacyFileWithinLimit(file, "rtf")
         val raw = file.readText(Charsets.ISO_8859_1)
         val out = StringBuilder()
         var i = 0
@@ -580,6 +598,7 @@ object DocumentParsers {
         var truncatedNotice: String? = null
 
         ZipFile(file).use { zip ->
+            ensurePreviewArchiveWithinLimit(zip)
             val sharedStrings = zip.getEntry("xl/sharedStrings.xml")?.let { entry ->
                 zip.getInputStream(entry).buffered(64 * 1024).use { parseSharedStrings(it) }
             } ?: emptyList()
@@ -629,6 +648,7 @@ object DocumentParsers {
         val parser = newXmlParser(stream)
         var event = parser.eventType
         var inSi = false
+        var totalChars = 0L
         val sb = StringBuilder()
 
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -646,6 +666,10 @@ object DocumentParsers {
                 }
                 XmlPullParser.END_TAG -> {
                     if (localName(parser.name) == "si" && inSi) {
+                        totalChars += sb.length
+                        require(list.size < 200_000 && totalChars <= 16_000_000L) {
+                            "Bảng tính có quá nhiều chuỗi; hãy mở bằng ứng dụng chuyên dụng."
+                        }
                         list.add(sb.toString())
                         inSi = false
                     }
@@ -872,6 +896,7 @@ object DocumentParsers {
     private fun parseOds(file: File): SpreadsheetWorkbook {
         val sheets = mutableListOf<SpreadsheetSheet>()
         ZipFile(file).use { zip ->
+            ensurePreviewArchiveWithinLimit(zip)
             val contentEntry = zip.getEntry("content.xml")
                 ?: throw IllegalStateException("Tệp ODS thiếu content.xml.")
             zip.getInputStream(contentEntry).use { stream ->

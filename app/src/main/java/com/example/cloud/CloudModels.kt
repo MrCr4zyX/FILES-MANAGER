@@ -127,7 +127,8 @@ data class CloudDriveUiState(
     val setupGuidanceProvider: CloudProvider? = null,
     val showGoogleSha1Dialog: Boolean = false,
     val uploadTasks: List<CloudUploadTask> = emptyList(),
-    val isUploadPanelMinimized: Boolean = false
+    val isUploadPanelMinimized: Boolean = false,
+    val pendingDownloads: List<PendingDriveDownload> = emptyList()
 ) {
     val activeAccount: CloudAccount?
         get() = accounts.firstOrNull { it.id == activeAccountId } ?: accounts.firstOrNull()

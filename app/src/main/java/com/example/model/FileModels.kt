@@ -14,6 +14,7 @@ enum class FileCategory {
     OTHER;
 
     companion object {
+        private val packageExtensions = setOf("apk", "aab", "apks", "xapk", "apkm")
         private val imageExtensions = setOf(
             "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "svg"
         )
@@ -39,7 +40,7 @@ enum class FileCategory {
             if (isDirectory) return FOLDER
             val ext = extension.lowercase(Locale.ROOT)
             return when {
-                ext == "apk" || ext == "aab" -> APK
+                ext in packageExtensions -> APK
                 ext in imageExtensions || mimeType?.startsWith("image/") == true -> IMAGE
                 ext in videoExtensions || mimeType?.startsWith("video/") == true -> VIDEO
                 ext in audioExtensions || mimeType?.startsWith("audio/") == true -> AUDIO
@@ -81,7 +82,7 @@ data class FileItem(
         get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("xls", "xlsx", "ods", "csv", "tsv")
 
     val isZipPreviewable: Boolean
-        get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "tar", "gz", "tgz", "7z", "rar")
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "tar", "gz", "tgz", "7z", "rar", "apks", "xapk", "apkm", "aab")
 
     val isPptPreviewable: Boolean
         get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("ppt", "pptx", "odp")
@@ -109,6 +110,9 @@ data class FileItem(
 
     val isAudioPreviewable: Boolean
         get() = !isDirectory && category == FileCategory.AUDIO
+
+    val isInstallablePackage: Boolean
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("apk", "apks", "xapk", "apkm")
 
     val isApkIconExtractable: Boolean
         get() = !isDirectory && extension.lowercase(Locale.ROOT) == "apk"

@@ -612,7 +612,7 @@ internal fun SelectionBottomBar(
                     }
                     if (selectedSingleFile != null) {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_open_external), color = MaterialTheme.colorScheme.onSurface) },
+                            text = { Text(if (selectedSingleFile.isInstallablePackage) "Cài đặt ứng dụng" else stringResource(R.string.action_open_external), color = MaterialTheme.colorScheme.onSurface) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                             onClick = { onToggleMoreMenu(false); onOpenExternal(selectedSingleFile) },
                             modifier = Modifier.testTag("selection_open_external_menu")

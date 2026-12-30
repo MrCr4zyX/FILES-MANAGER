@@ -160,7 +160,8 @@ class GoogleDriveClient(
             var sessionUrl = existingSessionUrl
             var startOffset = 0L
 
-            if (!sessionUrl.isNullOrBlank() && totalBytes > 0L) {
+            if (!sessionUrl.isNullOrBlank()) {
+                require(totalBytes >= 0L) { "Không thể tiếp tục nguồn không rõ kích thước. Hãy kiểm tra Drive trước khi tải lại." }
                 val queried = queryResumableOffset(sessionUrl, totalBytes)
                 when {
                     queried.completedItem != null -> {
@@ -171,9 +172,8 @@ class GoogleDriveClient(
                         startOffset = queried.nextOffset
                     }
                     else -> {
-                        // Session expired or invalid -> start a clean session
-                        sessionUrl = null
-                        startOffset = 0L
+                        // Do not create duplicates after an ambiguous completion or expired session.
+                        error("Phiên tải lên đã hết hạn. Kiểm tra Drive rồi bỏ tác vụ và chọn lại tệp nếu cần.")
                     }
                 }
             }
@@ -202,6 +202,9 @@ class GoogleDriveClient(
                         ?: throw IllegalStateException("Google Drive không trả về URL phiên tải lên.")
                 }
                 startOffset = 0L
+            }
+            require(checkNotNull(sessionUrl).toHttpUrl().let { it.isHttps && it.host in setOf("www.googleapis.com", "upload.googleapis.com") }) {
+                "URL phiên tải lên không hợp lệ."
             }
             onSessionCreated?.invoke(sessionUrl)
 
@@ -242,6 +245,7 @@ class GoogleDriveClient(
                 }
 
                 if (bytesInChunk == 0) {
+                    check(knownTotal < 0 || offset == knownTotal) { "Tệp nguồn bị cắt ngắn." }
                     val finalTotal = knownTotal.takeIf { it >= 0L } ?: offset
                     val finalizeReq = Request.Builder()
                         .url(sessionUrl)
@@ -260,6 +264,7 @@ class GoogleDriveClient(
 
                 val isStreamEof = bytesInChunk < chunkSize ||
                     (knownTotal > 0L && (offset + bytesInChunk) >= knownTotal)
+                require(knownTotal < 0 || offset + bytesInChunk <= knownTotal) { "Kích thước tệp nguồn đã thay đổi." }
                 val endByte = offset + bytesInChunk - 1L
                 val totalMarker = if (knownTotal > 0L) {
                     knownTotal.toString()
@@ -280,7 +285,11 @@ class GoogleDriveClient(
                     val code = chunkRes.code
                     val respBody = chunkRes.body?.string().orEmpty()
                     when {
-                        code == 308 -> null
+                        code == 308 -> {
+                            val ack = chunkRes.header("Range")
+                            require(ack == "bytes=0-$endByte") { "Máy chủ chưa xác nhận đủ dữ liệu. Hãy tiếp tục lại phiên." }
+                            null
+                        }
                         chunkRes.isSuccessful -> parseSingleFile(JSONObject(respBody), parentId)
                         else -> throwForHttpError(code, respBody, "Tải lên Google Drive thất bại")
                     }
@@ -302,13 +311,13 @@ class GoogleDriveClient(
     )
 
     private fun queryResumableOffset(sessionUrl: String, totalBytes: Long): ResumableOffsetQuery {
+        require(sessionUrl.toHttpUrl().let { it.isHttps && it.host in setOf("www.googleapis.com", "upload.googleapis.com") })
         val probeReq = Request.Builder()
             .url(sessionUrl)
             .header("Content-Range", "bytes */$totalBytes")
             .put(ByteArray(0).toRequestBody(null, 0, 0))
             .build()
-        return runCatching {
-            httpClient.newCall(probeReq).execute().use { res ->
+        return httpClient.newCall(probeReq).execute().use { res ->
                 val body = res.body?.string().orEmpty()
                 when {
                     res.isSuccessful -> ResumableOffsetQuery(
@@ -318,12 +327,16 @@ class GoogleDriveClient(
                     res.code == 308 -> {
                         val range = res.header("Range").orEmpty()
                         val lastByte = range.substringAfter("-", "").toLongOrNull()
-                        ResumableOffsetQuery(nextOffset = if (lastByte != null) lastByte + 1L else 0L)
+                        val next = if (range.isBlank()) 0L else {
+                            require(range.startsWith("bytes=0-") && lastByte != null && lastByte >= 0 && lastByte < totalBytes)
+                            lastByte + 1L
+                        }
+                        ResumableOffsetQuery(nextOffset = next)
                     }
-                    else -> ResumableOffsetQuery(nextOffset = -1L)
+                    res.code == 404 || res.code == 410 -> ResumableOffsetQuery(nextOffset = -1L)
+                    else -> throwForHttpError(res.code, body, "Không thể kiểm tra phiên tải lên")
                 }
-            }
-        }.getOrElse { ResumableOffsetQuery(nextOffset = -1L) }
+        }
     }
 
     private fun skipFully(input: InputStream, bytesToSkip: Long) {
@@ -339,13 +352,19 @@ class GoogleDriveClient(
                 remaining -= read
             }
         }
+        check(remaining == 0L) { "Tệp nguồn đã thay đổi hoặc không đầy đủ." }
     }
 
-    suspend fun downloadFile(
+    suspend fun downloadFile(accessToken: String, item: CloudFileItem, destinationDir: File,
+                             onProgress: ((Float) -> Unit)? = null): Result<File> =
+        downloadFile(accessToken, item, destinationDir, onProgress, null)
+
+    internal suspend fun downloadFile(
         accessToken: String,
         item: CloudFileItem,
         destinationDir: File,
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)?,
+        checkpoint: DriveDownloadCheckpoint?
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(destinationDir.exists() && destinationDir.isDirectory) { "Thư mục lưu không hợp lệ." }
@@ -376,53 +395,119 @@ class GoogleDriveClient(
                     .build()
             }
 
-            val req = Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer $accessToken")
-                .get()
-                .build()
-
-            val partialFile = File(destinationDir, ".pro_download_${java.util.UUID.randomUUID()}.part")
+            val partialFile = checkpoint?.partial ?: File(destinationDir, ".pro_download_${java.util.UUID.randomUUID()}.part")
             var responseMime: String? = null
+            check(partialFile.canonicalFile == File(destinationDir.canonicalFile, partialFile.name)) { "Đường dẫn tệp tạm không an toàn." }
+            val retained = checkpoint?.load?.invoke()
+            var validator: String? = retained?.first
+            var expectedTotal: Long? = retained?.second
+            if (exportSpec != null || validator == null || (expectedTotal != null && partialFile.length() >= checkNotNull(expectedTotal))) {
+                partialFile.delete()
+                validator = null
+                expectedTotal = null
+            }
+            var published = false
             try {
-            httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) throwForHttpError(res.code, res.body?.string().orEmpty(), "Tải xuống Google Drive thất bại")
-                responseMime = com.example.util.MediaStoreSync.normalizeMimeType(res.header("Content-Type"))
-                if (effectiveMime.startsWith("image/") || effectiveMime.startsWith("video/") || effectiveMime.startsWith("audio/")) {
-                    check(responseMime != "text/html" && responseMime != "application/json") {
-                        "Google Drive trả về dữ liệu không phải media."
-                    }
-                }
-                val body = res.body ?: throw IllegalStateException("Không nhận được dữ liệu tệp.")
-                val total = body.contentLength().takeIf { it > 0L } ?: item.sizeBytes
-                var copied = 0L
-                try {
-                    body.byteStream().use { input ->
-                        BufferedOutputStream(FileOutputStream(partialFile), 64 * 1024).use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                out.write(buf, 0, read)
-                                copied += read
-                                if (total > 0L) {
-                                    onProgress?.invoke((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                var attempt = 0
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val offset = if (exportSpec == null && validator != null) partialFile.length() else 0L
+                    val request = Request.Builder().url(url)
+                        .header("Authorization", "Bearer $accessToken")
+                        .header("Accept-Encoding", "identity")
+                        .apply {
+                            if (offset > 0) {
+                                header("Range", "bytes=$offset-")
+                                header("If-Range", checkNotNull(validator))
+                            }
+                        }.get().build()
+                    try {
+                        httpClient.newCall(request).execute().use { res ->
+                            if (res.code == 416 && offset > 0L) {
+                                validator = null; expectedTotal = null; partialFile.delete()
+                                throw java.net.ProtocolException("Range không còn hợp lệ.")
+                            }
+                            if (!res.isSuccessful) throwForHttpError(res.code, res.body?.string().orEmpty(), "Tải xuống Google Drive thất bại")
+                            val responseTag = res.header("ETag")?.takeIf { it.startsWith("\"") && it.endsWith("\"") }
+                            val body = res.body ?: error("Không nhận được dữ liệu tệp.")
+                            val append = offset > 0 && res.code == 206
+                            val encoding = res.header("Content-Encoding")
+                            if (encoding != null && !encoding.equals("identity", true)) {
+                                validator = null
+                                expectedTotal = null
+                                partialFile.delete()
+                                throw java.net.ProtocolException("Máy chủ gửi dữ liệu nén không tương thích.")
+                            }
+                            if (append) {
+                                val range = DownloadRangePolicy.parse(res.header("Content-Range"))
+                                if (range == null || range.start != offset || range.end != range.total - 1 ||
+                                    responseTag != validator || (expectedTotal != null && range.total != expectedTotal) ||
+                                    (body.contentLength() >= 0 && body.contentLength() != range.end - range.start + 1)) {
+                                    validator = null
+                                    expectedTotal = null
+                                    partialFile.delete()
+                                    throw java.net.ProtocolException("Phản hồi Range không khớp; tải lại từ đầu.")
+                                }
+                                expectedTotal = range.total
+                            } else {
+                                check(res.code == 200) { "Phản hồi tải tệp không hợp lệ." }
+                                // Old bytes must be gone before persisting a new validator.
+                                if (partialFile.exists()) check(partialFile.delete()) { "Không thể làm mới tệp tạm." }
+                                validator = if (exportSpec == null) responseTag else null
+                                expectedTotal = body.contentLength().takeIf { it >= 0L }
+                            }
+                            checkpoint?.save?.invoke(validator, expectedTotal)
+                            responseMime = com.example.util.MediaStoreSync.normalizeMimeType(res.header("Content-Type"))
+                            if (effectiveMime.startsWith("image/") || effectiveMime.startsWith("video/") || effectiveMime.startsWith("audio/")) {
+                                check(responseMime != "text/html" && responseMime != "application/json") { "Google Drive trả về dữ liệu không phải media." }
+                            }
+                            val total = expectedTotal ?: item.sizeBytes
+                            var copied = if (append) offset else 0L
+                            var lastProgress = 0L
+                            body.byteStream().use { input ->
+                                BufferedOutputStream(FileOutputStream(partialFile, append), 64 * 1024).use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        currentCoroutineContext().ensureActive()
+                                        val read = input.read(buf)
+                                        if (read <= 0) break
+                                        copied += read
+                                        if (expectedTotal != null && copied > checkNotNull(expectedTotal))
+                                            throw java.net.ProtocolException("Dữ liệu tải xuống vượt kích thước dự kiến.")
+                                        out.write(buf, 0, read)
+                                        if (total > 0L && System.nanoTime() - lastProgress >= 150_000_000L) {
+                                            lastProgress = System.nanoTime()
+                                            onProgress?.invoke((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                                        }
+                                    }
                                 }
                             }
-                            out.flush()
+                            if (expectedTotal != null && copied != expectedTotal)
+                                throw java.io.EOFException("Dữ liệu tải xuống chưa hoàn chỉnh.")
                         }
+                        break
+                    } catch (e: java.io.IOException) {
+                        currentCoroutineContext().ensureActive()
+                        if (e !is java.net.SocketTimeoutException && e !is java.net.SocketException &&
+                            e !is java.io.EOFException && e !is java.net.ProtocolException) throw e
+                        if (++attempt > 2) throw e
+                        if (validator == null || (expectedTotal != null && partialFile.length() >= checkNotNull(expectedTotal))) {
+                            partialFile.delete()
+                            validator = null
+                            expectedTotal = null
+                            onProgress?.invoke(0f)
+                        }
+                        kotlinx.coroutines.delay(750L * attempt)
                     }
-                } catch (e: Throwable) {
-                    partialFile.delete()
-                    throw e
                 }
-                val expected = body.contentLength()
-                check(expected < 0 || copied == expected) { "Dữ liệu tải xuống chưa hoàn chỉnh." }
-            }
-            check(!targetFile.exists() && partialFile.renameTo(targetFile)) { "Không thể hoàn tất tệp tải xuống." }
+                currentCoroutineContext().ensureActive()
+                check(!targetFile.exists() && partialFile.renameTo(targetFile)) { "Không thể hoàn tất tệp tải xuống." }
+                published = true
             } finally {
-                partialFile.delete()
+                if (published || checkpoint == null || validator == null || !partialFile.isFile) {
+                    partialFile.delete()
+                    checkpoint?.save?.invoke(null, null)
+                }
             }
             val finalFile = if (exportSpec == null) {
                 val realMime = com.example.util.MediaStoreSync.resolveRealMimeType(

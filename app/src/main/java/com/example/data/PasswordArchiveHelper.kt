@@ -21,7 +21,8 @@ object PasswordArchiveHelper {
     private const val MAX_BYTES = 20L * 1024 * 1024 * 1024
     private const val PREVIEW_BYTES = 128L * 1024 * 1024
     private data class Entry(val path: String, val directory: Boolean, val size: Long)
-    fun supports(file: File) = file.extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "rar")
+    fun isPackageArchive(file: File) = file.extension.lowercase(Locale.ROOT) in setOf("apks", "xapk", "apkm", "aab")
+    fun supports(file: File) = file.extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "rar", "apks", "xapk", "apkm", "aab")
 
     private suspend fun visit(file: File, password: String?, action: suspend (Entry, (OutputStream) -> Unit) -> Unit) {
         require(file.isFile)

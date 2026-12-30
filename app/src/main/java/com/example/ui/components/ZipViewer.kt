@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -59,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -136,7 +138,7 @@ fun BuiltInZipViewer(
         entries = emptyList()
         selectedEntries = emptySet()
         currentDirPrefix = ""
-        val loaded = if (archive.extension.equals("rar", true) ||
+        val loaded = if (archive.extension.equals("rar", true) || com.example.data.PasswordArchiveHelper.isPackageArchive(archive) ||
             (appliedPassword != null && com.example.data.PasswordArchiveHelper.supports(archive)))
             com.example.data.PasswordArchiveHelper.list(archive, appliedPassword)
         else if (com.example.data.ExtendedArchiveHelper.supports(archive))
@@ -313,12 +315,14 @@ fun BuiltInZipViewer(
                 IconButton(onClick = onShare) {
                     Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share))
                 }
-                IconButton(onClick = onOpenExternal) {
+                if (item.isInstallablePackage) {
+                    androidx.compose.material3.TextButton(onClick = onOpenExternal) { Text("Cài đặt") }
+                } else IconButton(onClick = onOpenExternal) {
                     Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_external))
                 }
             }
 
-            if (item.extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "rar", "7z")) {
+            if (item.extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "rar", "7z", "apks", "xapk", "apkm", "aab")) {
                 androidx.compose.material3.TextButton(onClick = { passwordVisible = !passwordVisible }) {
                     Text(if (appliedPassword == null) "Nhập mật khẩu gói nén" else "Đổi / xóa mật khẩu")
                 }
@@ -564,8 +568,25 @@ fun BuiltInZipViewer(
 
             HorizontalDivider()
 
-            // Full-width actions keep Vietnamese labels readable at narrow widths / larger font scales.
-            Column(
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compact = maxWidth >= 340.dp && LocalDensity.current.fontScale <= 1.15f
+                if (compact && !(isSelectionMode && selectedEntries.isNotEmpty())) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { onExtractHere(item, false, appliedPassword) },
+                            enabled = !isLoading && errorMessage == null && entries.isNotEmpty(),
+                            modifier = Modifier.weight(1f).testTag("zip_extract_current_button"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) {
+                            Text("Giải nén tại đây", textAlign = TextAlign.Center)
+                        }
+                        Button(onClick = { onExtractHere(item, true, appliedPassword) },
+                            enabled = !isLoading && errorMessage == null && entries.isNotEmpty(),
+                            modifier = Modifier.weight(1f).testTag("zip_extract_subfolder_button"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) {
+                            Text("Thư mục riêng", textAlign = TextAlign.Center)
+                        }
+                    }
+                } else Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
@@ -614,6 +635,7 @@ fun BuiltInZipViewer(
                         Text("Giải nén tại đây", textAlign = TextAlign.Center)
                     }
                 }
+            }
             }
         }
     }
