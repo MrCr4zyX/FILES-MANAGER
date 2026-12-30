@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -13,14 +16,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -46,8 +57,8 @@ private fun AppIcon(pkg: String, updatedAt: Long) {
         }
     }
     val bitmap = icon
-    if (bitmap == null) Icon(Icons.Filled.Android, null, Modifier.size(42.dp))
-    else Image(bitmap, null, Modifier.size(42.dp))
+    if (bitmap == null) Icon(Icons.Filled.Android, null, Modifier.size(36.dp))
+    else Image(bitmap, null, Modifier.size(36.dp))
 }
 
 private fun dateLabel(ms: Long): String = if (ms <= 0) "Không rõ"
@@ -135,28 +146,60 @@ internal fun InstalledAppsScreen(
 
     Surface(Modifier.fillMaxSize().testTag("app_manager_tab"),
         color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("${visible.size}/${apps.size} ứng dụng · ${selected.size} đã chọn",
-                        style = MaterialTheme.typography.bodySmall)
+        Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.weight(1f).testTag("app_manager_search")
+                        .semantics { contentDescription = "Tìm tên hoặc package" },
+                    decorationBox = { innerTextField ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Search, contentDescription = null,
+                                modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.weight(1f)) {
+                                if (query.isEmpty()) Text("Tìm tên hoặc package",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                innerTextField()
+                            }
+                        }
+                    }
+                )
+                IconButton(onClick = { state.refresh() }, enabled = !busy) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Làm mới")
                 }
-                TextButton(onClick = { state.refresh() }, enabled = !busy) { Text("Làm mới") }
             }
-            OutlinedTextField(query, { query = it }, label = { Text("Tìm tên hoặc package") },
-                singleLine = true, modifier = Modifier.fillMaxWidth().testTag("app_manager_search"))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Người dùng", "Hệ thống", "Tất cả").forEach { value ->
-                    FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(value) })
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    listOf("Người dùng", "Hệ thống", "Tất cả").forEach { value ->
+                        FilterChip(selected = filter == value, onClick = { filter = value },
+                            label = { Text(value, style = MaterialTheme.typography.labelSmall, maxLines = 1) })
+                    }
                 }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
-                    TextButton(onClick = { sortMenu = true }) { Text("Sắp xếp: $sort") }
+                    IconButton(onClick = { sortMenu = true }) {
+                        Icon(Icons.Filled.SortByAlpha, contentDescription = "Sắp xếp: $sort")
+                    }
                     DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                         listOf("Tên", "Dung lượng APK", "Cài đặt mới", "Cập nhật mới", "Sử dụng gần đây").forEach { value ->
-                            DropdownMenuItem(text = { Text(value) }, onClick = {
+                            DropdownMenuItem(text = {
+                                Text(value, color = if (sort == value) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface)
+                            }, onClick = {
                                 state.changeSort(value); sortMenu = false
                                 if (value == "Sử dụng gần đây" && !usageEnabled)
                                     launchIntent(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
@@ -164,11 +207,14 @@ internal fun InstalledAppsScreen(
                         }
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = {
+                val allVisibleSelected = visible.isNotEmpty() && visible.all { it.pkg in selected }
+                IconButton(onClick = {
                     val paths = visible.map { it.pkg }.toSet()
                     selected = if (selected.containsAll(paths)) selected - paths else selected + paths
-                }, enabled = !busy && visible.isNotEmpty()) { Text("Chọn mục") }
+                }, enabled = !busy && visible.isNotEmpty()) {
+                    Icon(if (allVisibleSelected) Icons.Filled.CheckBox else Icons.Filled.SelectAll,
+                        contentDescription = if (allVisibleSelected) "Bỏ chọn tất cả kết quả" else "Chọn tất cả kết quả")
+                }
             }
             if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
@@ -176,16 +222,18 @@ internal fun InstalledAppsScreen(
                 else "Chưa cấp quyền Usage Access.", style = MaterialTheme.typography.bodySmall)
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = state.listState) {
                 items(visible, key = { it.pkg }) { app ->
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { onActivate(); detail = app }.padding(vertical = 8.dp),
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { onActivate(); detail = app }.heightIn(min = 56.dp).padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         AppIcon(app.pkg, app.updatedAt)
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(app.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(app.pkg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium)
+                            Text(app.pkg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                             Text("${app.version} · ${Formatters.formatFileSize(app.apkBytes)} · " +
                                 if (app.system) "Hệ thống" else "Người dùng",
-                                style = MaterialTheme.typography.labelSmall)
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (sort == "Sử dụng gần đây") Text("Dùng: ${dateLabel(usage[app.pkg] ?: 0)}",
                                 style = MaterialTheme.typography.labelSmall)
                         }
@@ -196,13 +244,26 @@ internal fun InstalledAppsScreen(
                     HorizontalDivider()
                 }
             }
-            if (busy) OutlinedButton(onClick = { state.cancelBackup() }, modifier = Modifier.fillMaxWidth()) { Text("Dừng sao lưu") }
-            else Button(onClick = { state.backup(apps.filter { it.pkg in selected }) },
-                enabled = selected.isNotEmpty(), modifier = Modifier.fillMaxWidth().testTag("app_manager_backup_selected")) {
-                Text("Sao lưu đã chọn (${selected.size})")
-            }
-            TextButton(onClick = { onOpenApkFiles() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Xem tệp APK")
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("${visible.size}/${apps.size} ứng dụng", style = MaterialTheme.typography.labelSmall)
+                    Text("${selected.size} đã chọn", style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(onClick = { onOpenApkFiles() }, enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("Tệp APK", style = MaterialTheme.typography.labelMedium)
+                }
+                if (busy) OutlinedButton(onClick = { state.cancelBackup() },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                    Text("Dừng sao lưu", style = MaterialTheme.typography.labelMedium)
+                } else Button(onClick = { state.backup(apps.filter { it.pkg in selected }) },
+                    enabled = selected.isNotEmpty(), modifier = Modifier.testTag("app_manager_backup_selected"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                    Text("Sao lưu", style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
     }
