@@ -46,6 +46,15 @@ class FileIndexRepository(
         dao.directoryPage(normalizePath(parent.absolutePath), showHidden, afterId, limit.coerceIn(1, 500))
     }
 
+    /** Null means the snapshot cannot be trusted; callers must fall back to the live filesystem. */
+    suspend fun freshIndexedDirectoryPage(parent: File, showHidden: Boolean, afterId: Long = 0L,
+                                          limit: Int = 300): List<IndexedFileEntity>? = withContext(Dispatchers.IO) {
+        val stamp = parent.lastModified()
+        if (!isIndexCompleteAndFresh(parent)) return@withContext null
+        val page = indexedDirectoryPage(parent, showHidden, afterId, limit)
+        if (parent.lastModified() != stamp || !isIndexCompleteAndFresh(parent)) null else page
+    }
+
     val indexedFileCount: Flow<Int> = dao.observeTotalCount()
 
     suspend fun hasIndexForRoot(rootDirectory: File): Boolean = withContext(Dispatchers.IO) {

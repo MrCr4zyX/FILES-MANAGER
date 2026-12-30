@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
+import com.example.util.MediaMutationSync
 import com.example.model.AnalyzeFilter
 import com.example.model.AnalyzeOverviewBreakdown
 import com.example.model.CategoryCounts
@@ -1233,9 +1234,12 @@ class FileRepository internal constructor(
                 throw IllegalStateException("Tên \"$newName\" đã được sử dụng.")
             }
             val parentMtimeBefore = parent.lastModified()
+            val oldMedia = MediaMutationSync.capture(context, source)
             if (!source.renameTo(destination)) {
                 throw IllegalStateException("Đổi tên thất bại. Kiểm tra quyền truy cập tệp.")
             }
+            MediaMutationSync.notify(context, oldMedia)
+            MediaMutationSync.changed(context, destination)
             DirectoryCache.invalidateSubtree(source.absolutePath)
             DirectoryCache.invalidateDirectory(parent.absolutePath)
             FileHashCache.invalidateSubtree(source.absolutePath)
@@ -1259,11 +1263,13 @@ class FileRepository internal constructor(
                 currentCoroutineContext().ensureActive()
                 val source = File(path)
                 if (!source.exists()) continue
+                val oldMedia = MediaMutationSync.capture(context, source)
                 val parentDir = source.parentFile
                 val parentMtimeBefore = parentDir?.lastModified() ?: 0L
                 if (source.canonicalPath.startsWith(trashDir.canonicalPath)) {
                     if (source.deleteRecursively()) {
                         movedCount++
+                        MediaMutationSync.notify(context, oldMedia)
                         DirectoryCache.invalidateSubtree(source.absolutePath)
                         FileHashCache.invalidateSubtree(source.absolutePath)
                         fileIndexRepository.removeSubtree(source.absolutePath)
@@ -1273,6 +1279,7 @@ class FileRepository internal constructor(
                 val target = resolveUniqueTarget(trashDir, source.name)
                 if (source.renameTo(target)) {
                     movedCount++
+                        MediaMutationSync.notify(context, oldMedia)
                     DirectoryCache.invalidateSubtree(source.absolutePath)
                     DirectoryCache.invalidateDirectory(trashDir.absolutePath)
                     FileHashCache.invalidateSubtree(source.absolutePath)
@@ -1286,6 +1293,7 @@ class FileRepository internal constructor(
                     }
                     if (copied && source.deleteRecursively()) {
                         movedCount++
+                        MediaMutationSync.notify(context, oldMedia)
                         DirectoryCache.invalidateSubtree(source.absolutePath)
                         DirectoryCache.invalidateDirectory(trashDir.absolutePath)
                         FileHashCache.invalidateSubtree(source.absolutePath)
@@ -1313,7 +1321,9 @@ class FileRepository internal constructor(
                 val target = File(path)
                 val parentDir = target.parentFile
                 val parentMtimeBefore = parentDir?.lastModified() ?: 0L
+                val oldMedia = MediaMutationSync.capture(context, target)
                 if (target.exists() && target.deleteRecursively()) {
+                    MediaMutationSync.notify(context, oldMedia)
                     deletedCount++
                     DirectoryCache.invalidateSubtree(target.absolutePath)
                     FileHashCache.invalidateSubtree(target.absolutePath)
@@ -1596,6 +1606,7 @@ class FileRepository internal constructor(
                     directTarget
                 }
 
+                val oldMedia = if (operation == ClipboardOperation.MOVE) MediaMutationSync.capture(context, source) else emptyList()
                 reportProgress(source.name, force = true)
                 when (operation) {
                     ClipboardOperation.COPY -> {
@@ -1686,6 +1697,8 @@ class FileRepository internal constructor(
                         }
                     }
                 }
+                if (targetFile.exists()) MediaMutationSync.changed(context, targetFile)
+                if (!source.exists()) MediaMutationSync.notify(context, oldMedia)
             }
 
             DirectoryCache.invalidateDirectory(destinationDir.absolutePath)
@@ -1851,10 +1864,15 @@ class FileRepository internal constructor(
         sortOption: SortOption,
         sortDirection: SortDirection
     ): List<FileItem> {
+        // Compute normalized sort keys once for large directories rather than on every comparison.
+        val nameKeys = if (items.size >= 300 && sortOption in setOf(SortOption.NAME, SortOption.TYPE))
+            items.associate { it.path to it.name.lowercase(Locale.ROOT) } else emptyMap()
+        val typeKeys = if (items.size >= 300 && sortOption == SortOption.TYPE)
+            items.associate { it.path to it.extension.lowercase(Locale.ROOT) } else emptyMap()
         val baseComparator: Comparator<FileItem> = when (sortOption) {
-            SortOption.NAME -> compareBy { it.name.lowercase(Locale.ROOT) }
-            SortOption.TYPE -> compareBy<FileItem> { it.extension.lowercase(Locale.ROOT) }
-                .thenBy { it.name.lowercase(Locale.ROOT) }
+            SortOption.NAME -> compareBy { nameKeys[it.path] ?: it.name.lowercase(Locale.ROOT) }
+            SortOption.TYPE -> compareBy<FileItem> { typeKeys[it.path] ?: it.extension.lowercase(Locale.ROOT) }
+                .thenBy { nameKeys[it.path] ?: it.name.lowercase(Locale.ROOT) }
             SortOption.SIZE -> compareBy { it.sizeBytes }
             SortOption.DATE -> compareBy { it.lastModified }
         }
@@ -1867,36 +1885,58 @@ class FileRepository internal constructor(
     }
 
     suspend fun listZipEntries(zipFile: File): Result<List<ZipEntryNode>> =
-        if (ExtendedArchiveHelper.supports(zipFile)) ExtendedArchiveHelper.list(zipFile)
-        else ZipArchiveHelper.listZipEntries(zipFile)
+        if (zipFile.extension.equals("rar", true)) PasswordArchiveHelper.list(zipFile)
+        else if (ExtendedArchiveHelper.supports(zipFile)) ExtendedArchiveHelper.list(zipFile)
+        else {
+            val legacy = ZipArchiveHelper.listZipEntries(zipFile)
+            if (legacy.isFailure && PasswordArchiveHelper.supports(zipFile)) PasswordArchiveHelper.list(zipFile) else legacy
+        }
 
     suspend fun extractZip(
         zipFile: File,
         destinationDir: File,
         selectedEntryNames: Set<String>? = null,
-        onProgress: ((FileOperationProgress) -> Unit)? = null
-    ): Result<Int> =
-        (if (ExtendedArchiveHelper.supports(zipFile))
-            ExtendedArchiveHelper.extract(zipFile, destinationDir, selectedEntryNames, onProgress)
+        onProgress: ((FileOperationProgress) -> Unit)? = null,
+        password: String? = null
+    ): Result<Int> {
+        val mediaPaths = LinkedHashSet<String>()
+        val extracted: (File) -> Unit = { file ->
+            if (mediaPaths.size < 2048 && MediaMutationSync.isPublicMediaPath(context, file)) mediaPaths.add(file.absolutePath)
+        }
+        return try {
+        (if (zipFile.extension.equals("rar", true) || (password != null && PasswordArchiveHelper.supports(zipFile)))
+            PasswordArchiveHelper.extract(zipFile, destinationDir, selectedEntryNames, password, onProgress, onExtracted = extracted)
+        else if (ExtendedArchiveHelper.supports(zipFile))
+            ExtendedArchiveHelper.extract(zipFile, destinationDir, selectedEntryNames, onProgress, password, onExtracted = extracted)
         else ZipArchiveHelper.extractZip(
             zipFile = zipFile,
             destinationDir = destinationDir,
             verifyInsideDirectory = ::verifyInsideDirectory,
             resolveUniqueTarget = ::resolveUniqueTarget,
             selectedEntryNames = selectedEntryNames,
-            onProgress = onProgress
+            onProgress = onProgress,
+            onExtracted = extracted
         )).onSuccess {
             DirectoryCache.invalidateSubtree(destinationDir.absolutePath)
             fileIndexRepository.markCoveringRootsIncomplete(destinationDir)
         }.onFailure {
             fileIndexRepository.markCoveringRootsIncomplete(destinationDir)
         }
+        } finally {
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                MediaMutationSync.notify(context, mediaPaths)
+            }
+        }
+    }
 
     suspend fun extractZipEntryForPreview(
         zipFile: File,
-        entryName: String
-    ): Result<File> = if (ExtendedArchiveHelper.supports(zipFile))
-        ExtendedArchiveHelper.preview(zipFile, entryName, context.cacheDir)
+        entryName: String,
+        password: String? = null
+    ): Result<File> = if (zipFile.extension.equals("rar", true) || (password != null && PasswordArchiveHelper.supports(zipFile)))
+        PasswordArchiveHelper.preview(zipFile, entryName, context.cacheDir, password)
+    else if (ExtendedArchiveHelper.supports(zipFile))
+        ExtendedArchiveHelper.preview(zipFile, entryName, context.cacheDir, password)
     else ZipArchiveHelper.extractEntryToTempFile(
         zipFile = zipFile,
         entryName = entryName,
@@ -1948,6 +1988,7 @@ class FileRepository internal constructor(
                     }
                 }
 
+                val oldMedia = activePairs.flatMap { (src, _, _) -> MediaMutationSync.capture(context, src) }.take(2048)
                 val movedToTemp = mutableListOf<Triple<File, File, File>>()
                 try {
                     for (triple in activePairs) {
@@ -1962,6 +2003,8 @@ class FileRepository internal constructor(
                         check(temp.renameTo(target)) { "Không thể hoàn tất tên ${target.name}" }
                         count++
                     }
+                    MediaMutationSync.notify(context, oldMedia)
+                    activePairs.forEach { (_, _, target) -> MediaMutationSync.changed(context, target) }
                     activePairs.forEach { (src, _, target) ->
                         DirectoryCache.invalidateSubtree(src.absolutePath)
                         DirectoryCache.invalidateSubtree(target.absolutePath)

@@ -43,7 +43,7 @@ class ImageViewerActivity : ComponentActivity() {
             var scale by remember { mutableStateOf(1f) }
             var x by remember { mutableStateOf(0f) }
             var y by remember { mutableStateOf(0f) }
-            Column(Modifier.fillMaxSize().padding(12.dp)) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp)) {
                 Text(file.name, maxLines = 1)
                 Row {
                     TextButton(onClick = { finish() }) { Text("Quay lại") }

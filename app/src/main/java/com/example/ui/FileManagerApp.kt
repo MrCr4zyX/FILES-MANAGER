@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -367,6 +368,7 @@ fun FileManagerApp(
     var showViewAndSortDialog by remember { mutableStateOf(false) }
     var showTabSwitcherSheet by remember { mutableStateOf(false) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
+    var showCopyQueue by remember { mutableStateOf(false) }
     var showVaultSecurityDialog by remember { mutableStateOf(false) }
     var pendingWallpaperUri by remember { mutableStateOf<Uri?>(null) }
     var pendingWallpaperFile by remember { mutableStateOf<File?>(null) }
@@ -898,7 +900,48 @@ fun FileManagerApp(
             onBlurChange = { viewModel.setBackgroundBlurDp(it) },
             onFolderColorChange = { viewModel.setFolderColor(it) },
             onImageCacheLimitChange = { viewModel.setImageCacheLimitMb(it) },
-            onClearImageCache = { viewModel.clearImageCache(context) }
+            onClearImageCache = { viewModel.clearImageCache(context) },
+            onOpenCopyQueue = { showAppearanceDialog = false; showCopyQueue = true }
+        )
+    }
+
+    if (showCopyQueue) {
+        var tasks by remember { mutableStateOf<List<com.example.nextgen.TransferJournal.Task>?>(null) }
+        var loadError by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(Unit) {
+            try { tasks = viewModel.pendingLocalCopies() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { loadError = e.message ?: "Không đọc được hàng đợi." }
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showCopyQueue = false },
+            title = { Text("Hàng đợi sao chép") },
+            text = {
+                Column {
+                    Text(loadError ?: when {
+                        tasks == null -> "Đang tải..."
+                        tasks?.isEmpty() == true -> "Không có tác vụ chờ."
+                        else -> "Tác vụ bị gián đoạn có thể tiếp tục. Tệp đích đã tồn tại sẽ không bị ghi đè."
+                    })
+                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                        items(tasks.orEmpty(), key = { it.id }) { task ->
+                            Text(File(task.source).name, maxLines = 1)
+                            Text("${task.bytes} / ${task.size} byte · ${task.state}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(enabled = tasks?.isNotEmpty() == true, onClick = {
+                showCopyQueue = false; viewModel.resumeLocalCopies()
+            }) { Text("Tiếp tục") } },
+            dismissButton = {
+                Row {
+                    TextButton(enabled = tasks?.isNotEmpty() == true, onClick = {
+                        showCopyQueue = false; viewModel.discardLocalCopies()
+                    }) { Text("Bỏ hàng đợi") }
+                    TextButton(onClick = { showCopyQueue = false }) { Text("Đóng") }
+                }
+            }
         )
     }
 
@@ -1205,12 +1248,12 @@ private fun PreviewAndDetailsDialogsHost(
                 viewModel.shareItems(listOf(it.path))
             },
             onSaveText = { updated -> viewModel.savePreviewText(updated) },
-            onExtractZip = { item, createSubfolder -> viewModel.extractZipFile(item, createSubfolder) },
-            onExtractSelectedZipEntries = { item, selectedEntries, createSubfolder ->
-                viewModel.extractZipFile(item, createSubfolder, selectedEntries)
+            onExtractZip = { item, createSubfolder, password -> viewModel.extractZipFile(item, createSubfolder, password = password) },
+            onExtractSelectedZipEntries = { item, selectedEntries, createSubfolder, password ->
+                viewModel.extractZipFile(item, createSubfolder, selectedEntries, password)
             },
-            onPreviewZipEntry = { zipItem, entryName ->
-                viewModel.previewZipEntry(zipItem, entryName)
+            onPreviewZipEntry = { zipItem, entryName, password ->
+                viewModel.previewZipEntry(zipItem, entryName, password)
             }
         )
     }
@@ -2103,6 +2146,12 @@ private fun TabFileBrowserContent(
         tab.displayedItems
     }
 
+    val pagedDirectory = tab.kind == TabKind.DIRECTORY && !tab.isSearchActive
+    var visibleLimit by remember(tab.id, tab.currentPath, tab.isSearchActive) { mutableStateOf(300) }
+    val renderedItems = remember(visibleItems, visibleLimit, pagedDirectory) {
+        if (pagedDirectory && visibleItems.size > visibleLimit) visibleItems.subList(0, visibleLimit) else visibleItems
+    }
+
     val activeGroupPath = tab.selectedFolderGroupPath
     val activeGroup = remember(folderGroups, activeGroupPath) {
         if (activeGroupPath == null || activeGroupPath == WorkspaceTab.ALL_MEDIA_GROUP_KEY) {
@@ -2120,6 +2169,13 @@ private fun TabFileBrowserContent(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (pagedDirectory && visibleItems.size > visibleLimit) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Hiển thị ${renderedItems.size}/${visibleItems.size}", modifier = Modifier.weight(1f))
+                TextButton(onClick = { visibleLimit += 300 }) { Text("Tải thêm") }
+                TextButton(onClick = { visibleLimit = visibleItems.size }) { Text("Tất cả") }
+            }
+        }
         if (tab.isLoading) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
@@ -2253,7 +2309,7 @@ private fun TabFileBrowserContent(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(
-                        items = visibleItems,
+                        items = renderedItems,
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->
@@ -2282,7 +2338,7 @@ private fun TabFileBrowserContent(
                     verticalItemSpacing = 8.dp
                 ) {
                     staggeredItems(
-                        items = visibleItems,
+                        items = renderedItems,
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->
@@ -2307,7 +2363,7 @@ private fun TabFileBrowserContent(
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
                     items(
-                        items = visibleItems,
+                        items = renderedItems,
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->
@@ -2339,7 +2395,7 @@ private fun TabFileBrowserContent(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(
-                        items = visibleItems,
+                        items = renderedItems,
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->
@@ -2364,7 +2420,7 @@ private fun TabFileBrowserContent(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(
-                        items = visibleItems,
+                        items = renderedItems,
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->

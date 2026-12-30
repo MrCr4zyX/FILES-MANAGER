@@ -5,10 +5,11 @@ import java.util.Properties
 import java.util.UUID
 import android.util.AtomicFile
 
-/** Durable local-copy checkpoints. Not yet connected to the existing transfer UI. */
+/** Durable local-copy checkpoints used by eligible local paste operations. */
 class TransferJournal(private val directory: File) {
     data class Task(val id: String, val source: String, val destination: String,
-                    val size: Long, val modified: Long, val bytes: Long, val state: String)
+                    val size: Long, val modified: Long, val bytes: Long, val state: String,
+                    val createdAtMs: Long = System.currentTimeMillis())
 
     private fun file(id: String): AtomicFile {
         require(UUID.fromString(id).toString() == id)
@@ -23,6 +24,7 @@ class TransferJournal(private val directory: File) {
             setProperty("source", task.source); setProperty("destination", task.destination)
             setProperty("size", task.size.toString()); setProperty("modified", task.modified.toString())
             setProperty("bytes", task.bytes.toString()); setProperty("state", task.state)
+            setProperty("createdAtMs", task.createdAtMs.toString())
         }
         val stream = target.startWrite()
         try { props.store(stream, null); target.finishWrite(stream) }
@@ -33,13 +35,15 @@ class TransferJournal(private val directory: File) {
         val p = Properties().apply { file(id).openRead().use { load(it) } }
         return Task(id, p.getProperty("source"), p.getProperty("destination"),
             p.getProperty("size").toLong(), p.getProperty("modified").toLong(),
-            p.getProperty("bytes").toLong(), p.getProperty("state"))
+            p.getProperty("bytes").toLong(), p.getProperty("state"),
+            p.getProperty("createdAtMs")?.toLongOrNull() ?: 0L)
     }
 
     @Synchronized fun list(): List<Task> = directory.listFiles().orEmpty()
         .map { it.name.removeSuffix(".bak").removeSuffix(".new") }
         .filter { it.endsWith(".properties") }.distinct()
         .mapNotNull { runCatching { load(it.removeSuffix(".properties")) }.getOrNull() }
+        .sortedWith(compareBy<Task> { it.createdAtMs }.thenBy { it.id })
 
     @Synchronized fun remove(id: String) { file(id).delete() }
 

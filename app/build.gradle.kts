@@ -129,6 +129,8 @@ dependencies {
   implementation(libs.okhttp)
   implementation("org.apache.commons:commons-compress:1.27.1")
   implementation("org.tukaani:xz:1.10")
+  implementation("net.lingala.zip4j:zip4j:2.11.5")
+  implementation("com.github.junrar:junrar:8.1.2")
   implementation(libs.play.services.auth)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)

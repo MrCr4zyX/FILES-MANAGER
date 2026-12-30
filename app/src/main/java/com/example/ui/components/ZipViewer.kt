@@ -89,12 +89,15 @@ fun BuiltInZipViewer(
     item: FileItem,
     folderTint: Color,
     onDismiss: () -> Unit,
-    onExtractHere: (zipFile: FileItem, createSubfolder: Boolean) -> Unit,
-    onExtractSelected: (zipFile: FileItem, selectedEntryNames: Set<String>, createSubfolder: Boolean) -> Unit = { _, _, _ -> },
-    onPreviewEntry: (zipFile: FileItem, entryName: String) -> Unit = { _, _ -> },
+    onExtractHere: (zipFile: FileItem, createSubfolder: Boolean, password: String?) -> Unit,
+    onExtractSelected: (zipFile: FileItem, selectedEntryNames: Set<String>, createSubfolder: Boolean, password: String?) -> Unit = { _, _, _, _ -> },
+    onPreviewEntry: (zipFile: FileItem, entryName: String, password: String?) -> Unit = { _, _, _ -> },
     onOpenExternal: () -> Unit,
     onShare: () -> Unit
 ) {
+    var passwordDraft by remember(item.path) { mutableStateOf("") }
+    var appliedPassword by remember(item.path) { mutableStateOf<String?>(null) }
+    var passwordVisible by remember(item.path) { mutableStateOf(false) }
     var entries by remember(item.path) { mutableStateOf<List<ZipEntryNode>>(emptyList()) }
     var isLoading by remember(item.path) { mutableStateOf(true) }
     var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
@@ -126,13 +129,23 @@ fun BuiltInZipViewer(
         }
     }
 
-    LaunchedEffect(item.path) {
+    LaunchedEffect(item.path, appliedPassword) {
         isLoading = true
         errorMessage = null
         val archive = File(item.path)
-        val loaded = if (com.example.data.ExtendedArchiveHelper.supports(archive))
-            com.example.data.ExtendedArchiveHelper.list(archive)
-        else com.example.data.ZipArchiveHelper.listZipEntries(archive)
+        entries = emptyList()
+        selectedEntries = emptySet()
+        currentDirPrefix = ""
+        val loaded = if (archive.extension.equals("rar", true) ||
+            (appliedPassword != null && com.example.data.PasswordArchiveHelper.supports(archive)))
+            com.example.data.PasswordArchiveHelper.list(archive, appliedPassword)
+        else if (com.example.data.ExtendedArchiveHelper.supports(archive))
+            com.example.data.ExtendedArchiveHelper.list(archive, appliedPassword)
+        else {
+            val legacy = com.example.data.ZipArchiveHelper.listZipEntries(archive)
+            if (legacy.isFailure && com.example.data.PasswordArchiveHelper.supports(archive))
+                com.example.data.PasswordArchiveHelper.list(archive) else legacy
+        }
         loaded.fold(
             onSuccess = {
                 entries = it
@@ -299,6 +312,24 @@ fun BuiltInZipViewer(
                 }
             }
 
+            if (item.extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "rar", "7z")) {
+                androidx.compose.material3.TextButton(onClick = { passwordVisible = !passwordVisible }) {
+                    Text(if (appliedPassword == null) "Nhập mật khẩu gói nén" else "Đổi / xóa mật khẩu")
+                }
+                if (passwordVisible) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(value = passwordDraft, onValueChange = { passwordDraft = it },
+                            label = { Text("Mật khẩu") }, singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.weight(1f))
+                        androidx.compose.material3.TextButton(onClick = {
+                            appliedPassword = passwordDraft.ifEmpty { null }
+                            passwordDraft = ""; passwordVisible = false
+                        }) { Text("Áp dụng") }
+                    }
+                }
+            }
+
             // Search bar
             AnimatedVisibility(visible = isSearchVisible) {
                 OutlinedTextField(
@@ -446,7 +477,7 @@ fun BuiltInZipViewer(
                                                 currentDirPrefix = row.fullPath
                                                 searchQuery = ""
                                             } else {
-                                                onPreviewEntry(item, row.fullPath)
+                                                onPreviewEntry(item, row.fullPath, appliedPassword)
                                             }
                                         }
                                 ) {
@@ -506,7 +537,7 @@ fun BuiltInZipViewer(
                                                 )
                                             } else {
                                                 IconButton(
-                                                    onClick = { onPreviewEntry(item, row.fullPath) }
+                                                    onClick = { onPreviewEntry(item, row.fullPath, appliedPassword) }
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Filled.Visibility,
@@ -548,7 +579,7 @@ fun BuiltInZipViewer(
                             val chosen = selectedEntries
                             selectedEntries = emptySet()
                             isSelectionMode = false
-                            onExtractSelected(item, chosen, true)
+                            onExtractSelected(item, chosen, true, appliedPassword)
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -568,7 +599,7 @@ fun BuiltInZipViewer(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { onExtractHere(item, false) },
+                        onClick = { onExtractHere(item, false, appliedPassword) },
                         enabled = !isLoading && errorMessage == null && entries.isNotEmpty(),
                         modifier = Modifier
                             .weight(1f)
@@ -578,7 +609,7 @@ fun BuiltInZipViewer(
                         Text("Giải nén vào đây", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Button(
-                        onClick = { onExtractHere(item, true) },
+                        onClick = { onExtractHere(item, true, appliedPassword) },
                         enabled = !isLoading && errorMessage == null && entries.isNotEmpty(),
                         modifier = Modifier
                             .weight(1f)

@@ -677,7 +677,8 @@ fun AppearanceSettingsDialog(
     onBlurChange: (Float) -> Unit,
     onFolderColorChange: (FolderColorPreset) -> Unit,
     onImageCacheLimitChange: (Int) -> Unit = {},
-    onClearImageCache: () -> Unit = {}
+    onClearImageCache: () -> Unit = {},
+    onOpenCopyQueue: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1131,6 +1132,7 @@ fun AppearanceSettingsDialog(
                             Text(mode.label, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
+                    OutlinedButton(onClick = onOpenCopyQueue) { Text("Hàng đợi sao chép / Khôi phục") }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     // 5. Image cache limit (default 50 MB)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

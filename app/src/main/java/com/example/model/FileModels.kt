@@ -81,7 +81,7 @@ data class FileItem(
         get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("xls", "xlsx", "ods", "csv", "tsv")
 
     val isZipPreviewable: Boolean
-        get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "tar", "gz", "tgz", "7z")
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "tar", "gz", "tgz", "7z", "rar")
 
     val isPptPreviewable: Boolean
         get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("ppt", "pptx", "odp")

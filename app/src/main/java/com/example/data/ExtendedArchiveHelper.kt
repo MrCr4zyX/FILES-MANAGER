@@ -30,7 +30,7 @@ object ExtendedArchiveHelper {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun walk(file: File, action: suspend (Entry, InputStream) -> Unit) {
+    private suspend fun walk(file: File, password: String? = null, action: suspend (Entry, InputStream) -> Unit) {
         require(file.isFile && supports(file)) { "Định dạng gói nén không hỗ trợ." }
         val name = file.name.lowercase(Locale.ROOT)
         var count = 0
@@ -44,7 +44,7 @@ object ExtendedArchiveHelper {
             action(entry, input)
         }
         if (name.endsWith(".7z")) {
-            SevenZFile(file).use { archive ->
+            (if (password == null) SevenZFile(file) else SevenZFile(file, password.toByteArray(Charsets.UTF_16LE))).use { archive ->
                 val stream = object : InputStream() {
                     override fun read(): Int = archive.read()
                     override fun read(b: ByteArray, off: Int, len: Int): Int = archive.read(b, off, len)
@@ -75,10 +75,10 @@ object ExtendedArchiveHelper {
         }
     }
 
-    suspend fun list(file: File): Result<List<ZipEntryNode>> = withContext(Dispatchers.IO) {
+    suspend fun list(file: File, password: String? = null): Result<List<ZipEntryNode>> = withContext(Dispatchers.IO) {
         runCatching {
             val entries = ArrayList<ZipEntryNode>()
-            walk(file) { e, _ ->
+            walk(file, password) { e, _ ->
                 entries.add(ZipEntryNode(e.name, e.name.substringAfterLast('/'), e.directory, e.size.coerceAtLeast(0L), 0L))
             }
             entries.sortedWith(compareBy<ZipEntryNode> { !it.isDirectory }.thenBy { it.entryName.lowercase(Locale.ROOT) })
@@ -86,7 +86,8 @@ object ExtendedArchiveHelper {
     }
 
     suspend fun extract(file: File, destination: File, selection: Set<String>? = null,
-                        progress: ((FileOperationProgress) -> Unit)? = null): Result<Int> = withContext(Dispatchers.IO) {
+                        progress: ((FileOperationProgress) -> Unit)? = null, password: String? = null,
+                        byteLimit: Long = MAX_BYTES, onExtracted: (File) -> Unit = {}): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             require(destination.isDirectory || destination.mkdirs()) { "Không thể tạo thư mục đích." }
             val root = destination.canonicalFile
@@ -95,7 +96,7 @@ object ExtendedArchiveHelper {
             var last = 0L
             val buffer = ByteArray(128 * 1024)
             val selectionKeys = selection?.map { it.trimEnd('/') }?.toSet()
-            walk(file) { e, input ->
+            walk(file, password) { e, input ->
                 if (selectionKeys != null && selectionKeys.none { e.name == it || e.name.startsWith("$it/") }) return@walk
                 val target = File(root, e.name).canonicalFile
                 require(target.path.startsWith(root.path + File.separator)) { "Đường dẫn gói nén không hợp lệ." }
@@ -119,7 +120,7 @@ object ExtendedArchiveHelper {
                                 val n = input.read(buffer)
                                 if (n < 0) break
                                 if (n == 0) continue
-                                require(n.toLong() <= MAX_BYTES - bytes) { "Vượt giới hạn giải nén 20 GB." }
+                                require(n.toLong() <= byteLimit - bytes) { "Vượt giới hạn giải nén 20 GB." }
                                 output.write(buffer, 0, n)
                                 bytes += n
                                 entryBytes += n
@@ -134,6 +135,7 @@ object ExtendedArchiveHelper {
                         require(e.size < 0 || entryBytes == e.size) { "Tệp giải nén không đầy đủ." }
                         require(!out.exists() && temp.renameTo(out)) { "Không thể hoàn tất giải nén." }
                         count++
+                        onExtracted(out)
                     } finally { temp.delete() }
                 }
             }
@@ -141,12 +143,12 @@ object ExtendedArchiveHelper {
         }
     }
 
-    suspend fun preview(file: File, entry: String, cache: File): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun preview(file: File, entry: String, cache: File, password: String? = null): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val relative = safePath(entry)
             val dir = File(cache, "archive_preview/${UUID.randomUUID()}")
             try {
-                extract(file, dir, setOf(relative)).getOrThrow()
+                extract(file, dir, setOf(relative), password = password, byteLimit = 128L * 1024 * 1024).getOrThrow()
                 File(dir, relative).also { require(it.isFile) { "Không tìm thấy nội dung xem trước." } }
             } catch (t: Throwable) {
                 dir.deleteRecursively()

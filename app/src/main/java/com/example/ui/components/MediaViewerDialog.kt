@@ -105,6 +105,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -189,9 +190,9 @@ fun InAppMediaViewerDialog(
     onOpenExternal: (FileItem) -> Unit,
     onShare: (FileItem) -> Unit,
     onSaveText: (String) -> Unit,
-    onExtractZip: (FileItem, Boolean) -> Unit,
-    onExtractSelectedZipEntries: (FileItem, Set<String>, Boolean) -> Unit = { _, _, _ -> },
-    onPreviewZipEntry: (FileItem, String) -> Unit = { _, _ -> }
+    onExtractZip: (FileItem, Boolean, String?) -> Unit,
+    onExtractSelectedZipEntries: (FileItem, Set<String>, Boolean, String?) -> Unit = { _, _, _, _ -> },
+    onPreviewZipEntry: (FileItem, String, String?) -> Unit = { _, _, _ -> }
 ) {
     var isVideoTouchLocked by remember(item.path) { mutableStateOf(false) }
 
@@ -317,8 +318,8 @@ fun InAppMediaViewerDialog(
                     item = item,
                     folderTint = folderTint,
                     onDismiss = onDismiss,
-                    onExtractHere = { zipItem, createSubfolder ->
-                        onExtractZip(zipItem, createSubfolder)
+                    onExtractHere = { zipItem, createSubfolder, password ->
+                        onExtractZip(zipItem, createSubfolder, password)
                     },
                     onExtractSelected = onExtractSelectedZipEntries,
                     onPreviewEntry = onPreviewZipEntry,
@@ -360,7 +361,7 @@ private fun ImageGalleryViewer(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val gallery = remember(playlist, item.path) {
+    val gallery = remember(playlist, if (playlist.isEmpty()) item.path else null) {
         if (playlist.isNotEmpty()) playlist else listOf(item)
     }
     val initialIndex = remember(gallery) {
@@ -386,14 +387,16 @@ private fun ImageGalleryViewer(
     var pausedGifPaths by remember { mutableStateOf(emptySet<String>()) }
     var detectedAnimatedPaths by remember { mutableStateOf(emptySet<String>()) }
 
+    val currentSelectedPath by rememberUpdatedState(item.path)
+    val latestSelectItem by rememberUpdatedState(onSelectItem)
     LaunchedEffect(pagerState, gallery) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { page ->
                 activePageScale = 1f
                 gallery.getOrNull(page)?.let { target ->
-                    if (target.path != item.path) {
-                        onSelectItem(target)
+                    if (target.path != currentSelectedPath) {
+                        latestSelectItem(target)
                     }
                 }
             }
@@ -455,6 +458,7 @@ private fun ImageGalleryViewer(
     ) {
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 1,
             userScrollEnabled = activePageScale <= 1.02f,
             modifier = Modifier
                 .fillMaxSize()
@@ -726,7 +730,7 @@ private fun ImageGalleryViewer(
                                 ImageRequest.Builder(context)
                                     .data(File(thumbItem.path))
                                     .size(128)
-                                    .repeatCount(MovieDrawable.REPEAT_INFINITE)
+                                    .repeatCount(0)
                                     .crossfade(false)
                                     .memoryCacheKey("${thumbItem.path}_${thumbItem.lastModified}_${thumbItem.sizeBytes}_thumb_$ver")
                                     .diskCacheKey("${thumbItem.path}_${thumbItem.lastModified}_${thumbItem.sizeBytes}_thumb_$ver")

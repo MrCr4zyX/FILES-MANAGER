@@ -245,6 +245,69 @@ class FileManagerViewModel(
     private var analyzerJob: Job? = null
     private var analyzerOverviewJob: Job? = null
     private var activeTransferJob: Job? = null
+    private val copyJournal by lazy { com.example.nextgen.TransferJournal(File(appContext.filesDir, "copy_queue_v21")) }
+    private val copyRecovery by lazy { com.example.nextgen.LocalCopyRecovery(copyJournal) }
+
+    suspend fun pendingLocalCopies(): List<com.example.nextgen.TransferJournal.Task> =
+        withContext(Dispatchers.IO) { copyJournal.list().filter { it.state != "COMPLETED" } }
+
+    fun resumeLocalCopies() {
+        if (activeTransferJob?.isCompleted == false) { emitMessage("Đang có tác vụ khác."); return }
+        transferPaused.value = false
+        activeTransferJob = viewModelScope.launch {
+            try {
+                val tasks = pendingLocalCopies()
+                var completed = 0
+                var failed = 0
+                for (task in tasks) {
+                    try { runRecoveredCopies(listOf(task)); completed++ }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { failed++ }
+                }
+                emitMessage("Hoàn tất $completed bản sao; $failed tác vụ chưa xong (không ghi đè đích).")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { emitMessage(e.message ?: "Không thể tiếp tục sao chép.") }
+            finally { _uiState.update { it.copy(operationProgress = null) }; reloadAllContentTabs(); refreshStorageAndCounts() }
+        }
+    }
+
+    fun discardLocalCopies() {
+        if (activeTransferJob?.isCompleted == false) { emitMessage("Hãy dừng tác vụ đang chạy trước."); return }
+        activeTransferJob = viewModelScope.launch {
+            try { pendingLocalCopies().forEach { copyRecovery.discard(it.id) }; emitMessage("Đã bỏ hàng đợi. Không xóa tệp đích.") }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { emitMessage(e.message ?: "Không thể bỏ hàng đợi.") }
+        }
+    }
+
+    private suspend fun runRecoveredCopies(tasks: List<com.example.nextgen.TransferJournal.Task>) {
+        for ((index, task) in tasks.withIndex()) {
+            _uiState.update { it.copy(operationProgress = FileOperationProgress(
+                title = "Sao chép có thể khôi phục", currentItemName = File(task.source).name,
+                processedItems = index, totalItems = tasks.size, bytesProcessed = task.bytes,
+                totalBytes = task.size, canPause = true, isPaused = transferPaused.value)) }
+            val target = copyRecovery.execute(task.id, checkpoint = {
+                while (transferPaused.value) delay(100)
+            }, progress = { done, total ->
+                _uiState.update { state ->
+                    state.copy(operationProgress = FileOperationProgress(
+                        title = "Sao chép có thể khôi phục", currentItemName = File(task.source).name,
+                        processedItems = index, totalItems = tasks.size, bytesProcessed = done,
+                        totalBytes = total, canPause = true, isPaused = transferPaused.value))
+                }
+            })
+            withContext(Dispatchers.IO) {
+                target.parentFile?.let {
+                    com.example.data.DirectoryCache.invalidateDirectory(it.absolutePath)
+                    fileRepository.fileIndexRepository.markCoveringRootsIncomplete(it)
+                }
+                fileRepository.fileIndexRepository.upsertFile(target)
+                com.example.util.MediaMutationSync.changed(appContext, target)
+                copyJournal.remove(task.id)
+            }
+        }
+    }
+
     private val transferPaused = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     fun toggleTransferPause() {
@@ -2596,7 +2659,10 @@ class FileManagerViewModel(
     fun saveRotatedImage(item: FileItem, deltaDegrees: Int, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                ImageExifUtils.saveRotatedImage(File(item.path), deltaDegrees)
+                ImageExifUtils.saveRotatedImage(File(item.path), deltaDegrees).onSuccess {
+                    com.example.util.MediaMutationSync.changed(appContext, File(item.path))
+                    File(item.path).parentFile?.let { com.example.data.DirectoryCache.invalidateDirectory(it.absolutePath) }
+                }
             }
             result.fold(
                 onSuccess = {
@@ -2887,7 +2953,8 @@ class FileManagerViewModel(
     fun extractZipFile(
         item: FileItem,
         createSubfolder: Boolean,
-        selectedEntryNames: Set<String>? = null
+        selectedEntryNames: Set<String>? = null,
+        password: String? = null
     ) {
         val zipFile = File(item.path)
         val parentDir = zipFile.parentFile ?: File(
@@ -2908,7 +2975,8 @@ class FileManagerViewModel(
                     selectedEntryNames = selectedEntryNames,
                     onProgress = { progress ->
                         _uiState.update { it.copy(operationProgress = progress) }
-                    }
+                    },
+                    password = password
                 ).fold(
                     onSuccess = { count ->
                         _uiState.update { it.copy(operationProgress = null) }
@@ -2938,9 +3006,9 @@ class FileManagerViewModel(
         }
     }
 
-    fun previewZipEntry(zipItem: FileItem, entryName: String) {
+    fun previewZipEntry(zipItem: FileItem, entryName: String, password: String? = null) {
         viewModelScope.launch {
-            fileRepository.extractZipEntryForPreview(File(zipItem.path), entryName).fold(
+            fileRepository.extractZipEntryForPreview(File(zipItem.path), entryName, password).fold(
                 onSuccess = { tempFile ->
                     val tempItem = fileRepository.buildFileItem(tempFile.absolutePath)
                     if (tempItem == null) {
@@ -3251,6 +3319,26 @@ class FileManagerViewModel(
         transferPaused.value = false
         activeTransferJob = viewModelScope.launch {
             try {
+                val queueEligible = operation == ClipboardOperation.COPY && withContext(Dispatchers.IO) {
+                    val files = sourcePaths.map(::File)
+                    files.isNotEmpty() && files.map { it.name }.distinct().size == files.size &&
+                        files.all { it.isFile && !it.name.startsWith(".") &&
+                            !com.example.util.MediaStoreSync.isInAppPrivateStorage(appContext, it) &&
+                            !com.example.util.MediaStoreSync.isInAppPrivateStorage(appContext, File(destinationDir, it.name)) &&
+                            !it.absolutePath.split('/').any { part -> part.startsWith(".") } &&
+                            !destinationDir.absolutePath.split('/').any { part -> part.startsWith(".") } &&
+                            !File(destinationDir, it.name).exists() }
+                }
+                if (queueEligible) {
+                    val tasks = withContext(Dispatchers.IO) {
+                        sourcePaths.map { path -> val src = File(path); copyRecovery.enqueue(src, File(destinationDir, src.name)) }
+                    }
+                    runRecoveredCopies(tasks)
+                    _uiState.update { it.copy(operationProgress = null, clipboard = if (clearClipboardOnFinish) null else it.clipboard) }
+                    reloadAllContentTabs(); refreshStorageAndCounts()
+                    emitMessage("Đã sao chép ${tasks.size} tệp vào $destinationLabel.")
+                    return@launch
+                }
                 fileRepository.pasteFilesWithProgress(
                     sourcePaths = sourcePaths,
                     destinationDir = destinationDir,
@@ -3296,7 +3384,11 @@ class FileManagerViewModel(
             } catch (_: CancellationException) {
                 _uiState.update { it.copy(operationProgress = null) }
                 reloadAllContentTabs()
-                emitMessage("Đã hủy thao tác.")
+                emitMessage("Đã dừng thao tác. Bản sao có hàng đợi có thể tiếp tục trong Cài đặt.")
+            } catch (e: Exception) {
+                _uiState.update { it.copy(operationProgress = null) }
+                reloadAllContentTabs(); refreshStorageAndCounts()
+                emitMessage(e.message ?: "Không thể sao chép.")
             }
         }
     }

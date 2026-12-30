@@ -64,7 +64,8 @@ object ZipArchiveHelper {
         verifyInsideDirectory: (parent: File, target: File) -> Unit,
         resolveUniqueTarget: (destDir: File, originalName: String) -> File,
         selectedEntryNames: Set<String>? = null,
-        onProgress: ((FileOperationProgress) -> Unit)? = null
+        onProgress: ((FileOperationProgress) -> Unit)? = null,
+        onExtracted: (File) -> Unit = {}
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             require(zipFile.exists() && zipFile.isFile) { "Tệp ZIP không tồn tại." }
@@ -170,6 +171,7 @@ object ZipArchiveHelper {
                             throw t
                         }
                         extractedCount++
+                        onExtracted(uniqueTarget)
                     }
                 }
             }

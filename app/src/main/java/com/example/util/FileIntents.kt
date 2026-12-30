@@ -18,7 +18,8 @@ import java.io.FileOutputStream
 import java.util.Locale
 
 enum class ShareMode(val label: String) {
-    DIRECT("Trực tiếp (khuyến nghị)"),
+    SMART("Tự động (khuyến nghị)"),
+    DIRECT("Trực tiếp (FileProvider)"),
     MEDIASTORE("MediaStore"),
     COMPATIBILITY("Tương thích (bản sao)")
 }
@@ -45,7 +46,7 @@ object FileIntents {
     fun readShareMode(context: Context): ShareMode {
         val raw = context.getSharedPreferences("pro_share_settings", Context.MODE_PRIVATE)
             .getString("mode", null)
-        return ShareMode.entries.firstOrNull { it.name == raw } ?: ShareMode.DIRECT
+        return ShareMode.entries.firstOrNull { it.name == raw } ?: ShareMode.SMART
     }
 
     fun saveShareMode(context: Context, mode: ShareMode) {
@@ -141,7 +142,8 @@ object FileIntents {
                     "[SHARE] Preparing path=${file.absolutePath} size=${file.length()} mime=$mimeType isMedia=$isImageOrVideo isPrivate=$isPrivate"
                 )
 
-                val mediaStorePair: Pair<Uri, ShareUriSource>? = if (mode == ShareMode.MEDIASTORE && isImageOrVideo && !isPrivate && file.length() > 0L) {
+                val mediaStorePair: Pair<Uri, ShareUriSource>? = if ((mode == ShareMode.MEDIASTORE || mode == ShareMode.SMART) && isImageOrVideo && !isPrivate && file.length() > 0L &&
+                    (mode != ShareMode.SMART || MediaMutationSync.isPublicMediaPath(context, file))) {
                     val existing = MediaStoreSync.findMediaStoreUri(context, file, mimeType)
                     if (existing != null && (MediaStoreSync.mediaStoreQueryOverride != null || canOpenUri(context, existing, file.length(), mimeType))) {
                         existing to ShareUriSource.MEDIASTORE_EXISTING
