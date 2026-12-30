@@ -290,7 +290,7 @@ fun OverviewScreen(
                         add(
                             ToolActionItem(
                                 icon = Icons.Filled.Android,
-                                label = "APP",
+                                label = QuickFilter.APPS.labelVi,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 onClick = { onOpenCategoryTab(QuickFilter.APPS) }
                             )

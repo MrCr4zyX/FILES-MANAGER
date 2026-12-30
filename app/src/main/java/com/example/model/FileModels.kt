@@ -227,7 +227,7 @@ enum class QuickFilter(val labelVi: String) {
     AUDIO("Nhạc"),
     VIDEOS("Phim"),
     DOCUMENTS("Sách"),
-    APPS("APP"),
+    APPS("APK"),
     ARCHIVES("Tệp nén"),
     CODE("Mã nguồn")
 }
