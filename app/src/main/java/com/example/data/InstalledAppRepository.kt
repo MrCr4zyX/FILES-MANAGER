@@ -6,6 +6,7 @@ import android.app.usage.UsageStatsManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -69,7 +70,7 @@ class InstalledAppRepository(context: Context) {
         val p = pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
         val permissions = p.requestedPermissions.orEmpty().mapIndexed { i, name ->
             name to (((p.requestedPermissionsFlags?.getOrNull(i) ?: 0) and
-                PackageManager.REQUESTED_PERMISSION_GRANTED) != 0)
+                PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0)
         }.sortedBy { it.first }
         val stats = if (Build.VERSION.SDK_INT >= 26 && hasUsageAccess()) runCatching {
             val app = pm.getApplicationInfo(pkg, 0)

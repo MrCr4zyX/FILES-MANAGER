@@ -116,28 +116,52 @@ jobs:
           java-version: '21'
 
       # 4. Cấu hình Android SDK có sẵn trên ubuntu-latest (tránh lỗi gói 'tools' cũ của setup-android)
-      - name: Setup Android SDK & Accept Licenses
+      - name: Setup Android SDK 37.0
         shell: bash
         run: |
+          set -euo pipefail
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK_DIR" ]; then
-            echo "ERROR: Không tìm thấy Android SDK tại $SDK_DIR"
-            exit 1
+          SDK_PLATFORM="platforms;android-37.0"
+          ANDROID_JAR="$SDK_DIR/platforms/android-37.0/android.jar"
+
+          packages=()
+          if [[ ! -s "$ANDROID_JAR" ]]; then
+            packages+=("$SDK_PLATFORM")
+          fi
+          if [[ ! -x "$SDK_DIR/platform-tools/adb" ]]; then
+            packages+=("platform-tools")
           fi
 
+          if (( ${#packages[@]} > 0 )); then
+            SDK_MANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$SDK_MANAGER" ]]; then
+              SDK_MANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f -executable 2>/dev/null | sort -V | tail -n 1 || true)"
+            fi
+            if [[ -z "$SDK_MANAGER" || ! -x "$SDK_MANAGER" ]]; then
+              echo "::error::Android SDK Manager not found."
+              exit 1
+            fi
+
+            # Ignore the normal SIGPIPE from yes, but not sdkmanager errors.
+            (set +o pipefail; yes 2>/dev/null | "$SDK_MANAGER" --sdk_root="$SDK_DIR" --licenses)
+
+            if ! "$SDK_MANAGER" --sdk_root="$SDK_DIR" --install "${packages[@]}"; then
+              echo "::error::Required Android SDK installation failed."
+              "$SDK_MANAGER" --sdk_root="$SDK_DIR" --list || true
+              exit 1
+            fi
+          else
+            echo "Android SDK 37.0 and platform-tools already installed."
+          fi
+
+          if [[ ! -s "$ANDROID_JAR" ]]; then
+            echo "::error::Missing Android SDK 37.0 android.jar: $ANDROID_JAR"
+            exit 1
+          fi
+          test -x "$SDK_DIR/platform-tools/adb"
+          echo "Verified SDK: $ANDROID_JAR"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-
-          SDK_MANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -z "$SDK_MANAGER" ]; then
-            echo "ERROR: Không tìm thấy sdkmanager trong $SDK_DIR/cmdline-tools"
-            exit 1
-          fi
-
-          echo "Using sdkmanager: $SDK_MANAGER"
-          (yes || true) | "$SDK_MANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
-          "$SDK_MANAGER" --sdk_root="$SDK_DIR" --install "platform-tools"
-          "$SDK_MANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-37" || true
 
       # 5. Cài đặt Gradle 9.3.1 (chạy được ngay cả khi repo không commit gradlew)
       - name: Setup Gradle
