@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.components
 
 import android.content.Intent
@@ -6,6 +8,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -635,27 +638,22 @@ fun CloudOnlinePreviewDialog(
                     val isDownloadingCurrent = downloadingItemId == currentItem.id
                     val downloadBtnLabel = when {
                         isDownloadingCurrent && downloadProgress != null ->
-                            "Đang tải ${(downloadProgress.coerceIn(0f, 1f) * 100f).toInt()}%"
+                            "Tải ${(downloadProgress.coerceIn(0f, 1f) * 100f).toInt()}%"
                         isDownloadingCurrent -> "Đang tải..."
                         else -> "Tải xuống"
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    ResponsiveActionGroup(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), minItemWidth = 116.dp) {
                         if (!currentItem.webUrl.isNullOrBlank()) {
                             OutlinedButton(
                                 onClick = { openInBrowser(currentItem) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("cloud_preview_open_web_button")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Drive", softWrap = true)
                             }
                         }
                         Button(
@@ -665,6 +663,7 @@ fun CloudOnlinePreviewDialog(
                                 disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
                                 disabledContentColor = MaterialTheme.colorScheme.onPrimary
                             ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("cloud_preview_download_button")
@@ -678,8 +677,8 @@ fun CloudOnlinePreviewDialog(
                             } else {
                                 Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(downloadBtnLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(downloadBtnLabel, softWrap = true)
                         }
                     }
                 }

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
@@ -5,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -898,9 +901,10 @@ fun AppearanceSettingsDialog(
                             Button(
                                 onClick = onPickWallpaper,
                                 shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("pick_wallpaper_button")
                             ) {
                                 Icon(
@@ -908,20 +912,18 @@ fun AppearanceSettingsDialog(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Chọn ảnh nền", maxLines = 1)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Chọn ảnh nền", softWrap = true)
                             }
                             if (hasCustomWallpaper) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                ResponsiveActionGroup(minItemWidth = 108.dp) {
                                     OutlinedButton(
                                         onClick = onEditWallpaper,
                                         shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("edit_wallpaper_button")
                                     ) {
                                         Icon(
@@ -929,14 +931,16 @@ fun AppearanceSettingsDialog(
                                             contentDescription = "Sửa góc hình nền",
                                             modifier = Modifier.size(18.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Sửa góc ảnh", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Sửa góc", softWrap = true)
                                     }
                                     OutlinedButton(
                                         onClick = onClearWallpaper,
                                         shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                         modifier = Modifier
-                                            .height(48.dp)
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .testTag("clear_wallpaper_button")
                                     ) {
                                         Icon(
@@ -1457,7 +1461,7 @@ fun FileDetailsDialog(
         title = { Text("Thuộc tính tệp") },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 DetailRow("Tên", item.name)
@@ -1558,6 +1562,7 @@ fun MultiFilePropertiesDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 22.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -1678,13 +1683,13 @@ private fun MultiPropRow(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(96.dp)
+            modifier = Modifier.weight(0.40f)
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(0.60f)
         )
     }
 }

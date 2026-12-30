@@ -26,3 +26,17 @@ Validation: source review only; Android SDK/Gradle build and device tests not pe
 ## NextGen 2.8.2 — View on PC layout fix
 - Responsive wrapping for FTP/Web addresses, QR options, settings button and shared directory paths.
 - Android narrow-screen regression test added; Gradle/device verification pending.
+
+## NextGen 2.8.3 — Responsive UI audit
+- Minimum button heights and wrapping labels, compact one-row short actions, responsive action groups and scrollable dialog contents.
+- Compact checksum label and complete hash values; adaptive document filters, navigation and cloud/cleaner labels.
+- Source audit and ZIP validation; device and Gradle verification pending.
+
+## NextGen 2.8.4 — Checksum button polish
+- Restored the fingerprint icon, shortened the button label to Tính mã MD5/SHA, and kept compact horizontal spacing and adaptive height.
+- Both actual checksum algorithms remain MD5 and SHA-256. Updated UI test expectations; device execution pending.
+
+## NextGen 2.8.5 — Compact icon labels
+- Checksum: fingerprint + Tính MD5/SHA-256.
+- Compact labels/padding on PC settings, cleaner, wallpaper, Drive, extraction, duplicate cleanup and cancel actions; preserve icons and actual behavior.
+- Updated UI test expectations, device/Gradle verification pending.

@@ -600,11 +600,11 @@ fun BuiltInZipViewer(
                         },
                         enabled = !isLoading && errorMessage == null,
                         modifier = Modifier.fillMaxWidth().testTag("zip_extract_selected_button"),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Giải nén đã chọn (${selectedEntries.size})", textAlign = TextAlign.Center)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Giải nén (${selectedEntries.size})", textAlign = TextAlign.Center)
                     }
                     OutlinedButton(
                         onClick = {
@@ -620,11 +620,11 @@ fun BuiltInZipViewer(
                         onClick = { onExtractHere(item, true, appliedPassword) },
                         enabled = !isLoading && errorMessage == null && entries.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth().testTag("zip_extract_subfolder_button"),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Giải nén vào thư mục riêng", textAlign = TextAlign.Center)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Giải nén riêng", textAlign = TextAlign.Center)
                     }
                     OutlinedButton(
                         onClick = { onExtractHere(item, false, appliedPassword) },

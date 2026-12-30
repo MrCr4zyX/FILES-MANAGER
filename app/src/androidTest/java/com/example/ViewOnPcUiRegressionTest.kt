@@ -66,7 +66,7 @@ class ViewOnPcUiRegressionTest {
         assertUnclippedText("view_on_pc_qr_address", ftp)
         compose.onNodeWithTag("view_on_pc_qr_web").performScrollTo().performClick()
         assertUnclippedText("view_on_pc_qr_address", web)
-        assertUnclippedText("view_on_pc_settings_label", "Cài đặt cổng, thư mục gốc & tài khoản")
+        assertUnclippedText("view_on_pc_settings_label", "Cổng, thư mục & tài khoản")
         compose.onNodeWithTag("view_on_pc_open_settings_button").performScrollTo().performClick()
         compose.onNodeWithTag("pc_setting_port").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("Đặt cổng FTP (1025 – 65534)").assertIsDisplayed()

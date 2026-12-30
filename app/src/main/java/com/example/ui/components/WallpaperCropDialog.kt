@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.components
 
 import android.graphics.Bitmap
@@ -8,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -187,15 +191,13 @@ fun WallpaperCropDialog(
                             text = "Chọn góc hình nền",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = true
                         )
                         Text(
                             text = "Kéo để đổi góc • Chụm để thu phóng",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.72f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = true
                         )
                     }
                     FilterChip(
@@ -445,11 +447,8 @@ fun WallpaperCropDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Bottom action row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                // Bottom actions wrap on small screens and with large fonts.
+                ResponsiveActionGroup(minItemWidth = 112.dp) {
                     OutlinedButton(
                         onClick = {
                             zoom = 1f
@@ -458,8 +457,10 @@ fun WallpaperCropDialog(
                         },
                         enabled = bmp != null && !isSaving,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .height(48.dp)
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("wallpaper_crop_reset_button")
                     ) {
                         Icon(
@@ -468,8 +469,8 @@ fun WallpaperCropDialog(
                             tint = Color.White,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Đặt lại", color = Color.White, maxLines = 1)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Đặt lại", color = Color.White, softWrap = true)
                     }
                     Button(
                         onClick = {
@@ -479,9 +480,10 @@ fun WallpaperCropDialog(
                         },
                         enabled = bmp != null && !isSaving,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("wallpaper_crop_apply_button")
                     ) {
                         if (isSaving) {
@@ -490,16 +492,16 @@ fun WallpaperCropDialog(
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Đang tối ưu...", maxLines = 1)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Đang tối ưu...", softWrap = true)
                         } else {
                             Icon(
                                 imageVector = Icons.Filled.Check,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Áp dụng nền", maxLines = 1)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Áp dụng", softWrap = true)
                         }
                     }
                 }

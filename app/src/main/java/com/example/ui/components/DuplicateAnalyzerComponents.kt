@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -482,25 +485,19 @@ fun DuplicateAnalyzerPane(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            ResponsiveActionGroup(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), minItemWidth = 136.dp) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (selectedPaths.isEmpty()) "Chưa chọn bản sao" else "Đã chọn ${selectedPaths.size} bản sao",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1
+                        softWrap = true
                     )
                     Text(
                         text = "Giải phóng: ${Formatters.formatFileSize(selectedBytes)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1
+                        softWrap = true
                     )
                 }
                 Button(
@@ -514,13 +511,15 @@ fun DuplicateAnalyzerPane(
                         contentColor = MaterialTheme.colorScheme.onError
                     ),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .height(48.dp)
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("dup_clean_action_button")
                 ) {
                     Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Dọn bản sao", maxLines = 1)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Dọn bản sao", softWrap = true)
                 }
             }
         }

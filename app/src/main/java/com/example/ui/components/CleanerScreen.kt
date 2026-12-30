@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -357,9 +360,10 @@ fun CleanerScreen(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("cleaner_clean_now_button")
                         ) {
                             if (cleanerState.isCleaning) {
@@ -368,23 +372,22 @@ fun CleanerScreen(
                                     strokeWidth = 2.dp,
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text("Đang dọn dẹp...")
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Đang dọn...")
                             } else {
                                 Icon(
                                     imageVector = Icons.Filled.CleaningServices,
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp)
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = if (cleanerState.selectedCount > 0) {
-                                        "Dọn dẹp ngay (${Formatters.formatFileSize(cleanerState.selectedBytes)} • ${cleanerState.selectedCount} mục)"
+                                        "Dọn ngay (${Formatters.formatFileSize(cleanerState.selectedBytes)} • ${cleanerState.selectedCount} mục)"
                                     } else {
-                                        "Chọn mục rác để dọn dẹp"
+                                        "Chọn mục cần dọn"
                                     },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    softWrap = true
                                 )
                             }
                         }
@@ -529,16 +532,15 @@ private fun CleanerHeroCard(
             }
 
             if (!state.isScanning && state.groups.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                ResponsiveActionGroup(minItemWidth = 128.dp) {
                     val allSelected = state.selectedCount == state.totalJunkCount
                     OutlinedButton(
                         onClick = if (allSelected) onClearSelection else onSelectAll,
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .height(48.dp)
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("cleaner_toggle_all_button")
                     ) {
                         Text(if (allSelected) "Bỏ chọn tất cả" else "Chọn tất cả")
@@ -547,7 +549,7 @@ private fun CleanerHeroCard(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = CategoryApkColor.copy(alpha = 0.16f),
-                            modifier = Modifier.align(Alignment.CenterVertically)
+                            modifier = Modifier.weight(1f)
                         ) {
                             Text(
                                 text = "Vừa dọn ${Formatters.formatFileSize(state.lastFreedBytes)}",
@@ -607,11 +609,12 @@ private fun AllCleanCard(
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedButton(
                 onClick = onRescan,
-                modifier = Modifier.height(48.dp)
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Quét lại bộ nhớ")
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Quét lại", softWrap = true)
             }
         }
     }
@@ -680,15 +683,13 @@ private fun CleanerGroupHeaderCard(
                         text = group.category.titleVi,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = true
                     )
                     Text(
                         text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = true
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -773,8 +774,7 @@ private fun DuplicateClusterHeaderRow(
                         text = "${cluster.items.size} tệp • $sizeText/tệp • Dư $reclaimText",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = true
                     )
                 }
                 Text(

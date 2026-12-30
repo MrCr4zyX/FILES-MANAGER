@@ -488,17 +488,18 @@ fun ViewOnPcScreen(
             OutlinedButton(
                 onClick = { showSettingsPage = true },
                 shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .testTag("view_on_pc_open_settings_button")
             ) {
                 Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "Cài đặt cổng, thư mục gốc & tài khoản",
-                    modifier = Modifier.weight(1f).testTag("view_on_pc_settings_label"),
+                    text = "Cổng, thư mục & tài khoản",
+                    modifier = Modifier.testTag("view_on_pc_settings_label"),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     softWrap = true
                 )
             }

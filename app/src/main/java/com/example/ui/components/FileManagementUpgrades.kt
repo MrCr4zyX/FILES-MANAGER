@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.example.ui.components
 
 import android.content.ClipData
@@ -5,6 +7,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -173,7 +178,8 @@ fun FileChecksumSection(
                     OutlinedTextField(
                         value = verifyInput,
                         onValueChange = { verifyInput = it },
-                        label = { Text("Dán mã MD5 hoặc SHA-256 để đối chiếu") },
+                        label = { Text("Mã đối chiếu") },
+                        supportingText = { Text("Dán mã MD5 hoặc SHA-256 để đối chiếu") },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                         trailingIcon = {
@@ -250,14 +256,24 @@ fun FileChecksumSection(
                             }
                         },
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("checksum_compute_button")
                     ) {
-                        Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Tính mã MD5 & SHA-256")
+                        Icon(
+                            imageVector = Icons.Filled.Fingerprint,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp).testTag("checksum_compute_icon")
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Tính MD5/SHA-256",
+                            modifier = Modifier.testTag("checksum_compute_label"),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            softWrap = true
+                        )
                     }
                 }
             }
@@ -288,8 +304,8 @@ private fun ChecksumValueRow(
                 text = value,
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                softWrap = true,
+                modifier = Modifier.fillMaxWidth().testTag("${copyTag}_value")
             )
         }
         IconButton(
@@ -334,6 +350,7 @@ fun PasteConflictDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -372,8 +389,7 @@ fun PasteConflictDialog(
                         Text(
                             text = current.fileName,
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = true
                         )
                         if (!current.isDirectory) {
                             Text(
@@ -421,21 +437,19 @@ fun PasteConflictDialog(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("conflict_keep_both_button")
                     ) {
                         Text("Giữ cả hai (Tự thêm số thứ tự)")
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    ResponsiveActionGroup(minItemWidth = 96.dp) {
                         OutlinedButton(
                             onClick = { onResolve(ConflictResolution.SKIP, applyToAll) },
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("conflict_skip_button")
                         ) {
                             Text("Bỏ qua")
@@ -447,9 +461,10 @@ fun PasteConflictDialog(
                                 contentColor = MaterialTheme.colorScheme.onError
                             ),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("conflict_overwrite_button")
                         ) {
                             Text("Ghi đè")
@@ -499,6 +514,7 @@ fun FileOperationProgressDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -585,14 +601,15 @@ fun FileOperationProgressDialog(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
                     shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("operation_cancel_button")
                 ) {
                     Icon(Icons.Filled.Cancel, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Hủy thao tác")
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Hủy thao tác", softWrap = true)
                 }
             }
         }
