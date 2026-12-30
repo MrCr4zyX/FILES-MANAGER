@@ -185,6 +185,7 @@ import androidx.compose.material.icons.filled.Computer
 import com.example.cloud.CloudProvider
 import com.example.ui.components.BatchRenameDialog
 import com.example.ui.components.CleanerScreen
+import com.example.ui.components.InstalledAppsScreen
 import com.example.ui.components.CloudDriveScreen
 import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateTextFileDialog
@@ -692,7 +693,7 @@ fun FileManagerApp(
                                         selectedPaths.forEach { viewModel.toggleFavorite(it) }
                                     }
                                 )
-                            } else {
+                            } else if (activeTab.kind != TabKind.APP_MANAGER) {
                                 NormalBottomBar(
                                     activeTab = activeTab,
                                     isVaultPinEnabled = shellAppearance.isVaultLockedEnabled,
@@ -1376,8 +1377,20 @@ private fun WorkspaceTabPageContent(
                 onOpenCleanerTab = { viewModel.openCleanerTab() },
                 onOpenViewOnPcTab = { viewModel.openViewOnPcTab() },
                 onOpenCloudDriveTab = { viewModel.openCloudDriveTab() },
+                onOpenInstalledAppsTab = { viewModel.openInstalledAppsTab() },
                 onCreateNoteClick = onShowCreateTextFile,
                 onOpenAppearanceSettings = onShowAppearance
+            )
+        }
+
+        TabKind.APP_MANAGER -> {
+            val appState = viewModel.installedAppsTabState?.takeIf { it.tabId == tab.id } ?: return
+            val workspace by viewModel.workspaceState.collectAsStateWithLifecycle()
+            InstalledAppsScreen(
+                state = appState,
+                isActive = workspace.activeTab.id == tab.id,
+                onActivate = { viewModel.selectTab(pageIndex) },
+                onOpenApkFiles = { viewModel.openCategoryInNewTab(QuickFilter.APPS) }
             )
         }
 
@@ -2130,6 +2143,7 @@ private fun tabSmallIcon(tab: WorkspaceTab): ImageVector = when (tab.kind) {
     TabKind.CLEANER -> Icons.Filled.CleaningServices
     TabKind.VIEW_ON_PC -> Icons.Filled.Computer
     TabKind.CLOUD_DRIVE -> Icons.Filled.Cloud
+    TabKind.APP_MANAGER -> Icons.Filled.Android
     TabKind.CATEGORY -> when (tab.quickFilter) {
         QuickFilter.IMAGES -> Icons.Filled.Image
         QuickFilter.AUDIO -> Icons.Filled.MusicNote

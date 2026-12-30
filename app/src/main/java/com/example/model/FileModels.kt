@@ -240,7 +240,8 @@ enum class TabKind {
     ANALYZER,
     CLEANER,
     VIEW_ON_PC,
-    CLOUD_DRIVE
+    CLOUD_DRIVE,
+    APP_MANAGER
 }
 
 enum class CleanerCategory(

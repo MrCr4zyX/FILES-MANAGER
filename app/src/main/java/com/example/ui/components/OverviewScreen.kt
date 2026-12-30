@@ -123,15 +123,11 @@ fun OverviewScreen(
     onOpenCleanerTab: () -> Unit,
     onOpenViewOnPcTab: () -> Unit = {},
     onOpenCloudDriveTab: () -> Unit = {},
+    onOpenInstalledAppsTab: () -> Unit,
     onCreateNoteClick: () -> Unit,
     onOpenAppearanceSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showInstalledApps by remember { mutableStateOf(false) }
-    if (showInstalledApps) InstalledAppsDialog(
-        onDismiss = { showInstalledApps = false },
-        onOpenApkFiles = { onOpenCategoryTab(QuickFilter.APPS) }
-    )
     var toolsExpanded by rememberSaveable { mutableStateOf(true) }
     var bookmarksExpanded by rememberSaveable { mutableStateOf(true) }
     var recentExpanded by rememberSaveable { mutableStateOf(true) }
@@ -213,7 +209,7 @@ fun OverviewScreen(
                             icon = Icons.Filled.Android,
                             label = "Trình quản lý APP",
                             tint = CategoryApkColor,
-                            onClick = { showInstalledApps = true }
+                            onClick = onOpenInstalledAppsTab
                         ),
                         ToolActionItem(
                             icon = Icons.Filled.FolderSpecial,

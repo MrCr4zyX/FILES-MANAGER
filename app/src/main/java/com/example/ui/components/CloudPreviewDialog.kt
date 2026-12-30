@@ -1620,19 +1620,7 @@ private fun OnlineCloudVideoPlayer(
                         tint = Color.White
                     )
                 }
-                IconButton(
-                    onClick = {
-                        onToggleFullscreen()
-                        controlsVisible = true
-                    },
-                    modifier = Modifier.testTag("cloud_video_fullscreen_button")
-                ) {
-                    Icon(
-                        imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                        contentDescription = if (isFullscreen) "Thu nhỏ màn hình" else "Mở rộng toàn màn hình",
-                        tint = Color.White
-                    )
-                }
+
             }
         }
 

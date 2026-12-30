@@ -242,6 +242,9 @@ class FileManagerViewModel(
     private val _events = MutableSharedFlow<FileManagerEvent>()
     val events: SharedFlow<FileManagerEvent> = _events.asSharedFlow()
 
+    internal var installedAppsTabState: InstalledAppsTabState? = null
+        private set
+
     private val tabJobs = mutableMapOf<String, Job>()
     private val directorySnapshots = mutableMapOf<String, DirectoryPageEngine.Snapshot>()
     private val tabLoadVersions = mutableMapOf<String, Long>()
@@ -603,6 +606,14 @@ class FileManagerViewModel(
         if (index !in state.tabs.indices) return
         val tab = state.tabs[index]
         if (!tab.isClosable) return
+        if (tab.kind == TabKind.APP_MANAGER) {
+            if (installedAppsTabState?.busy == true) {
+                emitMessage("Đang sao lưu ứng dụng. Hãy hoàn tất hoặc dừng sao lưu trước khi đóng tab.")
+                return
+            }
+            installedAppsTabState?.dispose()
+            installedAppsTabState = null
+        }
 
         tabJobs.remove(tab.id)?.cancel()
         directorySnapshots.remove(tab.id)
@@ -885,6 +896,21 @@ class FileManagerViewModel(
             title = "Xem trên PC"
         )
         appendAndFocusTab(newTab)
+    }
+
+    fun openInstalledAppsTab() {
+        val existingIndex = _uiState.value.tabs.indexOfFirst { it.kind == TabKind.APP_MANAGER }
+        if (existingIndex >= 0) {
+            selectTab(existingIndex)
+            return
+        }
+        val tabId = "app_manager_${UUID.randomUUID()}"
+        installedAppsTabState = InstalledAppsTabState(tabId, appContext, viewModelScope).also { it.refresh() }
+        appendAndFocusTab(WorkspaceTab(
+            id = tabId,
+            kind = TabKind.APP_MANAGER,
+            title = "Quản lý APP"
+        ))
     }
 
     fun openCloudDriveTab() {
@@ -2065,6 +2091,7 @@ class FileManagerViewModel(
     fun openSearchInActiveTab() {
         val state = _uiState.value
         val active = state.activeTab
+        if (active.kind == TabKind.APP_MANAGER) return
         if (active.kind == TabKind.HOMEPAGE ||
             active.kind == TabKind.ANALYZER ||
             active.kind == TabKind.CLEANER ||
@@ -3607,6 +3634,7 @@ class FileManagerViewModel(
             TabKind.CLEANER -> scanJunkFiles()
             TabKind.CLOUD_DRIVE -> refreshCloudDrive()
             TabKind.VIEW_ON_PC -> Unit
+            TabKind.APP_MANAGER -> installedAppsTabState?.refresh()
             else -> reloadTabById(active.id, forceRefresh = true)
         }
     }
@@ -3623,7 +3651,8 @@ class FileManagerViewModel(
                     tab.kind == TabKind.ANALYZER ||
                     tab.kind == TabKind.CLEANER ||
                     tab.kind == TabKind.VIEW_ON_PC ||
-                    tab.kind == TabKind.CLOUD_DRIVE
+                    tab.kind == TabKind.CLOUD_DRIVE ||
+                    tab.kind == TabKind.APP_MANAGER
                 ) {
                     tab
                 } else {
@@ -3639,7 +3668,8 @@ class FileManagerViewModel(
             if (tab.kind != TabKind.HOMEPAGE &&
                 tab.kind != TabKind.CLEANER &&
                 tab.kind != TabKind.VIEW_ON_PC &&
-                tab.kind != TabKind.CLOUD_DRIVE
+                tab.kind != TabKind.CLOUD_DRIVE &&
+                tab.kind != TabKind.APP_MANAGER
             ) {
                 reloadTabById(tab.id, forceRefresh = false)
             }
@@ -3649,7 +3679,7 @@ class FileManagerViewModel(
     private fun reloadTabById(tabId: String, forceRefresh: Boolean = false) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         when (tab.kind) {
-            TabKind.HOMEPAGE, TabKind.CLEANER, TabKind.VIEW_ON_PC, TabKind.CLOUD_DRIVE -> Unit
+            TabKind.HOMEPAGE, TabKind.CLEANER, TabKind.VIEW_ON_PC, TabKind.CLOUD_DRIVE, TabKind.APP_MANAGER -> Unit
             TabKind.ANALYZER -> loadAnalyzerData()
             else -> {
                 if (tab.isSearchActive && (tab.searchQuery.isNotBlank() || tab.searchFilter.hasActiveFilter)) {
@@ -3713,7 +3743,8 @@ class FileManagerViewModel(
         if (tab.kind == TabKind.HOMEPAGE ||
             tab.kind == TabKind.ANALYZER ||
             tab.kind == TabKind.VIEW_ON_PC ||
-            tab.kind == TabKind.CLOUD_DRIVE
+            tab.kind == TabKind.CLOUD_DRIVE ||
+            tab.kind == TabKind.APP_MANAGER
         ) return
 
         tabJobs[tabId]?.cancel()

@@ -125,6 +125,7 @@ import java.io.File
 import com.example.model.FolderColorPreset
 import com.example.model.SortDirection
 import com.example.model.SortOption
+import androidx.compose.material.icons.filled.Android
 import com.example.model.TabKind
 import com.example.model.ThemeMode
 import com.example.model.UserPreferences
@@ -456,6 +457,7 @@ fun TabSwitcherBottomSheet(
                                     TabKind.RECYCLE_BIN -> Icons.Filled.Delete
                                     TabKind.ANALYZER -> Icons.Filled.Tab
                                     TabKind.CLEANER -> Icons.Filled.CleaningServices
+                                    TabKind.APP_MANAGER -> Icons.Filled.Android
                                     else -> Icons.Filled.Folder
                                 },
                                 contentDescription = null,
