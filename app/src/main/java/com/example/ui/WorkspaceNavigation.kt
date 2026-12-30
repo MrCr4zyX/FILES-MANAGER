@@ -714,8 +714,7 @@ internal fun BottomActionButton(
             text = label,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
             color = contentTint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = true,
             textAlign = TextAlign.Center
         )
     }

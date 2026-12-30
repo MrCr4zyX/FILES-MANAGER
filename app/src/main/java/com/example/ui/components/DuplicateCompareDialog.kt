@@ -253,12 +253,11 @@ private fun CompareItemColumn(
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 Text(
                     text = "Giữ bản này",
-                    maxLines = 1,
-                    softWrap = false,
+                    softWrap = true,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
             }

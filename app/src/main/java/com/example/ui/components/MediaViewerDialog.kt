@@ -1007,7 +1007,7 @@ private fun AddToAlbumDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text("Thêm vào album") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = !moveInsteadOfCopy,
@@ -1024,7 +1024,8 @@ private fun AddToAlbumDialog(
                 OutlinedTextField(
                     value = newAlbumName,
                     onValueChange = { newAlbumName = it },
-                    label = { Text("Tạo album mới (trong Pictures)") },
+                    label = { Text("Tên album mới") },
+                    supportingText = { Text("Tạo trong thư mục Pictures") },
                     leadingIcon = { Icon(Icons.Filled.CreateNewFolder, contentDescription = null) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()

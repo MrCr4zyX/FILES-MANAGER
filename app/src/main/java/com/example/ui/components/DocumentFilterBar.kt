@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,8 +87,8 @@ fun DocumentFilterHeader(
                     },
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = true,
+                    modifier = Modifier.weight(1f)
                 )
                 if (selectedSubFilter != null) {
                     Surface(
@@ -133,27 +135,28 @@ fun DocumentFilterHeader(
             }
         }
 
-        val rows = listOf(
-            listOf(DocumentSubFilter.DOC, DocumentSubFilter.XLS, DocumentSubFilter.PPT),
-            listOf(DocumentSubFilter.PDF, DocumentSubFilter.TXT, DocumentSubFilter.EBOOK)
+        val filters = listOf(
+            DocumentSubFilter.DOC, DocumentSubFilter.XLS, DocumentSubFilter.PPT,
+            DocumentSubFilter.PDF, DocumentSubFilter.TXT, DocumentSubFilter.EBOOK
         )
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            rows.forEach { rowFilters ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    rowFilters.forEach { filter ->
-                        val isSelected = selectedSubFilter == filter
-                        val count = countsByType[filter] ?: 0
-                        DocumentTypeTile(
-                            filter = filter,
-                            count = count,
-                            selected = isSelected,
-                            onClick = { onSelectSubFilter(filter) },
-                            modifier = Modifier.weight(1f)
-                        )
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = if (maxWidth >= 330.dp * fontScale) 3 else 2
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                filters.chunked(columns).forEach { rowFilters ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowFilters.forEach { filter ->
+                            DocumentTypeTile(
+                                filter = filter,
+                                count = countsByType[filter] ?: 0,
+                                selected = selectedSubFilter == filter,
+                                onClick = { onSelectSubFilter(filter) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
@@ -214,15 +217,13 @@ private fun DocumentTypeTile(
                         fontSize = 12.5.sp
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = true
                 )
                 Text(
                     text = "$count tệp",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     color = if (selected) accentText else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = true
                 )
             }
         }
@@ -377,7 +378,8 @@ fun ArchiveFilterBar(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        maxLines = 1
+                        softWrap = true,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     Box(
                         modifier = Modifier

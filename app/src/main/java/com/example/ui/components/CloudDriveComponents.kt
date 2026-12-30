@@ -231,8 +231,7 @@ internal fun CloudUploadQueuePanel(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = true
                             )
                         }
                         when (task.status) {

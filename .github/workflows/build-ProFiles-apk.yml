@@ -30,6 +30,17 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Verify Responsive UI source
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_file=app/src/main/java/com/example/ui/components/ResponsiveActionGroup.kt
+          if [[ ! -s "$source_file" ]]; then
+            echo "::error file=$source_file::Missing ResponsiveActionGroup.kt. Upload the complete source before building."
+            exit 1
+          fi
+          grep -q 'fun ResponsiveActionGroup(' "$source_file"
+
       # 2. Tự động tính phiên bản mới (1.0 -> 1.1 -> ... -> 1.9 -> 2.1)
       - name: Compute Next APK Version
         id: app_version
