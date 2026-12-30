@@ -167,7 +167,21 @@ class CloudDriveRepository(context: Context) {
             destinationDir.parentFile?.name.orEmpty() in setOf("Pictures", "Movies", "Music") &&
             (mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/"))
         if (publicMedia) googleDriveClient.downloadPublicMedia(appContext, token, item, onProgress)
-        else googleDriveClient.downloadFile(token, item, destinationDir, onProgress)
+        else {
+            // Retry only the ordinary download path on transient network/EOF failures.
+            // The client deletes its incomplete .part before retrying. Never append bytes
+            // from unrelated responses without a server validator, and do not retry auth errors.
+            var result = googleDriveClient.downloadFile(token, item, destinationDir, onProgress)
+            for (attempt in 1..2) {
+                val error = result.exceptionOrNull()
+                if (error !is java.net.SocketTimeoutException && error !is java.net.SocketException &&
+                    error !is java.io.EOFException && error !is java.net.ProtocolException) break
+                kotlinx.coroutines.delay(750L * attempt)
+                onProgress?.invoke(0f)
+                result = googleDriveClient.downloadFile(token, item, destinationDir, onProgress)
+            }
+            result
+        }
     }
 
     suspend fun renameFile(

@@ -110,7 +110,7 @@ interface FileIndexDao {
     @Query("SELECT COUNT(*) FROM indexed_files")
     fun observeTotalCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM indexed_files WHERE path = :rootPath OR path LIKE :rootPrefix")
+    @Query("SELECT COUNT(*) FROM indexed_files WHERE path = :rootPath OR substr(path, 1, length(:rootPrefix) - 1) = substr(:rootPrefix, 1, length(:rootPrefix) - 1)")
     suspend fun countUnderRoot(rootPath: String, rootPrefix: String): Int
 
     @Query("SELECT path, size_bytes, last_modified FROM indexed_files WHERE parent_path = :parentPath")
@@ -129,7 +129,7 @@ interface FileIndexDao {
         """
         SELECT * FROM indexed_roots
         WHERE is_complete = 1
-          AND (root_path = :targetPath OR :targetPath LIKE root_path || :sep || '%')
+          AND (root_path = :targetPath OR substr(:targetPath, 1, length(root_path || :sep)) = root_path || :sep)
         ORDER BY LENGTH(root_path) DESC
         LIMIT 1
         """
@@ -144,8 +144,8 @@ interface FileIndexDao {
         UPDATE indexed_roots
         SET is_complete = 0, completed_at_ms = 0, root_last_modified_ms = 0
         WHERE root_path = :targetPath
-           OR :targetPath LIKE root_path || :sep || '%'
-           OR root_path LIKE :targetPath || :sep || '%'
+           OR substr(:targetPath, 1, length(root_path || :sep)) = root_path || :sep
+           OR substr(root_path, 1, length(:targetPath || :sep)) = :targetPath || :sep
         """
     )
     suspend fun markAffectedRootsIncomplete(targetPath: String, sep: String)
@@ -171,7 +171,7 @@ interface FileIndexDao {
     @Query("DELETE FROM indexed_files WHERE path = :path")
     suspend fun deleteByPath(path: String)
 
-    @Query("DELETE FROM indexed_files WHERE path = :path OR path LIKE :subtreePrefix")
+    @Query("DELETE FROM indexed_files WHERE path = :path OR substr(path, 1, length(:subtreePrefix) - 1) = substr(:subtreePrefix, 1, length(:subtreePrefix) - 1)")
     suspend fun deleteSubtree(path: String, subtreePrefix: String)
 
     @Query("DELETE FROM indexed_files WHERE path IN (:paths)")
@@ -191,7 +191,7 @@ interface FileIndexDao {
         SELECT f.* FROM indexed_files AS f
         INNER JOIN indexed_files_fts ON f.rowid = indexed_files_fts.rowid
         WHERE indexed_files_fts MATCH :ftsQuery
-          AND (f.path LIKE :rootPrefix)
+          AND (substr(f.path, 1, length(:rootPrefix) - 1) = substr(:rootPrefix, 1, length(:rootPrefix) - 1))
           AND (:showHidden = 1 OR f.is_hidden = 0)
           AND (:category IS NULL OR f.category = :category)
           AND (:minSize IS NULL OR (f.is_directory = 0 AND f.size_bytes >= :minSize))
@@ -215,7 +215,7 @@ interface FileIndexDao {
     @Query(
         """
         SELECT * FROM indexed_files
-        WHERE (path LIKE :rootPrefix)
+        WHERE (substr(path, 1, length(:rootPrefix) - 1) = substr(:rootPrefix, 1, length(:rootPrefix) - 1))
           AND (:showHidden = 1 OR is_hidden = 0)
           AND (:normalizedQuery = '' OR normalized_name LIKE :likeQuery OR extension = :normalizedQuery)
           AND (:category IS NULL OR category = :category)

@@ -18,3 +18,7 @@ Validation: source review only; Android SDK/Gradle build and device tests not pe
 - Added repository API for indexed keyset pages; no directory UI paging yet.
 - Archive password/RAR backend, full incremental indexing and performance monitor remain unimplemented. No new protocols or dependencies.
 - No Android build or device tests performed. This is not a release.
+
+## 2026-12-30 — NextGen 2.5 integration preview
+- See NEXTGEN25_README_VI.md and AI_STUDIO_TEST_PROMPT_VI.md.
+- Build and device validation pending; no signing or package identity changes.

@@ -774,6 +774,26 @@ class FileRepository internal constructor(
         }
     }
 
+    internal suspend fun openDirectorySnapshot(
+        directory: File, showHidden: Boolean, sortOption: SortOption, sortDirection: SortDirection
+    ): DirectoryPageEngine.Snapshot = withContext(Dispatchers.IO) {
+        DirectoryPageEngine.scan(directory, showHidden, sortOption, sortDirection)
+    }
+
+    internal suspend fun readDirectoryPage(
+        snapshot: DirectoryPageEngine.Snapshot, offset: Int, count: Int
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        check(snapshot.isCurrent()) { "Thư mục vừa thay đổi. Hãy làm mới." }
+        val page = snapshot.page(offset, count).map { name ->
+            currentCoroutineContext().ensureActive()
+            val file = File(snapshot.directory, name)
+            check(file.exists()) { "Danh sách tệp đã thay đổi." }
+            file.toFileItem(skipChildCount = true, cachedName = name)
+        }
+        check(snapshot.isCurrent()) { "Thư mục vừa thay đổi. Hãy làm mới." }
+        page
+    }
+
     suspend fun listDirectory(
         directory: File,
         showHidden: Boolean,

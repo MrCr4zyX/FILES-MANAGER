@@ -1597,6 +1597,7 @@ private fun WorkspaceTabPageContent(
                     onItemClick = onPaneItemClick,
                     onItemLongClick = onPaneItemLongClick,
                     onCreateFolderClick = onShowCreateFolder,
+                    onLoadDirectoryPage = { all -> viewModel.loadMoreDirectory(tab.id, all) },
                     onSelectFolderGroup = { folderPath ->
                         viewModel.selectMediaFolderGroup(tab.id, folderPath)
                     },
@@ -2154,6 +2155,7 @@ private fun TabFileBrowserContent(
     onItemClick: (FileItem) -> Unit,
     onItemLongClick: (FileItem) -> Unit,
     onCreateFolderClick: () -> Unit,
+    onLoadDirectoryPage: (Boolean) -> Unit,
     onSelectFolderGroup: (String?) -> Unit,
     onSelectDocumentSubFilter: (DocumentSubFilter?) -> Unit,
     onSelectArchiveSubFilter: (ArchiveSubFilter?) -> Unit,
@@ -2187,11 +2189,8 @@ private fun TabFileBrowserContent(
         tab.displayedItems
     }
 
-    val pagedDirectory = tab.kind == TabKind.DIRECTORY && !tab.isSearchActive
-    var visibleLimit by remember(tab.id, tab.currentPath, tab.isSearchActive) { mutableStateOf(300) }
-    val renderedItems = remember(visibleItems, visibleLimit, pagedDirectory) {
-        if (pagedDirectory && visibleItems.size > visibleLimit) visibleItems.subList(0, visibleLimit) else visibleItems
-    }
+    val directoryTotal = tab.directoryPageTotal?.takeIf { !tab.isSearchActive }
+    val renderedItems = visibleItems
 
     val activeGroupPath = tab.selectedFolderGroupPath
     val activeGroup = remember(folderGroups, activeGroupPath) {
@@ -2210,11 +2209,15 @@ private fun TabFileBrowserContent(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (pagedDirectory && visibleItems.size > visibleLimit) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Hiển thị ${renderedItems.size}/${visibleItems.size}", modifier = Modifier.weight(1f))
-                TextButton(onClick = { visibleLimit += 300 }) { Text("Tải thêm") }
-                TextButton(onClick = { visibleLimit = visibleItems.size }) { Text("Tất cả") }
+        if (directoryTotal != null && visibleItems.size < directoryTotal) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Đã tải ${visibleItems.size}/$directoryTotal", modifier = Modifier.weight(1f))
+                    TextButton(enabled = !tab.isLoading, onClick = { onLoadDirectoryPage(false) }) { Text("Tải thêm") }
+                    TextButton(enabled = !tab.isLoading, onClick = { onLoadDirectoryPage(true) }) { Text("Tất cả") }
+                }
+                if (isSelectionMode) Text("Chọn tất cả chỉ áp dụng các mục đã tải.",
+                    style = MaterialTheme.typography.labelSmall)
             }
         }
         if (tab.isLoading) {

@@ -201,18 +201,11 @@ class FileIndexRepository(
                     upserted += batch.size
                 }
 
-                if (existingStamps.isNotEmpty()) {
-                    if (seenChildPaths.isEmpty()) {
-                        dao.deleteAllInParent(parentPath)
-                        deleted += existingStamps.size
-                    } else {
-                        val seenSet = seenChildPaths.toHashSet()
-                        val stalePaths = existingStamps.keys.filter { it !in seenSet }
-                        for (chunk in stalePaths.chunked(SQL_IN_CHUNK_SIZE)) {
-                            dao.deleteByPaths(chunk)
-                            deleted += chunk.size
-                        }
-                    }
+                val seenSet = seenChildPaths.toHashSet()
+                for (stale in existingStamps.keys.filter { it !in seenSet }) {
+                    currentCoroutineContext().ensureActive()
+                    dao.deleteSubtree(stale, "$stale${File.separator}%")
+                    deleted++
                 }
             }
             if (queue.isNotEmpty()) {
@@ -225,6 +218,7 @@ class FileIndexRepository(
             // Keep index resilient; direct search fallback remains active.
         }
 
+        if (rootDirectory.lastModified() != rootMtimeAtStart) completedFully = false
         if (completedFully) {
             runCatching {
                 dao.upsertRootState(
@@ -419,16 +413,10 @@ class FileIndexRepository(
                         dao.upsertAll(batch)
                     }
 
-                    if (existingStamps.isNotEmpty()) {
-                        if (seenChildPaths.isEmpty()) {
-                            dao.deleteAllInParent(parentPath)
-                        } else {
-                            val seenSet = seenChildPaths.toHashSet()
-                            val stalePaths = existingStamps.keys.filter { it !in seenSet }
-                            for (chunk in stalePaths.chunked(SQL_IN_CHUNK_SIZE)) {
-                                dao.deleteByPaths(chunk)
-                            }
-                        }
+                    val seenSet = seenChildPaths.toHashSet()
+                    for (stale in existingStamps.keys.filter { it !in seenSet }) {
+                        currentCoroutineContext().ensureActive()
+                        dao.deleteSubtree(stale, "$stale${File.separator}%")
                     }
                 }
             } catch (ce: CancellationException) {
@@ -443,6 +431,39 @@ class FileIndexRepository(
             }
             completedFully
         }
+
+    /** Reconcile direct children only after a visible-directory change. Do not certify a whole
+     * subtree as fresh: unseen descendant changes must still fall back to live search. */
+    suspend fun reconcileObservedDirectory(directory: File) = withContext(Dispatchers.IO) {
+        val path = normalizePath(directory.absolutePath)
+        dao.markAffectedRootsIncomplete(path, File.separator)
+        if (!directory.isDirectory || !directory.canRead() || isRestrictedSubdir(directory) || isTrashDirectory(directory)) return@withContext
+        val children = directoryLister(directory) ?: return@withContext
+        if (children.size > 15_000) return@withContext
+        val old = dao.getStampsForParent(path).associateBy { it.path }
+        val seen = HashSet<String>()
+        val batch = ArrayList<IndexedFileEntity>(UPSERT_BATCH_SIZE)
+        for (child in children) {
+            currentCoroutineContext().ensureActive()
+            if (isRestrictedSubdir(child) || isTrashDirectory(child)) continue
+            val childPath = normalizePath(child.absolutePath)
+            seen.add(childPath)
+            val folder = child.isDirectory
+            val size = if (folder) 0L else child.length()
+            val modified = child.lastModified()
+            val previous = old[childPath]
+            if (previous != null && previous.sizeBytes == size && previous.lastModified == modified) continue
+            batch.add(buildEntity(childPath, path, child.name, folder, size, modified,
+                child.name.startsWith(".") || child.isHidden, "primary"))
+            if (batch.size >= UPSERT_BATCH_SIZE) { dao.upsertAll(batch); batch.clear() }
+        }
+        if (batch.isNotEmpty()) dao.upsertAll(batch)
+        // Re-check the path before removing records to avoid deleting rows for newly recreated entries.
+        for (stale in old.keys.filter { it !in seen }) {
+            currentCoroutineContext().ensureActive()
+            if (!File(stale).exists()) dao.deleteSubtree(stale, "$stale${File.separator}%")
+        }
+    }
 
     suspend fun markCoveringRootsIncomplete(target: File) = withContext(Dispatchers.IO) {
         val targetPath = normalizePath(target.absolutePath)

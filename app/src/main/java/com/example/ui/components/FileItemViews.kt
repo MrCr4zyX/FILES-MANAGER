@@ -98,9 +98,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+private val sharedThumbnailBudget = Semaphore(permits = 3)
+
 internal object VideoThumbnailCache {
     private const val MAX_KB = 12 * 1024
-    private val decodeSemaphore = Semaphore(permits = 3)
+    private val decodeSemaphore = sharedThumbnailBudget
     private val cache = object : LruCache<String, Bitmap>(MAX_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
@@ -179,7 +181,7 @@ internal object VideoThumbnailCache {
 
 internal object ApkIconCache {
     private const val MAX_KB = 8 * 1024
-    private val decodeSemaphore = Semaphore(permits = 3)
+    private val decodeSemaphore = sharedThumbnailBudget
     private val cache = object : LruCache<String, Bitmap>(MAX_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
@@ -284,7 +286,7 @@ internal object ApkIconCache {
 
 internal object PdfThumbnailCache {
     private const val MAX_KB = 6 * 1024
-    private val renderSemaphore = Semaphore(permits = 2)
+    private val renderSemaphore = sharedThumbnailBudget
     private val cache = object : LruCache<String, Bitmap>(MAX_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }

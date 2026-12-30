@@ -21,9 +21,11 @@ import com.example.cloud.CloudUploadStatus
 import com.example.cloud.CloudUploadTask
 import com.example.cloud.GoogleDriveClient
 import com.example.data.DirectoryCache
+import com.example.data.DirectoryPageEngine
 import com.example.data.FileRepository
 import com.example.data.PreferencesRepository
 import com.example.network.ViewOnPcSettings
+import com.example.service.LocalTransferController
 import com.example.service.ViewOnPcRuntimeState
 import com.example.service.ViewOnPcServerController
 import com.example.util.ImageExifUtils
@@ -62,6 +64,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -70,6 +73,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -238,6 +243,7 @@ class FileManagerViewModel(
     val events: SharedFlow<FileManagerEvent> = _events.asSharedFlow()
 
     private val tabJobs = mutableMapOf<String, Job>()
+    private val directorySnapshots = mutableMapOf<String, DirectoryPageEngine.Snapshot>()
     private val tabLoadVersions = mutableMapOf<String, Long>()
     private var searchJob: Job? = null
     private var searchVersion: Long = 0L
@@ -253,10 +259,15 @@ class FileManagerViewModel(
         withContext(Dispatchers.IO) { copyJournal.list().filter { it.state != "COMPLETED" } }
 
     fun resumeLocalCopies() {
-        if (activeTransferJob?.isCompleted == false) { emitMessage("Đang có tác vụ khác."); return }
+        if (activeTransferJob?.isCompleted == false || LocalTransferController.state.value.running) { emitMessage("Đang có tác vụ khác."); return }
         transferPaused.value = false
         activeTransferJob = viewModelScope.launch {
             try {
+                val run = LocalTransferController.start(appContext)
+                if (run != null) {
+                    LocalTransferController.state.first { it.runId == run && !it.running }
+                    return@launch
+                }
                 val tasks = pendingLocalCopies()
                 var completed = 0
                 var failed = 0
@@ -273,7 +284,7 @@ class FileManagerViewModel(
     }
 
     fun discardLocalCopies() {
-        if (activeTransferJob?.isCompleted == false) { emitMessage("Hãy dừng tác vụ đang chạy trước."); return }
+        if (activeTransferJob?.isCompleted == false || LocalTransferController.state.value.running) { emitMessage("Hãy dừng tác vụ đang chạy trước."); return }
         activeTransferJob = viewModelScope.launch {
             try { pendingLocalCopies().forEach { copyRecovery.discard(it.id) }; emitMessage("Đã bỏ hàng đợi. Không xóa tệp đích.") }
             catch (e: CancellationException) { throw e }
@@ -312,6 +323,10 @@ class FileManagerViewModel(
     private val transferPaused = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     fun toggleTransferPause() {
+        if (LocalTransferController.state.value.running) {
+            LocalTransferController.togglePause()
+            return
+        }
         val progress = _uiState.value.operationProgress ?: return
         if (!progress.canPause) return
         val paused = !transferPaused.value
@@ -342,6 +357,21 @@ class FileManagerViewModel(
 
     init {
         observePreferences()
+        viewModelScope.launch {
+            var seenRunning = false
+            LocalTransferController.state.collect { state ->
+                if (state.running) {
+                    seenRunning = true
+                    _uiState.update { it.copy(operationProgress = state.progress) }
+                } else if (seenRunning) {
+                    seenRunning = false
+                    _uiState.update { it.copy(operationProgress = null) }
+                    reloadAllContentTabs()
+                    refreshStorageAndCounts()
+                    state.message?.let { emitMessage(it) }
+                }
+            }
+        }
         refreshStorageState()
     }
 
@@ -431,7 +461,16 @@ class FileManagerViewModel(
             val media = observedMediaDirty
             // Keep pending changes until all invalidation work completes.
             withContext(Dispatchers.IO) {
-                paths.forEach { fileRepository.markIndexIncompleteFor(File(it)) }
+                paths.forEach { path ->
+                    val dir = File(path)
+                    fileRepository.markIndexIncompleteFor(dir)
+                    // Never add private-vault paths to the public index via the observer.
+                    if (!com.example.util.MediaStoreSync.isInAppPrivateStorage(appContext, dir)) {
+                        try { fileRepository.fileIndexRepository.reconcileObservedDirectory(dir) }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { /* keep index incomplete; live search remains available */ }
+                    }
+                }
             }
             dirtyObservedPaths.removeAll(paths)
             if (media) observedMediaDirty = false
@@ -522,7 +561,9 @@ class FileManagerViewModel(
         lastIndexedAtMs = now
         indexJob = viewModelScope.launch(Dispatchers.IO) {
             delay(1_200L)
-            fileRepository.indexStorageRoot(root)
+            if (force || !fileRepository.fileIndexRepository.isIndexCompleteAndFresh(root)) {
+                fileRepository.indexStorageRoot(root)
+            }
         }
     }
 
@@ -564,6 +605,7 @@ class FileManagerViewModel(
         if (!tab.isClosable) return
 
         tabJobs.remove(tab.id)?.cancel()
+        directorySnapshots.remove(tab.id)
         val newTabs = state.tabs.toMutableList().apply { removeAt(index) }
         val newIndex = when {
             state.activeTabIndex > index -> state.activeTabIndex - 1
@@ -668,6 +710,8 @@ class FileManagerViewModel(
         updateTab(tabId) {
             it.copy(
                 currentPath = dir.absolutePath,
+                items = emptyList(),
+                directoryPageTotal = null,
                 title = nextTitle,
                 isSearchActive = false,
                 searchQuery = "",
@@ -1090,6 +1134,11 @@ class FileManagerViewModel(
     fun disconnectCloudAccount(accountId: String) {
         viewModelScope.launch {
             cloudDriveRepository.disconnectAccount(accountId)
+            withContext(Dispatchers.IO) {
+                com.example.cloud.CloudMediaEngine.clearCache(appContext)
+                // Clear revision-scoped thumbnails too when disconnecting an account.
+                com.example.util.ImageCacheManager.clearCache(appContext)
+            }
             val remaining = cloudDriveRepository.accounts.value
             val next = remaining.firstOrNull()
             _uiState.update { state ->
@@ -1334,7 +1383,7 @@ class FileManagerViewModel(
     fun pauseCloudUpload(taskId: String) {
         val control = cloudUploadControls[taskId] ?: return
         control.job?.cancel()
-        control.job = null
+        // Retain the old job until it has fully stopped; resume must not race the same upload session.
         updateCloudUploadTask(taskId) { task ->
             if (task.status == CloudUploadStatus.RUNNING) {
                 task.copy(status = CloudUploadStatus.PAUSED, errorMessage = null)
@@ -1387,8 +1436,12 @@ class FileManagerViewModel(
     }
 
     private fun launchCloudUploadTask(taskId: String, control: CloudUploadControl) {
-        control.job?.cancel()
+        val previous = control.job
+        previous?.cancel()
         control.job = viewModelScope.launch {
+            previous?.join()
+            currentCoroutineContext().ensureActive()
+            var lastProgressAt = 0L
             val result = cloudDriveRepository.uploadUriStream(
                 account = control.account,
                 parentId = control.folderId,
@@ -1399,14 +1452,19 @@ class FileManagerViewModel(
                 existingSessionUrl = control.sessionUrl,
                 onSessionCreated = { session -> control.sessionUrl = session },
                 onProgress = { uploaded, total ->
-                    updateCloudUploadTask(taskId) { task ->
-                        task.copy(
-                            uploadedBytes = uploaded,
-                            totalBytes = if (total > 0L) total else task.totalBytes
-                        )
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastProgressAt >= 200L || (total > 0 && uploaded >= total)) {
+                        lastProgressAt = now
+                        updateCloudUploadTask(taskId) { task ->
+                            if (task.status == CloudUploadStatus.RUNNING) task.copy(
+                                uploadedBytes = uploaded,
+                                totalBytes = if (total > 0L) total else task.totalBytes
+                            ) else task
+                        }
                     }
                 }
             )
+            currentCoroutineContext().ensureActive()
             result.fold(
                 onSuccess = { uploadedItem ->
                     cloudUploadControls.remove(taskId)
@@ -1945,6 +2003,8 @@ class FileManagerViewModel(
         updateTab(active.id) {
             it.copy(
                 currentPath = dir.absolutePath,
+                items = emptyList(),
+                directoryPageTotal = null,
                 title = nextTitle,
                 isSearchActive = false,
                 searchQuery = "",
@@ -2013,10 +2073,13 @@ class FileManagerViewModel(
         ) {
             openStorageInNewTab()
             val newlyCreatedId = _uiState.value.activeTab.id
-            updateTab(newlyCreatedId) { it.copy(isSearchActive = true) }
+            updateTab(newlyCreatedId) { it.copy(isSearchActive = true, directoryPageTotal = null) }
+            loadTabContent(newlyCreatedId)
             return
         }
-        updateTab(active.id) { it.copy(isSearchActive = true) }
+        tabJobs.remove(active.id)?.cancel()
+        directorySnapshots.remove(active.id)
+        updateTab(active.id) { it.copy(isSearchActive = true, directoryPageTotal = null, isLoading = false) }
         _uiState.update { it.withClearedSelection() }
     }
 
@@ -2109,7 +2172,7 @@ class FileManagerViewModel(
                     if (requestVersion != searchVersion) return@launch
                     updateTab(tabId) { currentTab ->
                         if (currentTab.currentPath != requestedPath) currentTab
-                        else currentTab.copy(items = results, isLoading = false, errorMessage = null)
+                        else currentTab.copy(items = results, directoryPageTotal = null, isLoading = false, errorMessage = null)
                     }
                 },
                 onFailure = { error ->
@@ -2624,7 +2687,8 @@ class FileManagerViewModel(
     fun clearImageCache(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             com.example.util.ImageCacheManager.clearCache(context)
-            emitMessage("Đã xóa bộ nhớ đệm ảnh.")
+            com.example.cloud.CloudMediaEngine.clearCache(context)
+            emitMessage("Đã xóa bộ nhớ đệm ảnh và video Drive.")
         }
     }
 
@@ -2965,7 +3029,7 @@ class FileManagerViewModel(
         val baseName = ArchiveDestinationPolicy.suggestedFolderName(item.name)
         val destinationDir = destinationOverride ?: if (createSubfolder) File(parentDir, baseName) else parentDir
 
-        if (activeTransferJob?.isCompleted == false) {
+        if (activeTransferJob?.isCompleted == false || LocalTransferController.state.value.running) {
             emitMessage("Đang có thao tác khác. Hãy đợi hoàn tất hoặc hủy trước.")
             return
         }
@@ -3067,7 +3131,7 @@ class FileManagerViewModel(
             firstParent != null && firstParent.exists() -> firstParent
             else -> File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
         }
-        if (activeTransferJob?.isCompleted == false) {
+        if (activeTransferJob?.isCompleted == false || LocalTransferController.state.value.running) {
             emitMessage("Đang có thao tác khác. Hãy đợi hoàn tất hoặc hủy trước.")
             return
         }
@@ -3107,6 +3171,10 @@ class FileManagerViewModel(
     }
 
     fun cancelActiveOperation() {
+        if (LocalTransferController.state.value.running) {
+            LocalTransferController.stop()
+            return
+        }
         val job = activeTransferJob ?: return
         transferPaused.value = false
         job.cancel()
@@ -3342,26 +3410,42 @@ class FileManagerViewModel(
         defaultResolution: ConflictResolution,
         clearClipboardOnFinish: Boolean
     ) {
-        if (activeTransferJob?.isCompleted == false) {
+        if (activeTransferJob?.isCompleted == false || LocalTransferController.state.value.running) {
             emitMessage("Đang có thao tác khác. Hãy đợi hoàn tất hoặc hủy trước.")
             return
         }
         transferPaused.value = false
         activeTransferJob = viewModelScope.launch {
             try {
-                val queueEligible = operation == ClipboardOperation.COPY && withContext(Dispatchers.IO) {
-                    val files = sourcePaths.map(::File)
-                    files.isNotEmpty() && files.map { it.name }.distinct().size == files.size &&
-                        files.all { it.isFile && !it.name.startsWith(".") &&
-                            !com.example.util.MediaStoreSync.isInAppPrivateStorage(appContext, it) &&
-                            !com.example.util.MediaStoreSync.isInAppPrivateStorage(appContext, File(destinationDir, it.name)) &&
-                            !it.absolutePath.split('/').any { part -> part.startsWith(".") } &&
-                            !destinationDir.absolutePath.split('/').any { part -> part.startsWith(".") } &&
-                            !File(destinationDir, it.name).exists() }
-                }
-                if (queueEligible) {
+                val plan = if (operation == ClipboardOperation.COPY) withContext(Dispatchers.IO) {
+                    com.example.nextgen.LocalCopyPlan.build(sourcePaths, destinationDir) { file ->
+                        !file.absolutePath.split('/').any { part -> part.startsWith(".") } &&
+                            !com.example.util.MediaStoreSync.isInAppPrivateStorage(appContext, file)
+                    }
+                } else null
+                if (plan != null) {
                     val tasks = withContext(Dispatchers.IO) {
-                        sourcePaths.map { path -> val src = File(path); copyRecovery.enqueue(src, File(destinationDir, src.name)) }
+                        // Create directories parent-first; no overwrite of pre-existing files/folders.
+                        plan.folders.forEach { folder ->
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            check(folder.mkdir()) { "Không thể tạo thư mục đích: ${folder.name}" }
+                        }
+                        copyRecovery.enqueueBatch(plan.files)
+                    }
+                    if (tasks.isEmpty()) {
+                        _uiState.update { it.copy(clipboard = if (clearClipboardOnFinish) null else it.clipboard) }
+                        DirectoryCache.invalidateSubtree(destinationDir.absolutePath)
+                        reloadAllContentTabs(); refreshStorageAndCounts()
+                        emitMessage("Đã sao chép thư mục rỗng.")
+                        return@launch
+                    }
+                    val serviceRun = LocalTransferController.start(appContext, tasks.map { it.id })
+                    if (serviceRun != null) {
+                        val end = LocalTransferController.state.first { it.runId == serviceRun && !it.running }
+                        if (end.completed == tasks.size && clearClipboardOnFinish) {
+                            _uiState.update { it.copy(clipboard = null) }
+                        }
+                        return@launch
                     }
                     runRecoveredCopies(tasks)
                     _uiState.update { it.copy(operationProgress = null, clipboard = if (clearClipboardOnFinish) null else it.clipboard) }
@@ -3528,9 +3612,13 @@ class FileManagerViewModel(
     }
 
     private fun resortOpenTabsInMemory(sortOption: SortOption, sortDirection: SortDirection) {
+        val directoryTabs = _uiState.value.tabs.filter { it.kind == TabKind.DIRECTORY && !it.isSearchActive }
+        directoryTabs.forEach { loadTabContent(it.id, forceRefresh = true) }
+
         _uiState.update { state ->
             val resortedTabs = state.tabs.map { tab ->
                 if (tab.items.size <= 1 ||
+                    (tab.kind == TabKind.DIRECTORY && !tab.isSearchActive) ||
                     tab.kind == TabKind.HOMEPAGE ||
                     tab.kind == TabKind.ANALYZER ||
                     tab.kind == TabKind.CLEANER ||
@@ -3579,6 +3667,47 @@ class FileManagerViewModel(
         }
     }
 
+    fun loadMoreDirectory(tabId: String, all: Boolean = false) {
+        val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val total = tab.directoryPageTotal ?: return
+        if (tab.isLoading || tab.isSearchActive || tab.items.size >= total) return
+        val snapshot = directorySnapshots[tabId]
+        if (snapshot == null) {
+            if (_uiState.value.activeTab.id == tabId) clearSelection()
+            loadTabContent(tabId, forceRefresh = true)
+            return
+        }
+        val prefs = _uiState.value.preferences
+        if (snapshot.option != prefs.sortOption || snapshot.direction != prefs.sortDirection ||
+            snapshot.showHidden != prefs.showHiddenFiles) {
+            if (_uiState.value.activeTab.id == tabId) clearSelection()
+            loadTabContent(tabId, forceRefresh = true)
+            return
+        }
+        val version = tabLoadVersions[tabId]
+        val start = tab.items.size
+        tabJobs[tabId] = viewModelScope.launch {
+            updateTab(tabId) { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                val page = fileRepository.readDirectoryPage(snapshot, start,
+                    if (all) total - start else DirectoryPageEngine.PAGE_SIZE)
+                if (tabLoadVersions[tabId] != version || directorySnapshots[tabId] !== snapshot) return@launch
+                updateTab(tabId) { current ->
+                    if (current.currentPath != tab.currentPath || current.isSearchActive) current
+                    else current.copy(items = current.items + page, isLoading = false)
+                }
+                if (start + page.size >= total) directorySnapshots.remove(tabId)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                if (_uiState.value.activeTab.id == tabId) {
+                    clearSelection()
+                    emitMessage("Thư mục đã thay đổi, đang tải lại danh sách.")
+                }
+                loadTabContent(tabId, forceRefresh = true)
+            }
+        }
+    }
+
     private fun loadTabContent(tabId: String, forceRefresh: Boolean = false) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         if (tab.kind == TabKind.HOMEPAGE ||
@@ -3598,6 +3727,35 @@ class FileManagerViewModel(
         tabJobs[tabId] = viewModelScope.launch {
             updateTab(tabId) { it.copy(isLoading = true, errorMessage = null) }
             val prefs = _uiState.value.preferences
+            directorySnapshots.remove(tabId)
+            if (requestedKind == TabKind.DIRECTORY && !tab.isSearchActive) {
+                try {
+                    val snapshot = fileRepository.openDirectorySnapshot(File(requestedPath),
+                        prefs.showHiddenFiles, prefs.sortOption, prefs.sortDirection)
+                    val items = fileRepository.readDirectoryPage(snapshot, 0, DirectoryPageEngine.PAGE_SIZE)
+                    if (tabLoadVersions[tabId] != requestVersion) return@launch
+                    val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return@launch
+                    if (current.currentPath != requestedPath || current.isSearchActive) return@launch
+                    if (snapshot.total > items.size) directorySnapshots[tabId] = snapshot
+                    updateTab(tabId) { it.copy(items = items, directoryPageTotal = snapshot.total,
+                        isLoading = false, errorMessage = null) }
+                    if (_uiState.value.activeTab.id == tabId) {
+                        val available = items.map { it.path }.toSet()
+                        _uiState.update { state ->
+                            if (state.activeTab.id != tabId) state
+                            else state.copy(selectedPaths = state.selectedPaths.intersect(available),
+                                rangeAnchorPath = state.rangeAnchorPath?.takeIf { it in available })
+                        }
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (tabLoadVersions[tabId] == requestVersion) updateTab(tabId) {
+                        it.copy(items = emptyList(), directoryPageTotal = null, isLoading = false,
+                            errorMessage = e.message ?: "Không thể tải thư mục.")
+                    }
+                }
+                return@launch
+            }
             val result = when (requestedKind) {
                 TabKind.DIRECTORY, TabKind.RECYCLE_BIN -> {
                     fileRepository.listDirectory(
@@ -3634,6 +3792,7 @@ class FileManagerViewModel(
                             (activeGroup != null && list.any { File(it.path).parent == activeGroup })
                         currentTab.copy(
                             items = list,
+                            directoryPageTotal = null,
                             selectedFolderGroupPath = if (keepGroup) activeGroup else null,
                             isLoading = false,
                             errorMessage = null

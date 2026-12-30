@@ -12,7 +12,6 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -120,6 +119,19 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.repeatCount
 import coil.size.Size as CoilSize
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import androidx.media3.common.util.UnstableApi
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.produceState
+import coil.request.CachePolicy
+import com.example.cloud.CloudMediaEngine
+import com.example.cloud.CloudMediaKey
 import com.example.cloud.CloudFileItem
 import com.example.cloud.CloudVideoStreamProxy
 import com.example.cloud.GoogleDriveClient
@@ -607,7 +619,7 @@ fun CloudOnlinePreviewDialog(
     if (items.isEmpty()) return
     val safeInitial = initialIndex.coerceIn(0, items.lastIndex)
     val pagerState = rememberPagerState(initialPage = safeInitial) { items.size }
-    val currentItem = items[pagerState.currentPage]
+    val currentItem = items[pagerState.currentPage.coerceIn(0, items.lastIndex)]
     val currentKind = remember(currentItem.id, currentItem.effectiveMimeType, currentItem.name) {
         classifyCloudPreview(currentItem)
     }
@@ -655,32 +667,16 @@ fun CloudOnlinePreviewDialog(
         }
     }
 
-    // Preload adjacent Drive images (+1, +2, -1) into bounded Coil cache & request next page near end
+    // Prefetch only lightweight adjacent thumbnails; cancel requests on swipe or viewer exit.
     LaunchedEffect(pagerState.currentPage, items.size, accessToken, hasMorePages, isLoadingMore) {
-        if (hasMorePages && !isLoadingMore && pagerState.currentPage >= items.lastIndex - 4) {
-            onRequestMoreItems()
-        }
-        val token = accessToken?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (hasMorePages && !isLoadingMore && pagerState.currentPage >= items.lastIndex - 4) onRequestMoreItems()
+        if (accessToken.isNullOrBlank()) return@LaunchedEffect
         val loader = context.imageLoader
-        val neighbors = listOf(pagerState.currentPage + 1, pagerState.currentPage + 2, pagerState.currentPage - 1)
-        neighbors.distinct().forEach { idx ->
-            val neighbor = items.getOrNull(idx) ?: return@forEach
-            if (classifyCloudPreview(neighbor) == CloudPreviewKind.IMAGE) {
-                upgradeDriveThumbUrl(neighbor.thumbnailUrl, 800)?.let { thumb ->
-                    loader.enqueue(
-                        ImageRequest.Builder(context)
-                            .data(thumb)
-                            .size(800, 800)
-                            .build()
-                    )
-                }
-                loader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(GoogleDriveClient.buildMediaUrl(neighbor.effectiveId))
-                        .addHeader("Authorization", "Bearer $token")
-                        .build()
-                )
-            }
+        for (idx in listOf(pagerState.currentPage + 1, pagerState.currentPage - 1)) {
+            val neighbor = items.getOrNull(idx) ?: continue
+            if (classifyCloudPreview(neighbor) != CloudPreviewKind.IMAGE) continue
+            val thumb = upgradeDriveThumbUrl(neighbor.thumbnailUrl, 800) ?: continue
+            loader.execute(ImageRequest.Builder(context).data(thumb).size(800, 800).build())
         }
     }
 
@@ -817,6 +813,9 @@ fun CloudOnlinePreviewDialog(
                         } else {
                             ZoomableCloudImage(
                                 mediaUrl = mediaUrl,
+                                revisionKey = if (!pageItem.isShortcut && pageItem.lastModifiedMillis > 0)
+                                    CloudMediaKey.content(CloudMediaKey.session(accessToken), mediaUrl, pageItem.lastModifiedMillis, pageItem.sizeBytes)
+                                else null,
                                 thumbnailFallbackUrl = remember(pageItem.thumbnailUrl) {
                                     upgradeDriveThumbUrl(pageItem.thumbnailUrl, 800)
                                 },
@@ -877,7 +876,9 @@ fun CloudOnlinePreviewDialog(
                                 } else {
                                     OnlineCloudVideoPlayer(
                                         mediaUrl = mediaUrl,
-                                        mimeType = pageItem.effectiveMimeType.ifBlank { "video/mp4" },
+                                        revisionKey = if (!pageItem.isShortcut && pageItem.lastModifiedMillis > 0)
+                                            CloudMediaKey.content(CloudMediaKey.session(accessToken), mediaUrl, pageItem.lastModifiedMillis, pageItem.sizeBytes)
+                                        else null,
                                         accessToken = accessToken,
                                         webUrl = pageItem.webUrl,
                                         isFullscreen = activeVideoFullscreen,
@@ -1227,6 +1228,7 @@ fun CloudOnlinePreviewDialog(
 @Composable
 private fun ZoomableCloudImage(
     mediaUrl: String,
+    revisionKey: String?,
     thumbnailFallbackUrl: String?,
     accessToken: String,
     contentDescription: String,
@@ -1263,11 +1265,18 @@ private fun ZoomableCloudImage(
         onZoomStateChanged(scale > 1.02f)
     }
 
-    val request = remember(mediaUrl, accessToken, isGif) {
+    val request = remember(mediaUrl, accessToken, isGif, revisionKey) {
         ImageRequest.Builder(context)
             .data(mediaUrl)
             .addHeader("Authorization", "Bearer $accessToken")
             .apply {
+                if (revisionKey != null) {
+                    memoryCacheKey(revisionKey)
+                    diskCacheKey(revisionKey)
+                } else {
+                    memoryCachePolicy(CachePolicy.DISABLED)
+                    diskCachePolicy(CachePolicy.DISABLED)
+                }
                 if (isGif) {
                     size(CoilSize.ORIGINAL)
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
@@ -1415,10 +1424,11 @@ private fun formatCloudMediaDuration(ms: Int): String {
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun OnlineCloudVideoPlayer(
     mediaUrl: String,
-    mimeType: String,
+    revisionKey: String?,
     accessToken: String,
     webUrl: String?,
     isFullscreen: Boolean,
@@ -1430,7 +1440,17 @@ private fun OnlineCloudVideoPlayer(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    var localProxyUrl by remember(mediaUrl, accessToken) { mutableStateOf<String?>(null) }
+    var retry by remember(mediaUrl, accessToken) { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val requestId = remember(mediaUrl, accessToken, revisionKey, retry) { Any() }
+    val preparedSource by produceState<Pair<Any, DataSource.Factory>?>(null, requestId) {
+        value = null
+        val source = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            CloudMediaEngine.dataSource(context, accessToken, revisionKey != null)
+        }
+        value = requestId to source
+    }
+    val dataSource = preparedSource?.takeIf { it.first === requestId }?.second
     var isBuffering by remember(mediaUrl) { mutableStateOf(true) }
     var isPrepared by remember(mediaUrl) { mutableStateOf(false) }
     var isPlaying by remember(mediaUrl) { mutableStateOf(false) }
@@ -1442,49 +1462,68 @@ private fun OnlineCloudVideoPlayer(
     var controlsVisible by remember(mediaUrl) { mutableStateOf(true) }
     var streamError by remember(mediaUrl) { mutableStateOf<String?>(null) }
 
-    var videoViewRef by remember(mediaUrl) { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember(mediaUrl) { mutableStateOf<MediaPlayer?>(null) }
-
-    // Start a loopback HTTP Range proxy so large Drive videos stream progressively chunk-by-chunk
-    DisposableEffect(mediaUrl, accessToken, mimeType) {
-        val proxy = CloudVideoStreamProxy(
-            targetUrl = mediaUrl,
-            accessToken = accessToken,
-            fallbackContentType = mimeType
-        )
-        var started = false
-        val url = runCatching {
-            proxy.start().also { started = true }
-        }.onFailure {
-            streamError = "Không thể khởi tạo luồng phát video trực tuyến. Hãy mở trên Google Drive."
-        }.getOrNull()
-        localProxyUrl = if (started) url else null
-        onDispose {
-            proxy.stop()
+    var playerRef by remember(mediaUrl, accessToken, retry) { mutableStateOf<ExoPlayer?>(null) }
+    DisposableEffect(dataSource, mediaUrl, accessToken, retry, lifecycle) {
+        val source = dataSource
+        isPrepared = false
+        isBuffering = true
+        isPlaying = false
+        streamError = null
+        val player = source?.let {
+            runCatching { CloudMediaEngine.player(context, it, mediaUrl, revisionKey) }
+                .onFailure { streamError = "Không thể khởi tạo trình phát video." }.getOrNull()
         }
-    }
-
-    // Apply mute state immediately whenever toggled or player prepares
-    LaunchedEffect(isMuted, mediaPlayerRef) {
-        runCatching {
-            val vol = if (isMuted) 0f else 1f
-            mediaPlayerRef?.setVolume(vol, vol)
-        }
-    }
-
-    // Sync video progress position & duration cleanly
-    LaunchedEffect(isPrepared, isPlaying, isScrubbing, videoViewRef) {
-        while (isPrepared) {
-            val view = videoViewRef
-            if (view != null && !isScrubbing) {
-                runCatching {
-                    val dur = view.duration.coerceAtLeast(0)
-                    if (dur > 0) durationMs = dur
-                    positionMs = view.currentPosition.coerceIn(0, maxOf(durationMs, view.currentPosition))
-                    isPlaying = view.isPlaying
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        var firstFrame = false
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE
+                isPrepared = playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED
+                if (playbackState == Player.STATE_ENDED) controlsVisible = true
+                durationMs = player?.duration?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: 0
+            }
+            override fun onIsPlayingChanged(value: Boolean) { isPlaying = value }
+            override fun onRenderedFirstFrame() {
+                if (!firstFrame) {
+                    firstFrame = true
+                    android.util.Log.d("CloudMedia25", "First frame ms=" + (android.os.SystemClock.elapsedRealtime() - startedAt))
                 }
             }
-            delay(if (isPlaying) 250L else 450L)
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                isPrepared = false
+                streamError = "Không phát được video (" + error.errorCodeName + "). Kiểm tra mạng hoặc mở trên Drive."
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) player?.pause()
+        }
+        lifecycle.addObserver(observer)
+        playerRef = player
+        player?.apply {
+            addListener(listener)
+            volume = if (isMuted) 0f else 1f
+            playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            prepare()
+        }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            player?.removeListener(listener)
+            player?.release()
+            if (playerRef === player) playerRef = null
+        }
+    }
+    LaunchedEffect(isMuted, playerRef) {
+        playerRef?.volume = if (isMuted) 0f else 1f
+    }
+    LaunchedEffect(playerRef, isScrubbing) {
+        val player = playerRef ?: return@LaunchedEffect
+        while (true) {
+            if (!isScrubbing) {
+                durationMs = player.duration.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                positionMs = player.currentPosition.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            }
+            delay(if (player.isPlaying) 250L else 500L)
         }
     }
 
@@ -1497,22 +1536,25 @@ private fun OnlineCloudVideoPlayer(
     }
 
     if (streamError != null) {
-        PreviewErrorState(streamError.orEmpty(), webUrl, onOpenInBrowser, onDownload)
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            Text(streamError.orEmpty(), color = Color.White, modifier = Modifier.padding(16.dp))
+            Button(onClick = { retry++ }) { Text("Thử lại") }
+            Button(onClick = onOpenInBrowser) { Text("Mở trên Drive") }
+            OutlinedButton(onClick = onDownload) { Text("Tải xuống") }
+        }
         return
     }
-
     val togglePlayPause = {
-        val view = videoViewRef
-        if (view != null && isPrepared) {
-            if (view.isPlaying) {
-                view.pause()
-                isPlaying = false
-            } else {
-                view.start()
-                isPlaying = true
+        playerRef?.let { player ->
+            if (player.isPlaying || player.playWhenReady) player.pause()
+            else {
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+                player.play()
             }
             controlsVisible = true
         }
+        Unit
     }
 
     Box(
@@ -1527,60 +1569,16 @@ private fun OnlineCloudVideoPlayer(
             },
         contentAlignment = Alignment.Center
     ) {
-        val streamUrl = localProxyUrl
-        if (streamUrl != null) {
+        if (playerRef != null) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    VideoView(ctx).apply {
-                        videoViewRef = this
-                        setOnPreparedListener { mp ->
-                            mediaPlayerRef = mp
-                            isPrepared = true
-                            isBuffering = false
-                            durationMs = mp.duration.coerceAtLeast(0)
-                            val vol = if (isMuted) 0f else 1f
-                            mp.setVolume(vol, vol)
-                            mp.setOnInfoListener { _, what, _ ->
-                                when (what) {
-                                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
-                                    MediaPlayer.MEDIA_INFO_BUFFERING_END,
-                                    MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
-                                }
-                                false
-                            }
-                            start()
-                            isPlaying = true
-                        }
-                        setOnCompletionListener {
-                            isPlaying = false
-                            controlsVisible = true
-                        }
-                        setOnErrorListener { _, _, _ ->
-                            isBuffering = false
-                            streamError = "Định dạng video này chưa phát trực tuyến được. Hãy bấm \"Mở trên Drive\" để xem bản chuyển mã mượt hơn."
-                            true
-                        }
-                        setVideoURI(Uri.parse(streamUrl))
-                    }
-                },
-                onRelease = { view ->
-                    videoViewRef = null
-                    mediaPlayerRef = null
-                    runCatching { view.stopPlayback() }
-                }
+                factory = { ctx -> PlayerView(ctx).apply { useController = false } },
+                update = { view -> view.player = playerRef },
+                onRelease = { view -> view.player = null }
             )
-            // Transparent tap catcher above VideoView so OEM SurfaceView never swallows clicks
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        controlsVisible = !controlsVisible
-                    }
-            )
+            Box(Modifier.fillMaxSize().clickable(
+                interactionSource = remember { MutableInteractionSource() }, indication = null
+            ) { controlsVisible = !controlsVisible })
         }
 
         // Top right quick controls (screen rotation & exit fullscreen)
@@ -1724,7 +1722,7 @@ private fun OnlineCloudVideoPlayer(
                     onValueChangeFinished = {
                         val target = scrubMs.coerceIn(0, durationMs.coerceAtLeast(0))
                         positionMs = target
-                        runCatching { videoViewRef?.seekTo(target) }
+                        runCatching { playerRef?.seekTo(target.toLong()) }
                         isScrubbing = false
                     },
                     valueRange = 0f..sliderMax,

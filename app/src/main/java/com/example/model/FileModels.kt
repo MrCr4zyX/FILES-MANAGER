@@ -542,7 +542,8 @@ data class WorkspaceTab(
     val errorMessage: String? = null,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
-    val searchFilter: SearchFilterConfig = SearchFilterConfig()
+    val searchFilter: SearchFilterConfig = SearchFilterConfig(),
+    val directoryPageTotal: Int? = null
 ) {
     val isClosable: Boolean get() = kind != TabKind.HOMEPAGE
     val supportsFolderGrouping: Boolean

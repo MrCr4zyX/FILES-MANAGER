@@ -67,7 +67,9 @@ object ImageCacheManager {
             }
             .memoryCache {
                 MemoryCache.Builder(context.applicationContext)
-                    .maxSizePercent(0.18)
+                    .maxSizePercent(
+                        if ((context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true) 0.10 else 0.15
+                    )
                     .build()
             }
             .diskCache {
