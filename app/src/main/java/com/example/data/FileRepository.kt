@@ -787,12 +787,7 @@ class FileRepository internal constructor(
         if (com.example.util.MediaStoreSync.isInAppPrivateStorage(context, directory)) {
             DirectoryPageEngine.scan(directory, showHidden, sortOption, sortDirection, forceRefresh, allowCache = false)
         } else {
-            try {
-                DirectoryPageEngine.scanSqlite(context.cacheDir, directory, showHidden, sortOption, sortDirection)
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) {
-                DirectoryPageEngine.scan(directory, showHidden, sortOption, sortDirection, forceRefresh)
-            }
+            DirectoryPageEngine.scanAdaptive(context.cacheDir, directory, showHidden, sortOption, sortDirection)
         }
     }
 

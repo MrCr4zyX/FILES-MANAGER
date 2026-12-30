@@ -14,6 +14,17 @@ import java.util.Locale
  */
 internal object DirectoryPageEngine {
     const val PAGE_SIZE = 300
+    /** Up to this many entries are sorted in RAM; larger directories use an SQLite snapshot. */
+    const val IN_MEMORY_LIMIT = 2_000
+
+    /** A directory listing with the modification stamp read BEFORE it, so later changes are detected. */
+    private class Listing(val stamp: Long, val names: Array<String>)
+
+    private fun list(directory: File): Listing {
+        require(directory.isDirectory && directory.canRead()) { "Không có quyền đọc thư mục." }
+        val stamp = directory.lastModified()
+        return Listing(stamp, directory.list() ?: error("Không thể đọc thư mục."))
+    }
 
     data class Snapshot(val directory: File, val stamp: Long, val names: List<String>,
                         val option: SortOption, val direction: SortDirection, val showHidden: Boolean,
@@ -49,16 +60,46 @@ internal object DirectoryPageEngine {
     private data class Key(val name: String, val folder: Boolean, val nameKey: String,
                            val type: String, val value: Long)
 
+    /** Choose the snapshot type by entry count (hidden entries included). Never uses the TTL cache,
+     * so every load still reads the directory again. */
+    suspend fun scanAdaptive(cache: File, directory: File, showHidden: Boolean,
+                             option: SortOption, direction: SortDirection): Snapshot {
+        // Also runs for small directories, so abandoned snapshots do not wait for a large one.
+        purgeStaleSnapshots(cache)
+        val listing = list(directory)
+        if (listing.names.size <= IN_MEMORY_LIMIT) {
+            return sortInMemory(listing, directory, showHidden, option, direction)
+        }
+        return try {
+            writeSqlite(listing, cache, directory, showHidden, option, direction)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // List again: the failure may be that the directory changed during the SQLite pass.
+            sortInMemory(list(directory), directory, showHidden, option, direction)
+        }
+    }
+
+    private fun snapshotDir(cache: File) = File(cache, "directory_pages_v27")
+
+    // Abandoned process snapshots are disposable and contain no file contents.
+    private fun purgeStaleSnapshots(cache: File) {
+        snapshotDir(cache).listFiles()?.filter { it.name.endsWith(".db") && System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L }
+            ?.forEach { android.database.sqlite.SQLiteDatabase.deleteDatabase(it) }
+    }
+
     /** Dedicated full-directory snapshot (not the filtered search index). SQLite sorts once,
      * then pages by indexed rowid, without OFFSET or retaining all names in the UI. */
     suspend fun scanSqlite(cache: File, directory: File, showHidden: Boolean,
                            option: SortOption, direction: SortDirection): Snapshot {
-        require(directory.isDirectory && directory.canRead()) { "Không có quyền đọc thư mục." }
-        val stamp = directory.lastModified()
-        val dir = File(cache, "directory_pages_v27").apply { mkdirs() }
-        // Abandoned process snapshots are disposable and contain no file contents.
-        dir.listFiles()?.filter { it.name.endsWith(".db") && System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L }
-            ?.forEach { android.database.sqlite.SQLiteDatabase.deleteDatabase(it) }
+        purgeStaleSnapshots(cache)
+        return writeSqlite(list(directory), cache, directory, showHidden, option, direction)
+    }
+
+    private suspend fun writeSqlite(listing: Listing, cache: File, directory: File, showHidden: Boolean,
+                                    option: SortOption, direction: SortDirection): Snapshot {
+        val stamp = listing.stamp
+        val dir = snapshotDir(cache).apply { mkdirs() }
         val dbFile = File.createTempFile("page_", ".db", dir)
         try {
             val count = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
@@ -66,10 +107,9 @@ internal object DirectoryPageEngine {
                 db.execSQL("CREATE TABLE pages (name TEXT NOT NULL)")
                 db.beginTransaction()
                 try {
-                    val names = directory.list() ?: error("Không thể đọc thư mục.")
                     var included = 0
                     db.compileStatement("INSERT INTO staging VALUES(?,?,?,?,?,?)").use { insert ->
-                        for (name in names) {
+                        for (name in listing.names) {
                             currentCoroutineContext().ensureActive()
                             val child = File(directory, name)
                             if (!showHidden && (name.startsWith(".") || child.isHidden)) continue
@@ -120,8 +160,23 @@ internal object DirectoryPageEngine {
             if (cached != null && System.nanoTime() / 1_000_000L - cached.timestamp <= CACHE_TTL_MS &&
                 cached.snapshot.isCurrent()) return cached.snapshot
         }
-        val stamp = directory.lastModified()
-        val names = directory.list() ?: error("Không thể đọc thư mục.")
+        val snapshot = sortInMemory(list(directory), directory, showHidden, option, direction)
+        if (cacheable && snapshot.total <= MAX_CACHED_NAMES) synchronized(cache) {
+            cache[cacheKey] = Cached(snapshot, System.nanoTime() / 1_000_000L)
+            while (cache.size > 6 || cache.values.sumOf { it.snapshot.total } > MAX_CACHED_NAMES) {
+                val iterator = cache.entries.iterator()
+                if (!iterator.hasNext()) break
+                iterator.next()
+                iterator.remove()
+            }
+        }
+        return snapshot
+    }
+
+    private suspend fun sortInMemory(listing: Listing, directory: File, showHidden: Boolean,
+                                     option: SortOption, direction: SortDirection): Snapshot {
+        val stamp = listing.stamp
+        val names = listing.names
         val keys = ArrayList<Key>(names.size)
         for (name in names) {
             currentCoroutineContext().ensureActive()
@@ -146,16 +201,6 @@ internal object DirectoryPageEngine {
         ).thenBy { it.name })
         currentCoroutineContext().ensureActive()
         check(directory.lastModified() == stamp) { "Thư mục vừa thay đổi. Hãy làm mới." }
-        val snapshot = Snapshot(directory, stamp, keys.map { it.name }, option, direction, showHidden)
-        if (cacheable && snapshot.total <= MAX_CACHED_NAMES) synchronized(cache) {
-            cache[cacheKey] = Cached(snapshot, System.nanoTime() / 1_000_000L)
-            while (cache.size > 6 || cache.values.sumOf { it.snapshot.total } > MAX_CACHED_NAMES) {
-                val iterator = cache.entries.iterator()
-                if (!iterator.hasNext()) break
-                iterator.next()
-                iterator.remove()
-            }
-        }
-        return snapshot
+        return Snapshot(directory, stamp, keys.map { it.name }, option, direction, showHidden)
     }
 }
