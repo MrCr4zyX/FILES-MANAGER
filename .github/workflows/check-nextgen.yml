@@ -1,4 +1,3 @@
-
 name: NextGen Engine - verify
 
 on:
@@ -27,64 +26,63 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Setup Android SDK 37
+      - name: Setup Android SDK 37.0
         shell: bash
         run: |
+          set -euo pipefail
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_PLATFORM="platforms;android-37.0"
+          ANDROID_JAR="$SDK_DIR/platforms/android-37.0/android.jar"
 
-          SDK_MANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          packages=()
+          if [[ ! -s "$ANDROID_JAR" ]]; then
+            packages+=("$SDK_PLATFORM")
+          fi
+          if [[ ! -x "$SDK_DIR/platform-tools/adb" ]]; then
+            packages+=("platform-tools")
+          fi
 
-          if [ -z "$SDK_MANAGER" ]; then
-            echo "::error::SDK Manager not found"
+          if (( ${#packages[@]} > 0 )); then
+            SDK_MANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$SDK_MANAGER" ]]; then
+              SDK_MANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f -executable 2>/dev/null | sort -V | tail -n 1 || true)"
+            fi
+            if [[ -z "$SDK_MANAGER" || ! -x "$SDK_MANAGER" ]]; then
+              echo "::error::Android SDK Manager not found."
+              exit 1
+            fi
+
+            # Ignore the normal SIGPIPE from yes, but not sdkmanager errors.
+            (set +o pipefail; yes 2>/dev/null | "$SDK_MANAGER" --sdk_root="$SDK_DIR" --licenses)
+
+            if ! "$SDK_MANAGER" --sdk_root="$SDK_DIR" --install "${packages[@]}"; then
+              echo "::error::Required Android SDK installation failed."
+              "$SDK_MANAGER" --sdk_root="$SDK_DIR" --list || true
+              exit 1
+            fi
+          else
+            echo "Android SDK 37.0 and platform-tools already installed."
+          fi
+
+          if [[ ! -s "$ANDROID_JAR" ]]; then
+            echo "::error::Missing Android SDK 37.0 android.jar: $ANDROID_JAR"
             exit 1
           fi
-
-          echo "Android SDK: $SDK_DIR"
-          echo "SDK Manager: $SDK_MANAGER"
-
-          (yes || true) | "$SDK_MANAGER" \
-            --sdk_root="$SDK_DIR" \
-            --licenses || true
-
-          if [ -f "$SDK_DIR/platforms/android-37/android.jar" ]; then
-            echo "Android SDK 37 is already installed."
-          else
-            echo "Installing Android SDK 37..."
-
-            "$SDK_MANAGER" \
-              --sdk_root="$SDK_DIR" \
-              --channel=3 \
-              --install "platforms;android-37" || {
-
-                echo "::error::Android SDK 37 is unavailable."
-                "$SDK_MANAGER" \
-                  --sdk_root="$SDK_DIR" \
-                  --channel=3 \
-                  --list
-
-                exit 1
-              }
-          fi
-
-          test -f "$SDK_DIR/platforms/android-37/android.jar"
-
+          test -x "$SDK_DIR/platform-tools/adb"
+          echo "Verified SDK: $ANDROID_JAR"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
       - name: Compile Kotlin
-        run: |
-          gradle :app:compileDebugKotlin \
-            --no-daemon --stacktrace
+        id: compile
+        run: gradle :app:compileDebugKotlin --no-daemon --stacktrace
 
       - name: Run Unit Tests
-        run: |
-          gradle :app:testDebugUnitTest \
-            --no-daemon --stacktrace
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Run Android Lint
-        run: |
-          gradle :app:lintDebug \
-            --no-daemon --stacktrace
+        if: always() && steps.compile.outcome == 'success'
+        run: gradle :app:lintDebug --no-daemon --stacktrace
 
       - name: Upload verification reports
         if: always()
