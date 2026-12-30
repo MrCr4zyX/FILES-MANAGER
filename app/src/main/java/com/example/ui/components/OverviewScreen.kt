@@ -81,6 +81,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.filled.History
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.Canvas
+import com.example.model.AnalyzeOverviewBreakdown
 import com.example.model.CategoryCounts
 import com.example.model.FileCategory
 import com.example.model.FileItem
@@ -90,6 +97,7 @@ import com.example.ui.theme.CategoryApkColor
 import com.example.ui.theme.CategoryAudioColor
 import com.example.ui.theme.CategoryDocumentColor
 import com.example.ui.theme.CategoryImageColor
+import com.example.ui.theme.CategoryOtherColor
 import com.example.ui.theme.CategoryVideoColor
 import com.example.util.Formatters
 import java.io.File
@@ -126,6 +134,7 @@ fun OverviewScreen(
     onOpenInstalledAppsTab: () -> Unit,
     onCreateNoteClick: () -> Unit,
     onOpenAppearanceSettings: () -> Unit,
+    storageBreakdown: AnalyzeOverviewBreakdown? = null,
     modifier: Modifier = Modifier
 ) {
     var toolsExpanded by rememberSaveable { mutableStateOf(true) }
@@ -154,8 +163,10 @@ fun OverviewScreen(
             item(key = "storage_bar_card") {
                 EsStyleStorageCard(
                     summary = storageSummary,
+                    storageBreakdown = storageBreakdown,
                     hasAllFilesPermission = hasAllFilesPermission,
-                    onClick = onOpenStorageTab
+                    onClick = onOpenStorageTab,
+                    onAnalyzeClick = onOpenAnalyzerTab
                 )
             }
 
@@ -172,7 +183,21 @@ fun OverviewScreen(
                 CollapsibleSectionCard(
                     title = "Công cụ",
                     expanded = toolsExpanded,
-                    onToggleExpand = { toolsExpanded = !toolsExpanded }
+                    onToggleExpand = { toolsExpanded = !toolsExpanded },
+                    headerAction = {
+                        TextButton(
+                            onClick = onCreateNoteClick,
+                            modifier = Modifier.testTag("overview_create_note_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.NoteAdd,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Ghi chú", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 ) {
                     val tools = listOf(
                         ToolActionItem(
@@ -341,22 +366,26 @@ fun OverviewScreen(
                 }
             }
 
-            if (recentFiles.isNotEmpty()) {
-                item(key = "recent_files_section_card") {
-                    CollapsibleSectionCard(
-                        title = "Tệp gần đây (${recentFiles.size})",
-                        expanded = recentExpanded,
-                        onToggleExpand = { recentExpanded = !recentExpanded },
-                        headerAction = {
+            item(key = "recent_files_section_card") {
+                CollapsibleSectionCard(
+                    title = if (recentFiles.isNotEmpty()) "Tệp gần đây (${recentFiles.size})" else "Tệp gần đây",
+                    expanded = recentExpanded,
+                    onToggleExpand = { recentExpanded = !recentExpanded },
+                    headerAction = if (recentFiles.isNotEmpty()) {
+                        {
                             TextButton(
                                 onClick = onClearRecentHistory,
                                 modifier = Modifier.testTag("recent_files_clear_button")
                             ) {
                                 Text("Xóa lịch sử", style = MaterialTheme.typography.labelMedium)
                             }
-                        },
-                        cardTag = "recent_files_section_card"
-                    ) {
+                        }
+                    } else {
+                        null
+                    },
+                    cardTag = "recent_files_section_card"
+                ) {
+                    if (recentFiles.isNotEmpty()) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(horizontal = 4.dp)
@@ -365,6 +394,43 @@ fun OverviewScreen(
                                 RecentFileChipCard(
                                     item = item,
                                     onClick = { onOpenFileOrFolder(item) }
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (hasRecordedRecentHistory) "Chưa có tệp gần đây khả dụng" else "Chưa có lịch sử mở tệp",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Ảnh, video hoặc tài liệu vừa mở sẽ xuất hiện tại đây.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -519,13 +585,17 @@ private fun TopCategoryCounterStrip(
                             fontWeight = FontWeight.Medium
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = if (counts.isScanning && count == 0) "..." else count.toString(),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -536,14 +606,33 @@ private fun TopCategoryCounterStrip(
 @Composable
 private fun EsStyleStorageCard(
     summary: StorageSummary?,
+    storageBreakdown: AnalyzeOverviewBreakdown?,
     hasAllFilesPermission: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onAnalyzeClick: () -> Unit
 ) {
     val progress by animateFloatAsState(
         targetValue = summary?.usedFraction ?: 0f,
         animationSpec = spring(stiffness = 220f),
         label = "storage_bar_progress"
     )
+    val segments = remember(storageBreakdown, summary) {
+        val total = storageBreakdown?.totalStorageBytes?.takeIf { it > 0L } ?: summary?.totalBytes ?: 0L
+        if (storageBreakdown == null || total <= 0L) {
+            emptyList()
+        } else {
+            listOf(
+                Triple("Ảnh", storageBreakdown.imagesBytes, CategoryImageColor),
+                Triple("Video", storageBreakdown.videosBytes, CategoryVideoColor),
+                Triple("Nhạc", storageBreakdown.audioBytes, CategoryAudioColor),
+                Triple("Tài liệu", storageBreakdown.documentsBytes, CategoryDocumentColor),
+                Triple("APK", storageBreakdown.appsBytes, CategoryApkColor),
+                Triple("Khác", storageBreakdown.othersBytes, CategoryOtherColor)
+            ).filter { it.second > 0L }.map { (label, bytes, color) ->
+                Triple(label, (bytes.toFloat() / total.toFloat()).coerceIn(0f, 1f), color)
+            }
+        }
+    }
 
     Surface(
         modifier = Modifier
@@ -556,61 +645,167 @@ private fun EsStyleStorageCard(
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .border(2.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), CircleShape),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.SdStorage,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .border(2.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = summary?.rootLabel?.ifBlank { "Local Data" } ?: "Local Data",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${Formatters.formatFileSize(summary?.usedBytes ?: 0L)}/${
-                            Formatters.formatFileSize(summary?.totalBytes ?: 0L)
-                        }",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Icon(
+                        imageVector = Icons.Filled.SdStorage,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
-                LinearProgressIndicator(
-                    progress = { progress },
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = summary?.rootLabel?.ifBlank { "Local Data" } ?: "Local Data",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${Formatters.formatFileSize(summary?.usedBytes ?: 0L)}/${
+                                Formatters.formatFileSize(summary?.totalBytes ?: 0L)
+                            }",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (segments.isNotEmpty()) {
+                        val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                        ) {
+                            drawRoundRect(
+                                color = trackColor,
+                                cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+                            )
+                            var cursorX = 0f
+                            segments.forEach { (_, fraction, segColor) ->
+                                val segW = (size.width * fraction).coerceAtLeast(2.dp.toPx())
+                                val clampedW = segW.coerceAtMost((size.width - cursorX).coerceAtLeast(0f))
+                                if (clampedW > 0f) {
+                                    drawRect(
+                                        color = segColor,
+                                        topLeft = Offset(cursorX, 0f),
+                                        size = Size(clampedW, size.height)
+                                    )
+                                    cursorX += clampedW
+                                }
+                            }
+                        }
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (segments.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        segments.take(4).forEach { (label, _, segColor) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(segColor)
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (hasAllFilesPermission) "Chạm để duyệt bộ nhớ" else "Cấp quyền để xem đầy đủ",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(999.dp)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
-                    strokeCap = StrokeCap.Round
-                )
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onAnalyzeClick)
+                        .testTag("overview_storage_analyze_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Analytics,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Phân tích",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                }
             }
         }
     }

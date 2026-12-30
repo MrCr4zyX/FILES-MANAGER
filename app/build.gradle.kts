@@ -135,6 +135,7 @@ dependencies {
   implementation("net.lingala.zip4j:zip4j:2.11.5")
   implementation("com.github.junrar:junrar:8.1.2")
   implementation(libs.play.services.auth)
+  implementation(libs.zxing.core)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

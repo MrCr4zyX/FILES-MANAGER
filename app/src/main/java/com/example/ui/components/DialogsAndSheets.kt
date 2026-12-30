@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
@@ -50,17 +51,22 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Subject
 import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewComfy
 import androidx.compose.material.icons.filled.ViewHeadline
+import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.automirrored.filled.ViewQuilt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -158,6 +164,7 @@ fun ViewAndSortDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -343,18 +350,18 @@ fun ViewAndSortDialog(
 }
 
 private fun presetIcon(preset: ViewPreset): ImageVector = when (preset) {
-    ViewPreset.GALLERY_GRID -> Icons.Filled.GridView
-    ViewPreset.WATERFALL -> Icons.Filled.Dashboard
-    ViewPreset.MODERN_LIST -> Icons.AutoMirrored.Filled.ViewList
+    ViewPreset.GALLERY_GRID -> Icons.Filled.PhotoLibrary
+    ViewPreset.WATERFALL -> Icons.AutoMirrored.Filled.ViewQuilt
+    ViewPreset.MODERN_LIST -> Icons.Filled.ViewAgenda
     ViewPreset.ICON_LARGE -> Icons.Filled.CheckBoxOutlineBlank
     ViewPreset.ICON_MEDIUM -> Icons.Filled.GridView
-    ViewPreset.ICON_SMALL -> Icons.Filled.ViewComfy
-    ViewPreset.LIST_LARGE -> Icons.Filled.ViewHeadline
+    ViewPreset.ICON_SMALL -> Icons.Filled.Apps
+    ViewPreset.LIST_LARGE -> Icons.Filled.ViewStream
     ViewPreset.LIST_MEDIUM -> Icons.AutoMirrored.Filled.ViewList
     ViewPreset.LIST_SMALL -> Icons.AutoMirrored.Filled.FormatListBulleted
     ViewPreset.DETAIL_LARGE -> Icons.Filled.ViewHeadline
-    ViewPreset.DETAIL_MEDIUM -> Icons.AutoMirrored.Filled.ViewList
-    ViewPreset.DETAIL_SMALL -> Icons.AutoMirrored.Filled.FormatListBulleted
+    ViewPreset.DETAIL_MEDIUM -> Icons.Filled.Subject
+    ViewPreset.DETAIL_SMALL -> Icons.Filled.ViewComfy
 }
 
 private fun sortOptionIcon(option: SortOption): ImageVector = when (option) {

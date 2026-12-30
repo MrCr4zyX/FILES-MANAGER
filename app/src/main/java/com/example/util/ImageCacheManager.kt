@@ -59,7 +59,7 @@ object ImageCacheManager {
         val cacheDir = File(context.cacheDir, DISK_CACHE_DIR)
         return ImageLoader.Builder(context.applicationContext)
             .components {
-                if (sdkInt >= Build.VERSION_CODES.P) {
+                if (sdkInt >= Build.VERSION_CODES.P && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     add(ImageDecoderDecoder.Factory())
                 } else {
                     add(GifDecoder.Factory())

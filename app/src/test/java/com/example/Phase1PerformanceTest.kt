@@ -56,6 +56,7 @@ class Phase1PerformanceTest {
 
     @Before
     fun setUp() {
+        DirectoryCache.configure(memoryClassMb = 256, lowRam = false)
         DirectoryCache.clear()
     }
 

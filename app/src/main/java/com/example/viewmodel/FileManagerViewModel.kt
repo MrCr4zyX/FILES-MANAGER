@@ -1962,6 +1962,10 @@ class FileManagerViewModel(
         loadAnalyzerData(filter)
     }
 
+    fun refreshAnalyzer() {
+        loadAnalyzerData(_uiState.value.analyzeFilter)
+    }
+
     private fun loadAnalyzerData(filter: AnalyzeFilter = _uiState.value.analyzeFilter) {
         analyzerJob?.cancel()
         analyzerJob = viewModelScope.launch {

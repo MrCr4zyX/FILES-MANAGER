@@ -62,8 +62,7 @@ class MediaShareAndDriveSyncTest {
         MediaStoreSync.logSink = { level, tag, message ->
             recordedLogs.add(Triple(level, tag, message))
         }
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val extRoot = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir
+        val extRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
         tempPublicDir = File(extRoot, "media_share_test_${System.nanoTime()}").apply { mkdirs() }
     }
 

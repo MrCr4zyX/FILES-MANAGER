@@ -42,6 +42,8 @@ object AudioPlaybackController {
     private val _state = MutableStateFlow(AudioPlaybackState())
     val state: StateFlow<AudioPlaybackState> = _state.asStateFlow()
 
+    fun currentStateSnapshot(): AudioPlaybackState = _state.value
+
     private var appContext: Context? = null
     @Volatile
     private var cachedDefaultNoteArt: Bitmap? = null

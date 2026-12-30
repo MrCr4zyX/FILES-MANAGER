@@ -4,8 +4,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -38,6 +41,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Storage
@@ -47,8 +51,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -107,7 +113,8 @@ fun StorageAnalyzerScreen(
     onFolderClick: (StorageFolderStat) -> Unit,
     onFileClick: (FileItem) -> Unit,
     onDeleteItems: (paths: Collection<String>, permanent: Boolean) -> Unit,
-    onOpenDuplicatePath: (String) -> Unit = {}
+    onOpenDuplicatePath: (String) -> Unit = {},
+    onRefreshAnalysis: () -> Unit = {}
 ) {
     var showFilterMenu by remember { mutableStateOf(false) }
     var inspectKind by remember { mutableStateOf<InspectSheetKind?>(null) }
@@ -117,87 +124,142 @@ fun StorageAnalyzerScreen(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
-        // Top Multi-Function Analyze Filter Selector (compact bar to maximize content space)
+        // Top Multi-Function Analyze Filter Selector (chips on wide screens, dropdown on compact screens) + Rescan action
         Surface(
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
+                val useHorizontalChips = maxWidth >= 600.dp
                 Row(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                        .clickable { showFilterMenu = true }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("analyzer_filter_dropdown_trigger"),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = analyzeFilterIcon(activeFilter),
-                        contentDescription = null,
-                        tint = analyzeFilterColor(activeFilter),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = activeFilter.labelVi,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = "Chọn bộ lọc phân tích",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = showFilterMenu,
-                    onDismissRequest = { showFilterMenu = false },
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
-                    AnalyzeFilter.entries.forEach { option ->
-                        val isSelected = option == activeFilter
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = option.labelVi,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    if (useHorizontalChips) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AnalyzeFilter.entries.forEach { option ->
+                                FilterChip(
+                                    selected = option == activeFilter,
+                                    onClick = { onSelectFilter(option) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = analyzeFilterIcon(option),
+                                            contentDescription = null,
+                                            tint = analyzeFilterColor(option),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = option.labelVi,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("analyzer_filter_chip_${option.name.lowercase()}")
                                 )
-                            },
-                            leadingIcon = {
+                            }
+                        }
+                    } else {
+                        Box(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                    .clickable { showFilterMenu = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("analyzer_filter_dropdown_trigger"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Icon(
-                                    imageVector = analyzeFilterIcon(option),
+                                    imageVector = analyzeFilterIcon(activeFilter),
                                     contentDescription = null,
-                                    tint = analyzeFilterColor(option),
-                                    modifier = Modifier.size(20.dp)
+                                    tint = analyzeFilterColor(activeFilter),
+                                    modifier = Modifier.size(16.dp)
                                 )
-                            },
-                            trailingIcon = if (isSelected) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Filled.Check,
-                                        contentDescription = "Đang chọn",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
+                                Text(
+                                    text = activeFilter.labelVi,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = "Chọn bộ lọc phân tích",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showFilterMenu,
+                                onDismissRequest = { showFilterMenu = false },
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
+                                AnalyzeFilter.entries.forEach { option ->
+                                    val isSelected = option == activeFilter
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = option.labelVi,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = analyzeFilterIcon(option),
+                                                contentDescription = null,
+                                                tint = analyzeFilterColor(option),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = "Đang chọn",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            showFilterMenu = false
+                                            onSelectFilter(option)
+                                        },
+                                        modifier = Modifier.testTag("analyzer_filter_option_${option.name.lowercase()}")
                                     )
                                 }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                showFilterMenu = false
-                                onSelectFilter(option)
-                            },
-                            modifier = Modifier.testTag("analyzer_filter_option_${option.name.lowercase()}")
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onRefreshAnalysis,
+                        enabled = !isLoading,
+                        modifier = Modifier.testTag("analyzer_rescan_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Quét lại bộ nhớ"
                         )
                     }
                 }

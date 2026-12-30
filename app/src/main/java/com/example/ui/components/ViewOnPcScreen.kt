@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,16 +62,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -83,7 +91,13 @@ import com.example.network.WifiNetworkStatus
 import com.example.network.WifiNetworkUtils
 import com.example.service.ViewOnPcRuntimeState
 import com.example.util.Formatters
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.common.BitMatrix
+import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -388,6 +402,20 @@ fun ViewOnPcScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+
+                            val uniqueClients = remember(runtimeState.history) {
+                                runtimeState.history.map { it.clientIp }.distinct().size
+                            }
+                            Text(
+                                text = "Phiên hiện tại: ${runtimeState.history.size} hoạt động • $uniqueClients thiết bị kết nối",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+
+                            PcConnectionQrCard(
+                                webAddress = runtimeState.webAddress,
+                                ftpAddress = runtimeState.ftpAddress
                             )
                         }
                     } else {
@@ -730,6 +758,7 @@ private fun ViewOnPcSettingsPane(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { selectedPath = path }
                                 .padding(vertical = 8.dp, horizontal = 4.dp),
@@ -894,6 +923,7 @@ private fun SettingsClickableItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .minimumInteractiveComponentSize()
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 15.dp)
             .testTag(tag),
@@ -992,6 +1022,125 @@ private fun PcTransferHistoryDialog(
             TextButton(onClick = onDismiss) { Text("Đóng") }
         }
     )
+}
+
+@Composable
+private fun PcConnectionQrCard(
+    webAddress: String?,
+    ftpAddress: String?
+) {
+    val hasWeb = !webAddress.isNullOrBlank()
+    val hasFtp = !ftpAddress.isNullOrBlank()
+    if (!hasWeb && !hasFtp) return
+
+    var preferWebQr by rememberSaveable(hasWeb, hasFtp) { mutableStateOf(hasWeb) }
+    val qrPayload = if (preferWebQr && hasWeb) webAddress!! else (ftpAddress ?: webAddress!!)
+    val qrMatrix by produceState<BitMatrix?>(initialValue = null, key1 = qrPayload) {
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                QRCodeWriter().encode(
+                    qrPayload,
+                    BarcodeFormat.QR_CODE,
+                    64,
+                    64,
+                    mapOf(EncodeHintType.MARGIN to 1)
+                )
+            }.getOrNull()
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("view_on_pc_qr_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.QrCode2,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Quét mã QR để mở nhanh",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (hasWeb && hasFtp) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = preferWebQr,
+                            onClick = { preferWebQr = true },
+                            label = { Text("Web", style = MaterialTheme.typography.labelSmall) }
+                        )
+                        FilterChip(
+                            selected = !preferWebQr,
+                            onClick = { preferWebQr = false },
+                            label = { Text("FTP", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            qrMatrix?.let { matrix ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .padding(10.dp)
+                            .size(156.dp)
+                    ) {
+                        val width = matrix.width
+                        val height = matrix.height
+                        val cellW = size.width / width.toFloat()
+                        val cellH = size.height / height.toFloat()
+                        for (y in 0 until height) {
+                            for (x in 0 until width) {
+                                if (matrix.get(x, y)) {
+                                    drawRect(
+                                        color = Color.Black,
+                                        topLeft = Offset(x * cellW, y * cellH),
+                                        size = Size(cellW + 0.5f, cellH + 0.5f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = qrPayload,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }
 
 private fun copyToClipboard(context: Context, label: String, text: String) {

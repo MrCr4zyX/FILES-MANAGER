@@ -72,12 +72,16 @@ class InstalledAppRepository(context: Context) {
             name to (((p.requestedPermissionsFlags?.getOrNull(i) ?: 0) and
                 PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0)
         }.sortedBy { it.first }
-        val stats = if (Build.VERSION.SDK_INT >= 26 && hasUsageAccess()) runCatching {
-            val app = pm.getApplicationInfo(pkg, 0)
-            ctx.getSystemService(StorageStatsManager::class.java)?.queryStatsForPackage(
-                app.storageUuid, pkg, Process.myUserHandle())
-        }.getOrNull() else null
-        InstalledAppDetails(permissions, stats?.appBytes, stats?.dataBytes, stats?.cacheBytes)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasUsageAccess()) {
+            val stats = runCatching {
+                val app = pm.getApplicationInfo(pkg, 0)
+                ctx.getSystemService(StorageStatsManager::class.java)?.queryStatsForPackage(
+                    app.storageUuid, pkg, Process.myUserHandle())
+            }.getOrNull()
+            InstalledAppDetails(permissions, stats?.appBytes, stats?.dataBytes, stats?.cacheBytes)
+        } else {
+            InstalledAppDetails(permissions, null, null, null)
+        }
     }
 
     /** Export code only. No app data, system settings or private files. */

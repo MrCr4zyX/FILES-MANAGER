@@ -172,8 +172,11 @@ fun BuiltInAudioPlayerScreen(
             .map { it.copy(positionMs = 0) }
             .distinctUntilChanged()
     }
+    val initialMeta = remember {
+        AudioPlaybackController.currentStateSnapshot().copy(positionMs = 0)
+    }
     val audioState by audioMetaFlow.collectAsStateWithLifecycle(
-        initialValue = AudioPlaybackController.state.value.copy(positionMs = 0)
+        initialValue = initialMeta
     )
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
 
@@ -695,11 +698,14 @@ private fun PlayingTabPage(
             .map { LrcParser.findActiveLineIndex(audioState.lyricsLines, it.positionMs) }
             .distinctUntilChanged()
     }
-    val playbackLyricIdx by lyricIdxFlow.collectAsStateWithLifecycle(
-        initialValue = LrcParser.findActiveLineIndex(
+    val initialLyricIdx = remember(audioState.lyricsLines) {
+        LrcParser.findActiveLineIndex(
             audioState.lyricsLines,
-            AudioPlaybackController.state.value.positionMs
+            AudioPlaybackController.currentStateSnapshot().positionMs
         )
+    }
+    val playbackLyricIdx by lyricIdxFlow.collectAsStateWithLifecycle(
+        initialValue = initialLyricIdx
     )
     val activeLyricIdx = if (isSeeking) {
         LrcParser.findActiveLineIndex(audioState.lyricsLines, seekPreviewMs)
@@ -2105,8 +2111,11 @@ private fun AudioPlaybackScrubber(
             .map { it.positionMs }
             .distinctUntilChanged()
     }
+    val initialPositionMs = remember {
+        AudioPlaybackController.currentStateSnapshot().positionMs
+    }
     val positionMs by positionFlow.collectAsStateWithLifecycle(
-        initialValue = AudioPlaybackController.state.value.positionMs
+        initialValue = initialPositionMs
     )
     val shownPositionMs = if (isSeeking) seekPreviewMs else positionMs
 

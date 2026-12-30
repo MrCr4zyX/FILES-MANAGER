@@ -143,7 +143,10 @@ class LocalCopyRecovery(private val journal: TransferJournal) {
             currentCoroutineContext().ensureActive(); checkpoint()
             // A hard link is atomic where supported. FAT/emulated storage may reject it;
             // exclusive creation + streaming is the non-atomic fallback, never overwrite.
-            if (runCatching { android.system.Os.link(temp.absolutePath, destination.absolutePath) }.isFailure) {
+            val linked = runCatching {
+                android.system.Os.link(temp.absolutePath, destination.absolutePath)
+            }.isSuccess && destination.isFile && destination.length() == task.size
+            if (!linked) {
                 check(destination.createNewFile()) { "Đích đã tồn tại; không ghi đè." }
                 try {
                     temp.inputStream().use { input ->
@@ -163,6 +166,9 @@ class LocalCopyRecovery(private val journal: TransferJournal) {
                     destination.delete()
                     throw t
                 }
+            }
+            check(destination.isFile && destination.length() == task.size) {
+                "Tệp đích chưa được xuất bản đầy đủ."
             }
             journal.save(task.copy(bytes = bytes, state = "COMPLETED"))
             temp.delete()

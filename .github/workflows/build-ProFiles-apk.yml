@@ -262,7 +262,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           trap 'rm -f my-upload-key.jks debug.keystore' EXIT
-          if [ -x ./gradlew ]; then
+          if [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             ./gradlew ":app:${GRADLE_TASK}" --no-daemon --stacktrace
           else
             gradle ":app:${GRADLE_TASK}" --no-daemon --stacktrace
