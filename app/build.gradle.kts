@@ -127,6 +127,8 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation("org.apache.commons:commons-compress:1.27.1")
+  implementation("org.tukaani:xz:1.10")
   implementation(libs.play.services.auth)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)

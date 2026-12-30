@@ -21,13 +21,17 @@ import java.util.zip.ZipOutputStream
  */
 object ZipArchiveHelper {
 
-    private const val STREAM_BUFFER_SIZE = 32 * 1024
+    private const val STREAM_BUFFER_SIZE = 128 * 1024
+    private const val MAX_ENTRIES = 100_000
+    private const val MAX_BYTES = 20L * 1024 * 1024 * 1024
+    private const val MAX_PREVIEW_BYTES = 128L * 1024 * 1024
 
     suspend fun listZipEntries(zipFile: File): Result<List<ZipEntryNode>> = withContext(Dispatchers.IO) {
         runCatching {
             require(zipFile.exists() && zipFile.isFile) { "Tệp ZIP không tồn tại." }
             val result = mutableListOf<ZipEntryNode>()
             ZipFile(zipFile).use { zip ->
+                require(zip.size() <= MAX_ENTRIES) { "Gói nén có quá nhiều mục." }
                 val entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     currentCoroutineContext().ensureActive()
@@ -85,13 +89,14 @@ object ZipArchiveHelper {
 
             var extractedCount = 0
             ZipFile(zipFile).use { zip ->
+                require(zip.size() <= MAX_ENTRIES) { "Gói nén có quá nhiều mục." }
                 val matchingEntries = mutableListOf<ZipEntry>()
                 val enumEntries = zip.entries()
                 while (enumEntries.hasMoreElements()) {
                     currentCoroutineContext().ensureActive()
                     val entry = enumEntries.nextElement()
                     if (entry.name.startsWith("__MACOSX/")) continue
-                    val relName = entry.name.trimStart('/').trimEnd('/')
+                    val relName = ExtendedArchiveHelper.safePath(entry.name)
                     if (relName.isEmpty()) continue
                     if (matchesSelection(entry.name)) {
                         matchingEntries.add(entry)
@@ -101,6 +106,7 @@ object ZipArchiveHelper {
                 val totalFiles = matchingEntries.count { !it.isDirectory }
                 val totalBytes = matchingEntries.filterNot { it.isDirectory }
                     .sumOf { it.size.coerceAtLeast(0L) }
+                require(totalBytes in 0..MAX_BYTES) { "Gói nén vượt giới hạn 20 GB." }
                 val startTimeMs = System.currentTimeMillis()
                 var bytesProcessed = 0L
                 var lastReportMs = 0L
@@ -121,7 +127,7 @@ object ZipArchiveHelper {
 
                 for (entry in matchingEntries) {
                     currentCoroutineContext().ensureActive()
-                    val relName = entry.name.trimStart('/').trimEnd('/')
+                    val relName = ExtendedArchiveHelper.safePath(entry.name)
                     val outFile = File(destinationDir, relName)
                     verifyInsideDirectory(destinationDir, outFile)
 
@@ -136,6 +142,7 @@ object ZipArchiveHelper {
                                     var len: Int
                                     while (input.read(buffer).also { len = it } != -1) {
                                         currentCoroutineContext().ensureActive()
+                                        require(len.toLong() <= MAX_BYTES - bytesProcessed) { "Vượt giới hạn giải nén 20 GB." }
                                         output.write(buffer, 0, len)
                                         bytesProcessed += len
                                         val now = System.currentTimeMillis()
@@ -158,9 +165,9 @@ object ZipArchiveHelper {
                                     }
                                 }
                             }
-                        } catch (ce: CancellationException) {
+                        } catch (t: Throwable) {
                             runCatching { uniqueTarget.delete() }
-                            throw ce
+                            throw t
                         }
                         extractedCount++
                     }
@@ -193,29 +200,36 @@ object ZipArchiveHelper {
                 val entry = zip.getEntry(entryName)
                     ?: throw IllegalArgumentException("Không tìm thấy tệp \"$entryName\" trong gói nén.")
                 require(!entry.isDirectory) { "Không thể xem trước thư mục." }
+                require(entry.size in 0..MAX_PREVIEW_BYTES) { "Tệp quá lớn để xem trước." }
 
-                val relName = entry.name.trimStart('/').trimEnd('/')
+                val relName = ExtendedArchiveHelper.safePath(entry.name)
                 val safeCheck = File(previewRoot, relName)
                 verifyInsideDirectory(previewRoot, safeCheck)
 
                 val leafName = relName.substringAfterLast('/').ifBlank { "entry.bin" }
-                val uniqueDir = File(previewRoot, "${zipFile.name.hashCode()}_${entryName.hashCode()}").apply {
+                val uniqueDir = File(previewRoot, java.util.UUID.randomUUID().toString()).apply {
                     mkdirs()
                 }
                 val outFile = File(uniqueDir, leafName)
                 verifyInsideDirectory(previewRoot, outFile)
 
                 val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                try {
+                var previewBytes = 0L
                 zip.getInputStream(entry).use { input ->
                     BufferedOutputStream(outFile.outputStream(), STREAM_BUFFER_SIZE).use { output ->
                         var len: Int
                         while (input.read(buffer).also { len = it } != -1) {
                             currentCoroutineContext().ensureActive()
+                            require(len.toLong() <= MAX_PREVIEW_BYTES - previewBytes)
+                            previewBytes += len
                             output.write(buffer, 0, len)
                         }
                     }
                 }
+                require(previewBytes == entry.size)
                 outFile
+                } catch (t: Throwable) { uniqueDir.deleteRecursively(); throw t }
             }
         }
     }

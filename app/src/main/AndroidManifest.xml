@@ -17,6 +17,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".ProFilesApplication"
         android:allowBackup="false"
@@ -50,6 +57,8 @@
                     android:scheme="com.aistudio.tepsach.vqmrkx" />
             </intent-filter>
         </activity>
+
+        <activity android:name=".nextgen.ImageViewerActivity" android:exported="false" />
 
         <!-- FileProvider chia sẻ URI an toàn khi mở tệp bằng ứng dụng ngoài -->
         <provider

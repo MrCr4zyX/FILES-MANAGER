@@ -245,6 +245,17 @@ class FileManagerViewModel(
     private var analyzerJob: Job? = null
     private var analyzerOverviewJob: Job? = null
     private var activeTransferJob: Job? = null
+    private val transferPaused = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    fun toggleTransferPause() {
+        val progress = _uiState.value.operationProgress ?: return
+        if (!progress.canPause) return
+        val paused = !transferPaused.value
+        transferPaused.value = paused
+        _uiState.update { state ->
+            state.copy(operationProgress = state.operationProgress?.copy(isPaused = paused))
+        }
+    }
     internal var cloudDownloadJob: Job? = null
     private var recentFilesJob: Job? = null
     private var favoritesJob: Job? = null
@@ -260,9 +271,9 @@ class FileManagerViewModel(
             cloudDriveRepository.downloadFile(account, item, destinationDir, onProgress)
         }
 
-    internal var mediaStoreSyncRunner: (Context, File, String?) -> Unit =
+    internal var mediaStoreSyncRunner: (Context, File, String?) -> android.net.Uri? =
         { ctx, file, mime ->
-            com.example.util.MediaStoreSync.syncDownloadedFileToMediaStore(ctx, file, mime)
+            com.example.util.MediaStoreSync.syncDownloadedFileToMediaStore(ctx, file, mime, allowPublicCopyFallback = false)
         }
 
     init {
@@ -341,8 +352,47 @@ class FileManagerViewModel(
         }
     }
 
+    private var storageRefreshJob: Job? = null
+    private var observerRefreshJob: Job? = null
+    private val dirtyObservedPaths = linkedSetOf<String>()
+    private var observedMediaDirty = false
+
+    fun onObservedFileChange(directory: String?, mediaChanged: Boolean) {
+        directory?.let { dirtyObservedPaths.add(it); DirectoryCache.invalidateDirectory(it) }
+        observedMediaDirty = observedMediaDirty || mediaChanged
+        observerRefreshJob?.cancel()
+        observerRefreshJob = viewModelScope.launch {
+            delay(350L)
+            val paths = dirtyObservedPaths.toSet()
+            val media = observedMediaDirty
+            // Keep pending changes until all invalidation work completes.
+            withContext(Dispatchers.IO) {
+                paths.forEach { fileRepository.markIndexIncompleteFor(File(it)) }
+            }
+            dirtyObservedPaths.removeAll(paths)
+            if (media) observedMediaDirty = false
+            val active = _uiState.value.activeTab
+            if ((active.kind == TabKind.DIRECTORY && active.currentPath in paths) ||
+                (active.kind == TabKind.CATEGORY && media)) {
+                reloadTabById(active.id, forceRefresh = true)
+            }
+            if (media && active.kind == TabKind.HOMEPAGE) refreshCategoryCounts()
+        }
+    }
+
+    private var lastResumeRefresh = 0L
+
+    fun refreshAfterResume() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastResumeRefresh != 0L && now - lastResumeRefresh < 2000L &&
+            _uiState.value.hasAllFilesPermission == fileRepository.hasAllFilesAccess()) return
+        lastResumeRefresh = now
+        refreshStorageState()
+    }
+
     fun refreshStorageState() {
-        viewModelScope.launch {
+        if (storageRefreshJob?.isActive == true) return
+        storageRefreshJob = viewModelScope.launch {
             fileRepository.seedEmulatorSamplesIfNeeded()
             val hasFullAccess = fileRepository.hasAllFilesAccess()
             val primaryRoot = fileRepository.getPrimaryRoot()
@@ -1408,12 +1458,20 @@ class FileManagerViewModel(
             var pendingError: String? = null
             var downloadedSaved: File? = null
             var resolvedDestDirName: String? = null
+            var mediaSyncSucceeded = false
+            var downloadedIsMedia = false
             try {
                 val destDir = withContext(Dispatchers.IO) {
                     val primaryRoot = File(
                         _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
                     )
-                    val preferredDir = File(primaryRoot, "Download/PRO_Files_Cloud")
+                    val top = when {
+                        item.effectiveMimeType.startsWith("image/") -> "Pictures"
+                        item.effectiveMimeType.startsWith("video/") -> "Movies"
+                        item.effectiveMimeType.startsWith("audio/") -> "Music"
+                        else -> "Download"
+                    }
+                    val preferredDir = File(primaryRoot, "$top/PRO_Files_Cloud")
                     if (preferredDir.exists() || preferredDir.mkdirs()) {
                         preferredDir
                     } else {
@@ -1452,7 +1510,9 @@ class FileManagerViewModel(
                         withContext(Dispatchers.IO) {
                             DirectoryCache.invalidateDirectory((saved.parentFile ?: destDir).absolutePath)
                             fileRepository.markIndexIncompleteFor(saved.parentFile ?: destDir)
-                            mediaStoreSyncRunner(appContext, saved, item.effectiveMimeType)
+                            val mime = com.example.util.MediaStoreSync.resolveRealMimeType(saved, item.effectiveMimeType)
+                            downloadedIsMedia = mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/")
+                            mediaSyncSucceeded = mediaStoreSyncRunner(appContext, saved, mime) != null
                         }
                         downloadedSaved = saved
                     },
@@ -1488,7 +1548,9 @@ class FileManagerViewModel(
 
             val savedFile = downloadedSaved
             if (savedFile != null) {
-                emitMessage("Đã tải xuống: ${savedFile.name} (${resolvedDestDirName.orEmpty()})")
+                val suffix = if (downloadedIsMedia && !mediaSyncSucceeded)
+                    " – chưa đồng bộ thư viện ảnh" else ""
+                emitMessage("Đã tải xuống: ${savedFile.name} (${resolvedDestDirName.orEmpty()})$suffix")
                 refreshStorageAndCounts()
             }
         }
@@ -2834,7 +2896,10 @@ class FileManagerViewModel(
         val baseName = item.name.substringBeforeLast('.').ifBlank { "Archive" }
         val destinationDir = if (createSubfolder) File(parentDir, baseName) else parentDir
 
-        activeTransferJob?.cancel()
+        if (activeTransferJob?.isCompleted == false) {
+            emitMessage("Đang có thao tác khác. Hãy đợi hoàn tất hoặc hủy trước.")
+            return
+        }
         activeTransferJob = viewModelScope.launch {
             try {
                 fileRepository.extractZip(
@@ -2904,7 +2969,10 @@ class FileManagerViewModel(
             firstParent != null && firstParent.exists() -> firstParent
             else -> File(_uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath })
         }
-        activeTransferJob?.cancel()
+        if (activeTransferJob?.isCompleted == false) {
+            emitMessage("Đang có thao tác khác. Hãy đợi hoàn tất hoặc hủy trước.")
+            return
+        }
         activeTransferJob = viewModelScope.launch {
             try {
                 fileRepository.compressToZip(
@@ -2942,7 +3010,7 @@ class FileManagerViewModel(
 
     fun cancelActiveOperation() {
         val job = activeTransferJob ?: return
-        activeTransferJob = null
+        transferPaused.value = false
         job.cancel()
         _uiState.update { it.copy(operationProgress = null) }
         reloadAllContentTabs()
@@ -2965,7 +3033,7 @@ class FileManagerViewModel(
                 _uiState.update { it.copy(isVaultUnlocked = false) }
                 emitMessage("Đã tắt khóa Kho riêng.")
             } else {
-                val hash = VaultSecurityUtils.hashPin(pin)
+                val hash = withContext(Dispatchers.Default) { VaultSecurityUtils.hashPin(pin) }
                 preferencesRepository.setVaultPinHash(hash)
                 _uiState.update { it.copy(isVaultUnlocked = true) }
                 emitMessage("Đã bật mã PIN bảo vệ Kho riêng.")
@@ -3176,7 +3244,11 @@ class FileManagerViewModel(
         defaultResolution: ConflictResolution,
         clearClipboardOnFinish: Boolean
     ) {
-        activeTransferJob?.cancel()
+        if (activeTransferJob?.isCompleted == false) {
+            emitMessage("Đang có thao tác khác. Hãy đợi hoàn tất hoặc hủy trước.")
+            return
+        }
+        transferPaused.value = false
         activeTransferJob = viewModelScope.launch {
             try {
                 fileRepository.pasteFilesWithProgress(
@@ -3186,7 +3258,10 @@ class FileManagerViewModel(
                     conflictOverrides = conflictOverrides,
                     defaultConflictResolution = defaultResolution,
                     onProgress = { progress ->
-                        _uiState.update { it.copy(operationProgress = progress) }
+                        _uiState.update { it.copy(operationProgress = progress.copy(canPause = true, isPaused = transferPaused.value)) }
+                    },
+                    checkpoint = {
+                        while (transferPaused.value) delay(100L)
                     }
                 ).fold(
                     onSuccess = { result ->

@@ -19,6 +19,12 @@ import com.example.util.ImageCacheManager
  */
 class ProFilesApplication : Application(), ImageLoaderFactory {
 
+    override fun onCreate() {
+        super.onCreate()
+        val manager = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        DirectoryCache.configure(manager.memoryClass, manager.isLowRamDevice)
+    }
+
     override fun newImageLoader(): ImageLoader {
         return ImageCacheManager.buildImageLoader(
             context = this,

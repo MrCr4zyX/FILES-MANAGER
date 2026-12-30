@@ -474,7 +474,8 @@ fun PasteConflictDialog(
 @Composable
 fun FileOperationProgressDialog(
     progress: FileOperationProgress,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onTogglePause: () -> Unit = {}
 ) {
     val percent = (progress.progressFraction * 100f).toInt().coerceIn(0, 100)
 
@@ -574,6 +575,11 @@ fun FileOperationProgressDialog(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
+                if (progress.canPause) {
+                    OutlinedButton(onClick = onTogglePause, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (progress.isPaused) "Tiếp tục" else "Tạm dừng")
+                    }
+                }
                 OutlinedButton(
                     onClick = onCancel,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),

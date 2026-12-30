@@ -129,40 +129,17 @@ fun BuiltInZipViewer(
     LaunchedEffect(item.path) {
         isLoading = true
         errorMessage = null
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                val list = mutableListOf<ZipEntryNode>()
-                ZipFile(File(item.path)).use { zip ->
-                    val enumEntries = zip.entries()
-                    while (enumEntries.hasMoreElements()) {
-                        val entry = enumEntries.nextElement()
-                        if (entry.name.startsWith("__MACOSX/")) continue
-                        val clean = entry.name.trimEnd('/')
-                        if (clean.isEmpty()) continue
-                        list.add(
-                            ZipEntryNode(
-                                entryName = entry.name,
-                                displayName = clean.substringAfterLast('/'),
-                                isDirectory = entry.isDirectory,
-                                sizeBytes = entry.size.coerceAtLeast(0L),
-                                compressedSizeBytes = entry.compressedSize.coerceAtLeast(0L)
-                            )
-                        )
-                    }
-                }
-                list.sortedWith(
-                    compareBy<ZipEntryNode> { !it.isDirectory }
-                        .thenBy { it.entryName.lowercase(Locale.ROOT) }
-                )
-            }
-        }
+        val archive = File(item.path)
+        val loaded = if (com.example.data.ExtendedArchiveHelper.supports(archive))
+            com.example.data.ExtendedArchiveHelper.list(archive)
+        else com.example.data.ZipArchiveHelper.listZipEntries(archive)
         loaded.fold(
             onSuccess = {
                 entries = it
                 isLoading = false
             },
             onFailure = { err ->
-                errorMessage = err.message ?: "Không thể đọc tệp nén ZIP này."
+                errorMessage = err.message ?: "Không thể đọc gói nén này."
                 isLoading = false
             }
         )
@@ -327,7 +304,7 @@ fun BuiltInZipViewer(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Tìm tệp bên trong gói ZIP...") },
+                    placeholder = { Text("Tìm tệp bên trong gói nén...") },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     trailingIcon = {

@@ -273,6 +273,9 @@ object MediaStoreSync {
             val canonical = file.canonicalPath
             val filesRoot = context.filesDir.canonicalPath
             val cacheRoot = context.cacheDir.canonicalPath
+            context.getExternalFilesDirs(null).filterNotNull().any { external ->
+                canonical == external.canonicalPath || canonical.startsWith(external.canonicalPath + File.separator)
+            } ||
             canonical.startsWith("$filesRoot${File.separator}") ||
                 canonical == filesRoot ||
                 canonical.startsWith("$cacheRoot${File.separator}") ||
@@ -292,9 +295,10 @@ object MediaStoreSync {
         val currentExt = fileName.substring(dotIdx + 1).lowercase(Locale.ROOT)
         if (currentExt.isBlank()) return false
         return when {
-            normalizedMime.startsWith("image/") -> currentExt in KNOWN_IMAGE_EXTENSIONS
-            normalizedMime.startsWith("video/") -> currentExt in KNOWN_VIDEO_EXTENSIONS
-            normalizedMime.startsWith("audio/") -> currentExt in KNOWN_AUDIO_EXTENSIONS
+            normalizedMime == "image/jpeg" -> currentExt in setOf("jpg", "jpeg", "jfif")
+            normalizedMime == "image/heic" -> currentExt in setOf("heic", "heif")
+            normalizedMime == "video/mp4" -> currentExt in setOf("mp4", "m4v")
+            normalizedMime == "audio/ogg" -> currentExt in setOf("ogg", "opus")
             expectedExt != null -> ".$currentExt" == expectedExt
             else -> true
         }
@@ -309,7 +313,10 @@ object MediaStoreSync {
         return if (hasValidExtensionForMime(rawName, mimeType)) {
             rawName
         } else {
-            "$rawName$expectedExt"
+            val ext = rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            if (ext in KNOWN_IMAGE_EXTENSIONS || ext in KNOWN_VIDEO_EXTENSIONS || ext in KNOWN_AUDIO_EXTENSIONS) {
+                rawName.substringBeforeLast('.') + expectedExt
+            } else "$rawName$expectedExt"
         }
     }
 
@@ -364,7 +371,8 @@ object MediaStoreSync {
         val normalizedMime = normalizeMimeType(mimeType) ?: return null
         val isImage = normalizedMime.startsWith("image/")
         val isVideo = normalizedMime.startsWith("video/")
-        if (!isImage && !isVideo) return null
+        val isAudio = normalizedMime.startsWith("audio/")
+        if (!isImage && !isVideo && !isAudio) return null
 
         mediaStoreQueryOverride?.let { override ->
             val found = override(context, file, normalizedMime)
@@ -372,10 +380,10 @@ object MediaStoreSync {
             return found
         }
 
-        val collection = if (isImage) {
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val collection = when {
+            isImage -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            isVideo -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         }
         val candidates = listOfNotNull(
             runCatching { file.canonicalPath }.getOrNull(),
@@ -494,7 +502,8 @@ object MediaStoreSync {
     fun syncDownloadedFileToMediaStore(
         context: Context,
         file: File,
-        hintMimeType: String? = null
+        hintMimeType: String? = null,
+        allowPublicCopyFallback: Boolean = true
     ): Uri? {
         if (!file.exists() || !file.isFile || file.length() <= 0L) {
             logW("[DRIVE_SYNC] Skipped invalid downloaded file path=${file.absolutePath} exists=${file.exists()} size=${file.length()}")
@@ -507,7 +516,7 @@ object MediaStoreSync {
             mimeType.startsWith("audio/")
 
         if (isInAppPrivateStorage(appContext, file)) {
-            if (isMedia && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (allowPublicCopyFallback && isMedia && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val copied = insertMediaStoreCopy(appContext, file, mimeType)
                 if (copied == null) {
                     logW("[DRIVE_SYNC] Private storage MediaStore copy FAILED source=${file.absolutePath} mime=$mimeType uri=null")
@@ -525,6 +534,10 @@ object MediaStoreSync {
         } else {
             file
         }
+        if (!allowPublicCopyFallback && isMedia) {
+            val existing = findMediaStoreUri(appContext, targetFile, mimeType)
+            if (existing != null) return existing
+        }
         val scannedUri = scanFileAndAwaitUri(
             context = appContext,
             file = targetFile,
@@ -534,7 +547,7 @@ object MediaStoreSync {
         )
         if (scannedUri != null) return scannedUri
 
-        if (isMedia && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (allowPublicCopyFallback && isMedia && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val insertedUri = insertMediaStoreCopy(appContext, targetFile, mimeType)
             if (insertedUri == null) {
                 logW("[DRIVE_SYNC] Fallback insertMediaStoreCopy FAILED path=${targetFile.absolutePath} mime=$mimeType uri=null")
@@ -579,7 +592,9 @@ object MediaStoreSync {
                 val finalizeValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
-                resolver.update(inserted, finalizeValues, null, null)
+                check(resolver.update(inserted, finalizeValues, null, null) > 0) {
+                    "Không thể công bố tệp MediaStore"
+                }
                 inserted
             } catch (t: Throwable) {
                 resolver.delete(inserted, null, null)

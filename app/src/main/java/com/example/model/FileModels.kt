@@ -28,7 +28,7 @@ enum class FileCategory {
             "epub", "odt", "ods", "odp", "mobi", "azw", "azw3", "fb2", "djvu"
         )
         private val archiveExtensions = setOf(
-            "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "jar"
+            "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso", "jar"
         )
         private val codeExtensions = setOf(
             "kt", "java", "xml", "json", "yaml", "yml", "html", "css", "js", "ts",
@@ -81,7 +81,7 @@ data class FileItem(
         get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("xls", "xlsx", "ods", "csv", "tsv")
 
     val isZipPreviewable: Boolean
-        get() = !isDirectory && extension.lowercase(Locale.ROOT) == "zip"
+        get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("zip", "jar", "tar", "gz", "tgz", "7z")
 
     val isPptPreviewable: Boolean
         get() = !isDirectory && extension.lowercase(Locale.ROOT) in setOf("ppt", "pptx", "odp")
@@ -353,6 +353,7 @@ enum class ArchiveSubFilter(
     ZIP("ZIP", setOf("zip")),
     RAR("RAR", setOf("rar")),
     SEVEN_Z("7Z", setOf("7z")),
+    TAR_GZ("TAR/GZ", setOf("tar", "gz", "tgz")),
     JAR("JAR", setOf("jar"))
 }
 
@@ -507,7 +508,9 @@ data class FileOperationProgress(
     val bytesProcessed: Long = 0L,
     val totalBytes: Long = 0L,
     val speedBytesPerSec: Long = 0L,
-    val isIndeterminate: Boolean = false
+    val isIndeterminate: Boolean = false,
+    val canPause: Boolean = false,
+    val isPaused: Boolean = false
 ) {
     val progressFraction: Float
         get() = when {

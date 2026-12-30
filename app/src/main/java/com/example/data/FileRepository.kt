@@ -797,8 +797,8 @@ class FileRepository internal constructor(
                     SecurityException("Không có quyền đọc thư mục này.")
                 )
             }
-            val rawFiles = directory.listFiles()
-            val mapped = if (rawFiles.isNullOrEmpty()) {
+            val rawFiles = directory.listFiles() ?: throw java.io.IOException("Không thể đọc danh sách thư mục.")
+            val mapped = if (rawFiles.isEmpty()) {
                 emptyList()
             } else {
                 val list = ArrayList<FileItem>(rawFiles.size)
@@ -1393,6 +1393,7 @@ class FileRepository internal constructor(
         operation: ClipboardOperation,
         conflictOverrides: Map<String, ConflictResolution> = emptyMap(),
         defaultConflictResolution: ConflictResolution = ConflictResolution.KEEP_BOTH,
+        checkpoint: suspend () -> Unit = {},
         onProgress: ((FileOperationProgress) -> Unit)? = null
     ): Result<PasteExecutionResult> = withContext(Dispatchers.IO) {
         runCatching {
@@ -1406,7 +1407,9 @@ class FileRepository internal constructor(
             val destDevId = runCatching { android.system.Os.stat(destinationDir.absolutePath).st_dev }.getOrNull()
             var totalBytes = 0L
             var totalItems = 0
-            fun measureSource(file: File) {
+            suspend fun measureSource(file: File) {
+                currentCoroutineContext().ensureActive()
+                checkpoint()
                 if (!file.exists()) return
                 if (file.isDirectory) {
                     val children = directoryLister(file)
@@ -1418,6 +1421,7 @@ class FileRepository internal constructor(
                     totalBytes += file.length().coerceAtLeast(0L)
                 }
             }
+            onProgress?.invoke(FileOperationProgress(title = "Đang kiểm tra dữ liệu...", isIndeterminate = true))
             sourcePaths.forEach { path ->
                 val f = File(path)
                 if (f.exists()) {
@@ -1459,7 +1463,9 @@ class FileRepository internal constructor(
                 )
             }
 
-            fun copySingleFileStreaming(srcFile: File, dstFile: File) {
+            suspend fun copySingleFileStreaming(srcFile: File, dstFile: File) {
+                val expectedSize = srcFile.length()
+                val expectedModified = srcFile.lastModified()
                 val existedBefore = dstFile.exists()
                 var createdFile = false
                 dstFile.parentFile?.mkdirs()
@@ -1471,11 +1477,16 @@ class FileRepository internal constructor(
                             var read: Int
                             while (input.read(buffer).also { read = it } != -1) {
                                 ctx.ensureActive()
+                                checkpoint()
                                 output.write(buffer, 0, read)
                                 bytesProcessed += read
                                 reportProgress(srcFile.name)
                             }
                         }
+                    }
+                    check(dstFile.length() == expectedSize && srcFile.length() == expectedSize &&
+                        srcFile.lastModified() == expectedModified) {
+                        "Tệp nguồn thay đổi hoặc sao chép không đầy đủ."
                     }
                 } catch (t: Throwable) {
                     if (createdFile) {
@@ -1485,8 +1496,9 @@ class FileRepository internal constructor(
                 }
             }
 
-            fun copyRecursivelyStreaming(src: File, dst: File) {
+            suspend fun copyRecursivelyStreaming(src: File, dst: File) {
                 ctx.ensureActive()
+                checkpoint()
                 if (src.isDirectory) {
                     val createdDir = if (!dst.exists()) {
                         if (!dst.mkdirs()) {
@@ -1538,6 +1550,7 @@ class FileRepository internal constructor(
 
             for (path in sourcePaths) {
                 ctx.ensureActive()
+                checkpoint()
                 val source = File(path)
                 if (!source.exists()) continue
 
@@ -1854,7 +1867,8 @@ class FileRepository internal constructor(
     }
 
     suspend fun listZipEntries(zipFile: File): Result<List<ZipEntryNode>> =
-        ZipArchiveHelper.listZipEntries(zipFile)
+        if (ExtendedArchiveHelper.supports(zipFile)) ExtendedArchiveHelper.list(zipFile)
+        else ZipArchiveHelper.listZipEntries(zipFile)
 
     suspend fun extractZip(
         zipFile: File,
@@ -1862,14 +1876,16 @@ class FileRepository internal constructor(
         selectedEntryNames: Set<String>? = null,
         onProgress: ((FileOperationProgress) -> Unit)? = null
     ): Result<Int> =
-        ZipArchiveHelper.extractZip(
+        (if (ExtendedArchiveHelper.supports(zipFile))
+            ExtendedArchiveHelper.extract(zipFile, destinationDir, selectedEntryNames, onProgress)
+        else ZipArchiveHelper.extractZip(
             zipFile = zipFile,
             destinationDir = destinationDir,
             verifyInsideDirectory = ::verifyInsideDirectory,
             resolveUniqueTarget = ::resolveUniqueTarget,
             selectedEntryNames = selectedEntryNames,
             onProgress = onProgress
-        ).onSuccess {
+        )).onSuccess {
             DirectoryCache.invalidateSubtree(destinationDir.absolutePath)
             fileIndexRepository.markCoveringRootsIncomplete(destinationDir)
         }.onFailure {
@@ -1879,7 +1895,9 @@ class FileRepository internal constructor(
     suspend fun extractZipEntryForPreview(
         zipFile: File,
         entryName: String
-    ): Result<File> = ZipArchiveHelper.extractEntryToTempFile(
+    ): Result<File> = if (ExtendedArchiveHelper.supports(zipFile))
+        ExtendedArchiveHelper.preview(zipFile, entryName, context.cacheDir)
+    else ZipArchiveHelper.extractEntryToTempFile(
         zipFile = zipFile,
         entryName = entryName,
         cacheRootDir = context.cacheDir,

@@ -153,6 +153,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -403,7 +404,19 @@ fun FileManagerApp(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        viewModel.refreshStorageState()
+        viewModel.refreshAfterResume()
+    }
+
+    val watchedTab = workspaceState.activeTab
+    val watchedPath = watchedTab.currentPath.takeIf { watchedTab.kind == TabKind.DIRECTORY }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(viewModel, watchedPath, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            com.example.data.FileChangeObserver.observe(context, watchedPath)
+                .collect { change ->
+                    viewModel.onObservedFileChange(change.directory, change.mediaChanged)
+                }
+        }
     }
 
     LaunchedEffect(viewModel) {
@@ -1184,7 +1197,13 @@ private fun PreviewAndDetailsDialogsHost(
             onDismiss = { viewModel.closePreview() },
             onSelectItem = { viewModel.selectPreviewItem(it) },
             onOpenExternal = { viewModel.openExternally(it) },
-            onShare = { viewModel.shareItems(listOf(it.path)) },
+            onShare = {
+                // In compatibility mode, launch from the main UI rather than a full-screen viewer Dialog.
+                if (com.example.util.FileIntents.readShareMode(context) == com.example.util.ShareMode.COMPATIBILITY) {
+                    viewModel.closePreview()
+                }
+                viewModel.shareItems(listOf(it.path))
+            },
             onSaveText = { updated -> viewModel.savePreviewText(updated) },
             onExtractZip = { item, createSubfolder -> viewModel.extractZipFile(item, createSubfolder) },
             onExtractSelectedZipEntries = { item, selectedEntries, createSubfolder ->
@@ -1216,7 +1235,8 @@ private fun FileOpsDialogsHost(
     fileOpsState.operationProgress?.let { progress ->
         FileOperationProgressDialog(
             progress = progress,
-            onCancel = { viewModel.cancelActiveOperation() }
+            onCancel = { viewModel.cancelActiveOperation() },
+            onTogglePause = { viewModel.toggleTransferPause() }
         )
     }
 }

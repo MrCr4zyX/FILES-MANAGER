@@ -130,7 +130,6 @@ import coil.compose.AsyncImage
 import coil.drawable.MovieDrawable
 import coil.request.ImageRequest
 import coil.request.repeatCount
-import coil.size.Size as CoilSize
 import com.example.R
 import com.example.audio.SavedAudioPlaylist
 import com.example.model.FileItem
@@ -568,6 +567,9 @@ private fun ImageGalleryViewer(
                         )
                     }
                 }
+                IconButton(onClick = { com.example.nextgen.ImageViewerActivity.open(context, displayedItem.path) }) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Trình xem độc lập", tint = Color.White)
+                }
                 IconButton(
                     onClick = { onShare(displayedItem) },
                     modifier = Modifier.testTag("preview_share_button")
@@ -723,14 +725,14 @@ private fun ImageGalleryViewer(
                         ) { idx, thumbItem ->
                             val isSelected = idx == currentIndex
                             val ver = cacheBustVersions[thumbItem.path] ?: 0
-                            val thumbRequest = remember(thumbItem.path, ver) {
+                            val thumbRequest = remember(thumbItem.path, thumbItem.lastModified, thumbItem.sizeBytes, ver) {
                                 ImageRequest.Builder(context)
                                     .data(File(thumbItem.path))
                                     .size(128)
                                     .repeatCount(MovieDrawable.REPEAT_INFINITE)
                                     .crossfade(false)
-                                    .memoryCacheKey("${thumbItem.path}_thumb_$ver")
-                                    .diskCacheKey("${thumbItem.path}_thumb_$ver")
+                                    .memoryCacheKey("${thumbItem.path}_${thumbItem.lastModified}_${thumbItem.sizeBytes}_thumb_$ver")
+                                    .diskCacheKey("${thumbItem.path}_${thumbItem.lastModified}_${thumbItem.sizeBytes}_thumb_$ver")
                                     .build()
                             }
                             Surface(
@@ -1132,12 +1134,12 @@ private fun ZoomableGalleryImagePage(
     var scale by remember(item.path) { mutableFloatStateOf(1f) }
     var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
     var pageAnimatable by remember(item.path, cacheBustVersion) { mutableStateOf<PlatformAnimatable?>(null) }
-    val imageRequest = remember(item.path, item.isGifImage, cacheBustVersion) {
+    val imageRequest = remember(item.path, item.lastModified, item.sizeBytes, item.isGifImage, cacheBustVersion) {
         ImageRequest.Builder(context)
             .data(File(item.path))
             .apply {
                 if (item.isGifImage) {
-                    size(CoilSize.ORIGINAL)
+                    size(2048)
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                         allowHardware(false)
                     }
@@ -1147,8 +1149,8 @@ private fun ZoomableGalleryImagePage(
             }
             .repeatCount(MovieDrawable.REPEAT_INFINITE)
             .allowRgb565(false)
-            .memoryCacheKey("${item.path}_$cacheBustVersion")
-            .diskCacheKey("${item.path}_$cacheBustVersion")
+            .memoryCacheKey("${item.path}_${item.lastModified}_${item.sizeBytes}_$cacheBustVersion")
+            .diskCacheKey("${item.path}_${item.lastModified}_${item.sizeBytes}_$cacheBustVersion")
             .crossfade(false)
             .build()
     }

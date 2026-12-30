@@ -26,6 +26,18 @@ object DirectoryCache {
     private const val DEFAULT_TTL_MS = 15_000L
 
     private val lock = Any()
+    private var directoryLimit = MAX_DIRECTORIES
+    private var itemLimit = MAX_TOTAL_ITEMS
+
+    fun configure(memoryClassMb: Int, lowRam: Boolean) = synchronized(lock) {
+        directoryLimit = if (lowRam || memoryClassMb < 128) 16 else MAX_DIRECTORIES
+        itemLimit = when {
+            lowRam || memoryClassMb < 128 -> 3000
+            memoryClassMb < 256 -> 6000
+            else -> MAX_TOTAL_ITEMS
+        }
+        evictToBoundsLocked()
+    }
     private val entries = LinkedHashMap<Key, Entry>(32, 0.75f, true)
     private var totalCachedItems = 0
 
@@ -56,10 +68,11 @@ object DirectoryCache {
         nowMs: Long = System.currentTimeMillis()
     ) {
         // Avoid caching a single gigantic directory that would evict everything else.
-        if (items.size > MAX_TOTAL_ITEMS / 2) return
+        
         val key = Key(normalizePath(directory.absolutePath), showHidden)
         val dirMod = runCatching { directory.lastModified() }.getOrDefault(0L)
         synchronized(lock) {
+            if (items.size > itemLimit / 2) { remove(key); return }
             val previous = entries.put(key, Entry(items, nowMs, dirMod))
             if (previous != null) {
                 totalCachedItems = (totalCachedItems - previous.items.size).coerceAtLeast(0)
@@ -105,8 +118,8 @@ object DirectoryCache {
                 entries.clear()
                 totalCachedItems = 0
             } else {
-                val targetDirs = (MAX_DIRECTORIES / 4).coerceAtLeast(1)
-                val targetItems = MAX_TOTAL_ITEMS / 4
+                val targetDirs = (directoryLimit / 4).coerceAtLeast(1)
+                val targetItems = itemLimit / 4
                 val iter = entries.entries.iterator()
                 while (iter.hasNext() && (entries.size > targetDirs || totalCachedItems > targetItems)) {
                     val removed = iter.next()
@@ -145,7 +158,7 @@ object DirectoryCache {
 
     private fun evictToBoundsLocked() {
         val iter = entries.entries.iterator()
-        while (iter.hasNext() && (entries.size > MAX_DIRECTORIES || totalCachedItems > MAX_TOTAL_ITEMS)) {
+        while (iter.hasNext() && (entries.size > directoryLimit || totalCachedItems > itemLimit)) {
             val eldest = iter.next()
             totalCachedItems = (totalCachedItems - eldest.value.items.size).coerceAtLeast(0)
             iter.remove()

@@ -111,6 +111,7 @@ class CloudDownloadFixTest {
             syncThread = Thread.currentThread()
             wasMainLooper = Looper.myLooper() == Looper.getMainLooper()
             syncedFile = file
+            null
         }
 
         val events = mutableListOf<FileManagerEvent>()
@@ -157,7 +158,7 @@ class CloudDownloadFixTest {
                 Result.success(File(destDir, item.name).apply { writeText("second") })
             }
         }
-        vm.mediaStoreSyncRunner = { _, _, _ -> }
+        vm.mediaStoreSyncRunner = { _, _, _ -> null }
 
         val messages = mutableListOf<String>()
         runBlocking {
@@ -206,7 +207,7 @@ class CloudDownloadFixTest {
             started.complete(Unit)
             neverCompletes.await()
         }
-        vm.mediaStoreSyncRunner = { _, _, _ -> }
+        vm.mediaStoreSyncRunner = { _, _, _ -> null }
 
         vm.downloadCloudFile(item)
         pumpUntil { started.isCompleted }
@@ -237,7 +238,7 @@ class CloudDownloadFixTest {
             }
             Result.success(File(destDir, target.name).apply { writeText("ok") })
         }
-        vm.mediaStoreSyncRunner = { _, _, _ -> }
+        vm.mediaStoreSyncRunner = { _, _, _ -> null }
 
         vm.downloadCloudFile(item)
         pumpUntil { vm.uiState.value.cloudDriveState.downloadingItemId == null && vm.cloudDownloadJob == null }
@@ -263,7 +264,7 @@ class CloudDownloadFixTest {
         vm.cloudFileDownloader = { _, _, _, _ ->
             Result.failure(CancellationException("Cancelled inside runCatching"))
         }
-        vm.mediaStoreSyncRunner = { _, _, _ -> }
+        vm.mediaStoreSyncRunner = { _, _, _ -> null }
 
         vm.downloadCloudFile(item)
         pumpUntil { vm.uiState.value.cloudDriveState.downloadingItemId == null && vm.cloudDownloadJob == null }

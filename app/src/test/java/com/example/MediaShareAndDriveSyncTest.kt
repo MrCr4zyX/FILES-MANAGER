@@ -90,7 +90,7 @@ class MediaShareAndDriveSyncTest {
             null
         }
 
-        val items = FileIntents.prepareSharePayload(context, listOf(photo)).getOrThrow()
+        val items = FileIntents.prepareSharePayload(context, listOf(photo), com.example.util.ShareMode.MEDIASTORE).getOrThrow()
         assertEquals(1, items.size)
         val item = items.first()
         assertEquals(expectedUri, item.uri)
@@ -124,7 +124,7 @@ class MediaShareAndDriveSyncTest {
             scannedUri
         }
 
-        val item = FileIntents.prepareSharePayload(context, listOf(video)).getOrThrow().single()
+        val item = FileIntents.prepareSharePayload(context, listOf(video), com.example.util.ShareMode.MEDIASTORE).getOrThrow().single()
         assertEquals(scannedUri, item.uri)
         assertEquals(ShareUriSource.MEDIASTORE_SCANNED, item.uriSource)
         assertEquals("video/mp4", scannedMimeSeen)
@@ -145,7 +145,7 @@ class MediaShareAndDriveSyncTest {
         MediaStoreSync.mediaStoreQueryOverride = { _, _, _ -> null }
         MediaStoreSync.mediaScannerOverride = { _, _, _, _ -> null }
 
-        val item = FileIntents.prepareSharePayload(context, listOf(photo)).getOrThrow().single()
+        val item = FileIntents.prepareSharePayload(context, listOf(photo), com.example.util.ShareMode.MEDIASTORE).getOrThrow().single()
         assertEquals(ShareUriSource.FILE_PROVIDER_FALLBACK, item.uriSource)
         assertEquals("${context.packageName}.fileprovider", item.uri.authority)
         assertTrue(
@@ -169,7 +169,7 @@ class MediaShareAndDriveSyncTest {
         MediaStoreSync.mediaStoreQueryOverride = { _, _, _ -> queryCalled = true; null }
         MediaStoreSync.mediaScannerOverride = { _, _, _, _ -> scanCalled = true; null }
         try {
-            val item = FileIntents.prepareSharePayload(context, listOf(privateImg)).getOrThrow().single()
+            val item = FileIntents.prepareSharePayload(context, listOf(privateImg), com.example.util.ShareMode.MEDIASTORE).getOrThrow().single()
             assertEquals(ShareUriSource.FILE_PROVIDER_FALLBACK, item.uriSource)
             assertFalse(queryCalled)
             assertFalse(scanCalled)

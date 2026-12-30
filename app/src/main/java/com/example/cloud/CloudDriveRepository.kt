@@ -159,7 +159,15 @@ class CloudDriveRepository(context: Context) {
         destinationDir: File,
         onProgress: ((Float) -> Unit)? = null
     ): Result<File> = withValidToken(account) { token ->
-        googleDriveClient.downloadFile(token, item, destinationDir, onProgress)
+        val mime = item.effectiveMimeType
+        // The normal Download action explicitly saves public media. Keep arbitrary destinations
+        // on the legacy path, including private storage selected by future callers.
+        val publicMedia = android.os.Build.VERSION.SDK_INT >= 29 &&
+            destinationDir.name == "PRO_Files_Cloud" &&
+            destinationDir.parentFile?.name.orEmpty() in setOf("Pictures", "Movies", "Music") &&
+            (mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/"))
+        if (publicMedia) googleDriveClient.downloadPublicMedia(appContext, token, item, onProgress)
+        else googleDriveClient.downloadFile(token, item, destinationDir, onProgress)
     }
 
     suspend fun renameFile(

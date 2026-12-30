@@ -102,6 +102,11 @@ data class IndexedRootEntity(
 @Dao
 interface FileIndexDao {
 
+    // Keyset pagination: no increasingly expensive OFFSET for large directories.
+    @Query("SELECT * FROM indexed_files WHERE parent_path = :parent AND (:showHidden OR is_hidden = 0) AND rowid > :afterId ORDER BY rowid LIMIT :limit")
+    suspend fun directoryPage(parent: String, showHidden: Boolean, afterId: Long, limit: Int): List<IndexedFileEntity>
+
+
     @Query("SELECT COUNT(*) FROM indexed_files")
     fun observeTotalCount(): Flow<Int>
 

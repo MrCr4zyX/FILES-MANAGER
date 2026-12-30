@@ -382,16 +382,23 @@ class GoogleDriveClient(
                 .get()
                 .build()
 
+            val partialFile = File(destinationDir, ".pro_download_${java.util.UUID.randomUUID()}.part")
             var responseMime: String? = null
+            try {
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) throwForHttpError(res.code, res.body?.string().orEmpty(), "Tải xuống Google Drive thất bại")
                 responseMime = com.example.util.MediaStoreSync.normalizeMimeType(res.header("Content-Type"))
+                if (effectiveMime.startsWith("image/") || effectiveMime.startsWith("video/") || effectiveMime.startsWith("audio/")) {
+                    check(responseMime != "text/html" && responseMime != "application/json") {
+                        "Google Drive trả về dữ liệu không phải media."
+                    }
+                }
                 val body = res.body ?: throw IllegalStateException("Không nhận được dữ liệu tệp.")
                 val total = body.contentLength().takeIf { it > 0L } ?: item.sizeBytes
                 var copied = 0L
                 try {
                     body.byteStream().use { input ->
-                        BufferedOutputStream(FileOutputStream(targetFile), 64 * 1024).use { out ->
+                        BufferedOutputStream(FileOutputStream(partialFile), 64 * 1024).use { out ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
                                 currentCoroutineContext().ensureActive()
@@ -407,9 +414,15 @@ class GoogleDriveClient(
                         }
                     }
                 } catch (e: Throwable) {
-                    targetFile.delete()
+                    partialFile.delete()
                     throw e
                 }
+                val expected = body.contentLength()
+                check(expected < 0 || copied == expected) { "Dữ liệu tải xuống chưa hoàn chỉnh." }
+            }
+            check(!targetFile.exists() && partialFile.renameTo(targetFile)) { "Không thể hoàn tất tệp tải xuống." }
+            } finally {
+                partialFile.delete()
             }
             val finalFile = if (exportSpec == null) {
                 val realMime = com.example.util.MediaStoreSync.resolveRealMimeType(
@@ -438,6 +451,96 @@ class GoogleDriveClient(
             }
             onProgress?.invoke(1f)
             finalFile
+        }
+    }
+
+    /** Public media is written directly to MediaStore, without an intermediate download file. */
+    suspend fun downloadPublicMedia(
+        context: android.content.Context,
+        accessToken: String,
+        item: CloudFileItem,
+        onProgress: ((Float) -> Unit)? = null
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(android.os.Build.VERSION.SDK_INT >= 29)
+            val hint = com.example.util.MediaStoreSync.normalizeMimeType(item.effectiveMimeType)
+                ?: error("Không xác định được định dạng media.")
+            val url = "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+                .addPathSegment(item.effectiveId)
+                .addQueryParameter("alt", "media")
+                .addQueryParameter("supportsAllDrives", "true").build()
+            val request = Request.Builder().url(url)
+                .header("Authorization", "Bearer $accessToken").get().build()
+            val resolver = context.contentResolver
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throwForHttpError(response.code, response.body?.string().orEmpty(), "Tải media thất bại")
+                val body = response.body ?: error("Không nhận được dữ liệu.")
+                val responseMime = com.example.util.MediaStoreSync.normalizeMimeType(response.header("Content-Type"))
+                require(responseMime == null || responseMime.substringBefore('/') == hint.substringBefore('/')) {
+                    "Dữ liệu trả về không khớp định dạng media."
+                }
+                body.byteStream().buffered(128 * 1024).use { input ->
+                    input.mark(32)
+                    val head = ByteArray(16)
+                    var len = 0
+                    while (len < head.size) {
+                        val read = input.read(head, len, head.size - len)
+                        if (read < 0) break
+                        len += read
+                    }
+                    input.reset()
+                    require(len > 0) { "Tệp media trống." }
+                    val mime = com.example.util.MediaStoreSync.detectImageMimeFromHeader(head, len)
+                        ?: responseMime ?: hint
+                    val (collection, folder) = when {
+                        mime.startsWith("image/") -> android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY) to "Pictures"
+                        mime.startsWith("video/") -> android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY) to "Movies"
+                        mime.startsWith("audio/") -> android.provider.MediaStore.Audio.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY) to "Music"
+                        else -> error("Không hỗ trợ định dạng media này.")
+                    }
+                    val name = com.example.util.MediaStoreSync.ensureFileNameHasExtension(sanitizeRemoteFileName(item.name), mime)
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "$folder/PRO_Files_Cloud/")
+                        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(collection, values) ?: error("Không tạo được mục MediaStore.")
+                    try {
+                        val size = body.contentLength()
+                        val buffer = ByteArray(128 * 1024)
+                        var copied = 0L
+                        resolver.openOutputStream(uri)?.buffered(buffer.size)?.use { out ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                out.write(buffer, 0, n)
+                                copied += n
+                                if (size > 0) onProgress?.invoke((copied.toDouble() / size).toFloat().coerceIn(0f, 0.99f))
+                            }
+                        } ?: error("Không mở được luồng ghi MediaStore.")
+                        check(copied > 0 && (size < 0 || copied == size)) { "Dữ liệu tải không đầy đủ." }
+                        currentCoroutineContext().ensureActive()
+                        check(resolver.update(uri, android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                        }, null, null) > 0) { "Không thể hoàn tất MediaStore." }
+                        // The existing file manager uses paths; obtain the real path instead of
+                        // guessing the name, since MediaStore may suffix duplicates.
+                        @Suppress("DEPRECATION")
+                        val path = resolver.query(uri, arrayOf(android.provider.MediaStore.MediaColumns.DATA), null, null, null)
+                            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                            ?: error("Không xác định được đường dẫn media.")
+                        val result = File(path)
+                        check(result.isFile && result.length() == copied) { "Không xác minh được tệp đã lưu." }
+                        onProgress?.invoke(1f)
+                        result
+                    } catch (t: Throwable) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        throw t
+                    }
+                }
+            }
         }
     }
 

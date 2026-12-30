@@ -40,6 +40,12 @@ class FileIndexRepository(
         val isComplete: Boolean = false
     )
 
+    /** Indexed snapshot only; callers must not treat this as a live filesystem listing. */
+    suspend fun indexedDirectoryPage(parent: File, showHidden: Boolean, afterId: Long = 0L,
+                                     limit: Int = 100): List<IndexedFileEntity> = withContext(Dispatchers.IO) {
+        dao.directoryPage(normalizePath(parent.absolutePath), showHidden, afterId, limit.coerceIn(1, 500))
+    }
+
     val indexedFileCount: Flow<Int> = dao.observeTotalCount()
 
     suspend fun hasIndexForRoot(rootDirectory: File): Boolean = withContext(Dispatchers.IO) {

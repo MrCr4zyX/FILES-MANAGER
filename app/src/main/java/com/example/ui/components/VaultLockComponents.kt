@@ -43,6 +43,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -125,6 +129,8 @@ fun VaultLockGateOverlay(
 
     var enteredPin by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var verifying by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(showBiometric) {
         if (showBiometric) {
@@ -230,9 +236,6 @@ fun VaultLockGateOverlay(
                                         errorMsg = null
                                         val next = enteredPin + digit
                                         enteredPin = next
-                                        if (next.length >= 4 && VaultSecurityUtils.verifyPin(next, storedPinHash)) {
-                                            onUnlockSuccess()
-                                        }
                                     }
                                 }
                             )
@@ -276,9 +279,6 @@ fun VaultLockGateOverlay(
                                 errorMsg = null
                                 val next = enteredPin + "0"
                                 enteredPin = next
-                                if (next.length >= 4 && VaultSecurityUtils.verifyPin(next, storedPinHash)) {
-                                    onUnlockSuccess()
-                                }
                             }
                         }
                     )
@@ -315,14 +315,20 @@ fun VaultLockGateOverlay(
                 }
                 Button(
                     onClick = {
-                        if (VaultSecurityUtils.verifyPin(enteredPin, storedPinHash)) {
-                            onUnlockSuccess()
-                        } else {
-                            errorMsg = "Mã PIN không đúng."
-                            enteredPin = ""
+                        val submitted = enteredPin
+                        verifying = true
+                        scope.launch {
+                            val valid = withContext(Dispatchers.Default) {
+                                runCatching { VaultSecurityUtils.verifyPin(submitted, storedPinHash) }.getOrDefault(false)
+                            }
+                            verifying = false
+                            if (valid) onUnlockSuccess() else {
+                                errorMsg = "Mã PIN không đúng."
+                                enteredPin = ""
+                            }
                         }
                     },
-                    enabled = enteredPin.length >= 4,
+                    enabled = enteredPin.length >= 4 && !verifying,
                     modifier = Modifier.testTag("vault_pin_submit_button")
                 ) {
                     Text("Mở khóa")

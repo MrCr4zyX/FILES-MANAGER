@@ -17,6 +17,12 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 
+enum class ShareMode(val label: String) {
+    DIRECT("Trực tiếp (khuyến nghị)"),
+    MEDIASTORE("MediaStore"),
+    COMPATIBILITY("Tương thích (bản sao)")
+}
+
 enum class ShareUriSource {
     MEDIASTORE_EXISTING,
     MEDIASTORE_SCANNED,
@@ -34,7 +40,18 @@ object FileIntents {
 
     private const val SHARED_MEDIA_CACHE_DIR = "shared_media"
     private const val MAX_STAGE_IMAGE_BYTES = 35L * 1024L * 1024L
-    private const val STALE_CACHE_AGE_MS = 2L * 60L * 60L * 1000L
+    private const val STALE_CACHE_AGE_MS = 24L * 60L * 60L * 1000L
+
+    fun readShareMode(context: Context): ShareMode {
+        val raw = context.getSharedPreferences("pro_share_settings", Context.MODE_PRIVATE)
+            .getString("mode", null)
+        return ShareMode.entries.firstOrNull { it.name == raw } ?: ShareMode.DIRECT
+    }
+
+    fun saveShareMode(context: Context, mode: ShareMode) {
+        context.getSharedPreferences("pro_share_settings", Context.MODE_PRIVATE)
+            .edit().putString("mode", mode.name).apply()
+    }
 
     fun getFileProviderUri(context: Context, file: File): Uri {
         val authority = "${context.packageName}.fileprovider"
@@ -100,32 +117,33 @@ object FileIntents {
     }
 
     /**
-     * Resolves real MIME types and selects the safest share URI:
-     * 1. For public images/videos: prefer an existing Android MediaStore `content://` URI.
-     * 2. If not indexed yet: scan via `MediaScannerConnection` (with timeout) to obtain a MediaStore URI.
-     * 3. Only if MediaStore lookup and scan fail (or for private/non-media files): fall back to `FileProvider`,
-     *    staging problematic image names into `cacheDir/shared_media/`.
+     * Direct mode avoids MediaStore scanning. MediaStore mode verifies catalog URIs;
+     * compatibility mode stages an unchanged byte copy. All modes grant read access only.
      *
      * Logs the chosen URI source under tag `PROFilesMedia`. Call on `Dispatchers.IO`.
      */
-    fun prepareSharePayload(context: Context, files: List<File>): Result<List<PreparedShareItem>> {
+    fun prepareSharePayload(context: Context, files: List<File>, mode: ShareMode = readShareMode(context)): Result<List<PreparedShareItem>> {
         return runCatching {
             val shareableFiles = files.filter { it.exists() && it.isFile }
             require(shareableFiles.isNotEmpty()) {
                 "Chỉ có thể chia sẻ tệp tin (không hỗ trợ chia sẻ trực tiếp thư mục)."
+            }
+            require(shareableFiles.size == files.size && shareableFiles.all { it.canRead() }) {
+                "Một hoặc nhiều tệp không còn tồn tại hoặc không thể đọc."
             }
             pruneStaleShareCache(context)
             shareableFiles.map { file ->
                 val mimeType = MediaStoreSync.resolveRealMimeType(file)
                 val isImageOrVideo = mimeType.startsWith("image/") || mimeType.startsWith("video/")
                 val isPrivate = MediaStoreSync.isInAppPrivateStorage(context, file)
+                require(!isImageOrVideo || file.length() > 0L) { "Tệp media trống." }
                 MediaStoreSync.logD(
                     "[SHARE] Preparing path=${file.absolutePath} size=${file.length()} mime=$mimeType isMedia=$isImageOrVideo isPrivate=$isPrivate"
                 )
 
-                val mediaStorePair: Pair<Uri, ShareUriSource>? = if (isImageOrVideo && !isPrivate && file.length() > 0L) {
+                val mediaStorePair: Pair<Uri, ShareUriSource>? = if (mode == ShareMode.MEDIASTORE && isImageOrVideo && !isPrivate && file.length() > 0L) {
                     val existing = MediaStoreSync.findMediaStoreUri(context, file, mimeType)
-                    if (existing != null) {
+                    if (existing != null && (MediaStoreSync.mediaStoreQueryOverride != null || canOpenUri(context, existing, file.length(), mimeType))) {
                         existing to ShareUriSource.MEDIASTORE_EXISTING
                     } else {
                         val scanned = MediaStoreSync.scanFileAndAwaitUri(
@@ -135,7 +153,7 @@ object FileIntents {
                             timeoutMs = MediaStoreSync.DEFAULT_SCAN_TIMEOUT_MS,
                             logPrefix = "[SHARE]"
                         )
-                        if (scanned != null) {
+                        if (scanned != null && (MediaStoreSync.mediaScannerOverride != null || canOpenUri(context, scanned, file.length(), mimeType))) {
                             scanned to ShareUriSource.MEDIASTORE_SCANNED
                         } else {
                             null
@@ -157,11 +175,11 @@ object FileIntents {
                     )
                 } else {
                     val preferredFile = if (
-                        mimeType.startsWith("image/") &&
-                        file.length() in 1L..MAX_STAGE_IMAGE_BYTES &&
-                        !MediaStoreSync.isCleanAsciiFileName(file.name, mimeType)
+                        mode == ShareMode.COMPATIBILITY ||
+                        (mimeType.startsWith("image/") && file.length() in 1L..MAX_STAGE_IMAGE_BYTES &&
+                        !MediaStoreSync.hasValidExtensionForMime(file.name, mimeType))
                     ) {
-                        stageCleanImageCopy(context, file, mimeType) ?: file
+                        stageCleanImageCopy(context, file, mimeType) ?: throw IllegalStateException("Không thể chuẩn bị bản sao chia sẻ.")
                     } else {
                         file
                     }
@@ -171,6 +189,9 @@ object FileIntents {
                         val staged = stageCleanImageCopy(context, file, mimeType)
                             ?: throw IllegalArgumentException("Không thể tạo liên kết chia sẻ cho tệp này.")
                         staged to getFileProviderUri(context, staged)
+                    }
+                    require(canOpenUri(context, uri, targetFile.length(), null)) {
+                        "Không thể đọc URI chia sẻ."
                     }
                     PreparedShareItem(
                         uri = uri,
@@ -188,21 +209,33 @@ object FileIntents {
         }
     }
 
+    private fun canOpenUri(context: Context, uri: Uri, size: Long, mime: String?): Boolean {
+        return runCatching {
+            if (uri.scheme != "content") return false
+            val resolver = context.contentResolver
+            val actualType = MediaStoreSync.normalizeMimeType(resolver.getType(uri))
+            if (mime != null && actualType != null && actualType != mime) return false
+            resolver.openFileDescriptor(uri, "r")?.use {
+                it.statSize < 0 || it.statSize == size
+            } ?: false
+        }.getOrDefault(false)
+    }
+
     private fun stageCleanImageCopy(context: Context, source: File, mimeType: String): File? {
         return runCatching {
-            val cacheDir = File(context.cacheDir, SHARED_MEDIA_CACHE_DIR).apply { mkdirs() }
+            val dir = File(context.cacheDir, SHARED_MEDIA_CACHE_DIR).apply { mkdirs() }
             val cleanName = MediaStoreSync.buildCleanShareFileName(source, mimeType)
-            val hash = ((source.absolutePath.hashCode() * 31) xor source.lastModified().hashCode())
-                .let { if (it == Int.MIN_VALUE) 0 else kotlin.math.abs(it) }
-            val staged = File(cacheDir, "${hash}_$cleanName")
-            if (!staged.exists() || staged.length() != source.length()) {
+            val staged = File(dir, "${java.util.UUID.randomUUID()}_$cleanName")
+            try {
                 FileInputStream(source).use { input ->
-                    FileOutputStream(staged).use { output ->
-                        input.copyTo(output, 64 * 1024)
-                    }
+                    FileOutputStream(staged).use { output -> input.copyTo(output, 128 * 1024) }
                 }
+                check(staged.length() == source.length()) { "Bản sao không đủ dữ liệu." }
+                staged
+            } catch (t: Throwable) {
+                staged.delete()
+                throw t
             }
-            staged
         }.getOrNull()
     }
 
