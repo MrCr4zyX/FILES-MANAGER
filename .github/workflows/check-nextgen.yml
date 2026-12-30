@@ -26,6 +26,8 @@ jobs:
           mkdir -p /tmp/profiles-package-tests
           javac --release 11 -d /tmp/profiles-package-tests app/src/main/java/com/example/installer/*.java tools/VerifyPackageEngine.java
           java -cp /tmp/profiles-package-tests VerifyPackageEngine
+          javac --release 11 -d /tmp/profiles-package-tests app/src/main/java/com/example/data/LivePackageCatalog.java tools/VerifyLivePackageCatalog.java
+          java -cp /tmp/profiles-package-tests VerifyLivePackageCatalog
 
       - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4

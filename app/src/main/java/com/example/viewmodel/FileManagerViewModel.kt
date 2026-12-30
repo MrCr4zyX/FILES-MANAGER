@@ -3359,10 +3359,11 @@ class FileManagerViewModel(
             }
             result.fold(
                 onSuccess = { count ->
-                    val deletedSet = paths.toSet()
+                    // A batch can partially fail. Remove only paths that truly disappeared.
+                    val deletedSet = withContext(Dispatchers.IO) { paths.filterNot { File(it).exists() }.toSet() }
                     val isPermanentDelete = permanent || _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN
-                    preferencesRepository.removeFavorites(paths)
-                    preferencesRepository.removeRecentFiles(paths)
+                    preferencesRepository.removeFavorites(deletedSet)
+                    preferencesRepository.removeRecentFiles(deletedSet)
                     recentFilesJob?.cancel()
                     _uiState.update { state ->
                         val prunedAnalysis = state.comprehensiveAnalysis?.let { current ->
@@ -3377,6 +3378,14 @@ class FileManagerViewModel(
                             deletedPaths = deletedSet
                         )
                         state.copy(
+                            tabs = state.tabs.map { tab ->
+                                if (tab.kind == TabKind.CATEGORY && tab.quickFilter == QuickFilter.APPS) {
+                                    tab.copy(items = tab.items.filterNot { item ->
+                                        deletedSet.any { removed -> item.path == removed ||
+                                            item.path.startsWith(removed.trimEnd(File.separatorChar) + File.separator) }
+                                    })
+                                } else tab
+                            },
                             recentFiles = state.recentFiles.filterNot { it.path in deletedSet },
                             comprehensiveAnalysis = prunedAnalysis,
                             analyzerStats = prunedAnalysis?.folderStats ?: state.analyzerStats,
@@ -3743,7 +3752,10 @@ class FileManagerViewModel(
             TabKind.CLOUD_DRIVE -> refreshCloudDrive()
             TabKind.VIEW_ON_PC -> Unit
             TabKind.APP_MANAGER -> installedAppsTabState?.refresh()
-            else -> reloadTabById(active.id, forceRefresh = true)
+            else -> {
+                reloadTabById(active.id, forceRefresh = true)
+                if (active.kind == TabKind.CATEGORY && active.quickFilter == QuickFilter.APPS) refreshCategoryCounts()
+            }
         }
     }
 

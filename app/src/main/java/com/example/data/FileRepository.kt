@@ -159,7 +159,9 @@ class FileRepository internal constructor(
     suspend fun computeCategoryCounts(root: File, showHidden: Boolean): CategoryCounts =
         withContext(Dispatchers.IO) {
             if (hasAllFilesAccess()) {
-                val fastCounts = runCatching { queryMediaStoreCounts() }.getOrNull()
+                val fastCounts = try { queryMediaStoreCounts(showHidden) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
                 if (fastCounts != null) {
                     return@withContext fastCounts
                 }
@@ -213,7 +215,7 @@ class FileRepository internal constructor(
             )
         }
 
-    private suspend fun queryMediaStoreCounts(): CategoryCounts = coroutineScope {
+    private suspend fun queryMediaStoreCounts(showHidden: Boolean): CategoryCounts = coroutineScope {
         val imagesDeferred = async(Dispatchers.IO) {
             countMediaStoreUri(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
         }
@@ -228,7 +230,7 @@ class FileRepository internal constructor(
             countMediaStoreUri(filesUri, DOCUMENT_SQL_SELECTION, DOCUMENT_SQL_ARGS)
         }
         val appsDeferred = async(Dispatchers.IO) {
-            countMediaStoreUri(filesUri, APK_SQL_SELECTION, APK_SQL_ARGS)
+            visitLivePackageFiles(showHidden) { }
         }
 
         CategoryCounts(
@@ -453,7 +455,11 @@ class FileRepository internal constructor(
             val audBytesDef = async(Dispatchers.IO) { sumMediaStoreBytes(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI) }
             val vidBytesDef = async(Dispatchers.IO) { sumMediaStoreBytes(MediaStore.Video.Media.EXTERNAL_CONTENT_URI) }
             val docBytesDef = async(Dispatchers.IO) { sumMediaStoreBytes(filesUri, DOCUMENT_SQL_SELECTION, DOCUMENT_SQL_ARGS) }
-            val apkBytesDef = async(Dispatchers.IO) { sumMediaStoreBytes(filesUri, APK_SQL_SELECTION, APK_SQL_ARGS) }
+            val apkBytesDef = async(Dispatchers.IO) {
+                var bytes = 0L
+                visitLivePackageFiles(showHidden) { bytes += it.length().coerceAtLeast(0L) }
+                bytes
+            }
 
             val img = imgBytesDef.await()
             val aud = audBytesDef.await()
@@ -876,7 +882,10 @@ class FileRepository internal constructor(
                     limit = maxResults
                 )
                 if (indexedResults != null) {
-                    return@withContext Result.success(sortItems(indexedResults, sortOption, sortDirection))
+                    if (indexedResults.none { it.category == FileCategory.APK && !File(it.path).isFile }) {
+                        return@withContext Result.success(sortItems(indexedResults, sortOption, sortDirection))
+                    }
+                    // Search-index rows may also lag external deletes. Re-scan rather than show ghosts.
                 }
             }
 
@@ -946,7 +955,20 @@ class FileRepository internal constructor(
         runCatching {
             // Fast path: indexed MediaStore SQLite query (instant response!)
             if (hasAllFilesAccess()) {
-                val indexed = queryMediaStoreByFilter(
+                val indexed = if (filter == QuickFilter.APPS) {
+                    val live = ArrayList<FileItem>()
+                    val sortColumn = when (sortOption) {
+                        SortOption.NAME -> MediaStore.MediaColumns.DISPLAY_NAME
+                        SortOption.SIZE -> MediaStore.MediaColumns.SIZE
+                        SortOption.DATE -> MediaStore.MediaColumns.DATE_MODIFIED
+                        SortOption.TYPE -> MediaStore.MediaColumns.MIME_TYPE
+                    }
+                    val direction = if (sortDirection == SortDirection.ASCENDING) "ASC" else "DESC"
+                    visitLivePackageFiles(showHidden, "$sortColumn $direction", maxResults) { file ->
+                        live.add(file.toFileItem(skipChildCount = true, precomputedIsDir = false))
+                    }
+                    sortItems(live, sortOption, sortDirection)
+                } else queryMediaStoreByFilter(
                     filter = filter,
                     showHidden = showHidden,
                     sortOption = sortOption,
@@ -983,7 +1005,8 @@ class FileRepository internal constructor(
                         if (child.canRead()) queue.add(child)
                     } else {
                         val item = child.toFileItem(skipChildCount = true, precomputedIsDir = false)
-                        if (item.category == targetCategory) {
+                        if (item.category == targetCategory &&
+                            (filter != QuickFilter.APPS || child.isFile)) {
                             results.add(item)
                             if (results.size >= maxResults) break
                         }
@@ -992,6 +1015,42 @@ class FileRepository internal constructor(
             }
             sortItems(results, sortOption, sortDirection)
         }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    /** Validate before applying the result limit: obsolete rows must not consume slots.
+     * No MediaStore delete: a deleted path may have been recreated by another app. */
+    @Suppress("DEPRECATION")
+    private suspend fun visitLivePackageFiles(
+        showHidden: Boolean,
+        sortOrder: String? = null,
+        maxResults: Int = Int.MAX_VALUE,
+        emit: (File) -> Unit
+    ): Int {
+        val coroutine = currentCoroutineContext()
+        val seen = HashSet<String>()
+        var count = 0
+        try {
+            context.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                arrayOf(MediaStore.MediaColumns.DATA),
+                APK_SQL_SELECTION, APK_SQL_ARGS, sortOrder
+            )?.use { cursor ->
+                val col = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                if (col >= 0) {
+                    while (count < maxResults && cursor.moveToNext()) {
+                        coroutine.ensureActive()
+                        val file = LivePackageCatalog.accept(cursor.getString(col), showHidden, seen) ?: continue
+                        emit(file)
+                        count++
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Scoped-storage/provider failure: caller can use its existing direct-scan fallback.
+        }
+        return count
     }
 
     @Suppress("DEPRECATION")
@@ -1032,12 +1091,7 @@ class FileRepository internal constructor(
                 FileCategory.DOCUMENT
             )
 
-            QuickFilter.APPS -> QuerySpec(
-                filesUri,
-                APK_SQL_SELECTION,
-                APK_SQL_ARGS,
-                FileCategory.APK
-            )
+            QuickFilter.APPS -> error("Use the live package catalogue for APK files.")
 
             QuickFilter.ARCHIVES -> QuerySpec(
                 filesUri,

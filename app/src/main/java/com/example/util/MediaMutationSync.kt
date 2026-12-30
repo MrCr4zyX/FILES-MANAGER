@@ -11,7 +11,9 @@ object MediaMutationSync {
     private const val LIMIT = 2048
     private const val VISIT_LIMIT = 8192
 
-    fun isPublicMediaPath(context: Context, file: File): Boolean = runCatching {
+    fun isPublicMediaPath(context: Context, file: File): Boolean = isPublicCatalogPath(context, file, includePackages = false)
+
+    private fun isPublicCatalogPath(context: Context, file: File, includePackages: Boolean): Boolean = runCatching {
         val path = file.canonicalFile
         if (MediaStoreSync.isInAppPrivateStorage(context, path)) return false
         val primary = Environment.getExternalStorageDirectory().canonicalPath
@@ -26,7 +28,8 @@ object MediaMutationSync {
             parent = parent.parentFile
         }
         val mime = FileIntents.resolveMimeType(false, path.extension.lowercase(java.util.Locale.ROOT))
-        mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/")
+        mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/") ||
+            (includePackages && com.example.data.LivePackageCatalog.isPackagePath(path.path))
     }.getOrDefault(false)
 
     /** Call on IO before a destructive mutation; never scan private/hidden files. */
@@ -42,13 +45,13 @@ object MediaMutationSync {
                 if (File(file, ".nomedia").exists() ||
                     runCatching { file.canonicalFile != file.absoluteFile }.getOrDefault(true)) continue
                 file.listFiles()?.take((VISIT_LIMIT - visited - queue.size).coerceAtLeast(0))?.forEach(queue::add)
-            } else if (isPublicMediaPath(context, file)) result += file.absolutePath
+            } else if (isPublicCatalogPath(context, file, includePackages = true)) result += file.absolutePath
         }
         return result
     }
 
     fun notify(context: Context, paths: Collection<String>) {
-        val eligible = paths.asSequence().distinct().filter { isPublicMediaPath(context, File(it)) }.take(LIMIT).toList()
+        val eligible = paths.asSequence().distinct().filter { isPublicCatalogPath(context, File(it), includePackages = true) }.take(LIMIT).toList()
         eligible.chunked(128).forEach { batch ->
             runCatching { MediaScannerConnection.scanFile(context.applicationContext, batch.toTypedArray(), null, null) }
         }

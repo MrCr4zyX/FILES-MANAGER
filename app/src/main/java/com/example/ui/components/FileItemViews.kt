@@ -200,6 +200,11 @@ internal object ApkIconCache {
 
     suspend fun loadOrExtract(context: Context, path: String, lastModified: Long): Bitmap? {
         val key = "${path}_$lastModified"
+        if (!withContext(Dispatchers.IO) { File(path).isFile }) {
+            synchronized(cache) { cache.remove(key) }
+            synchronized(failedKeys) { failedKeys.remove(key) }
+            return null
+        }
         get(key)?.let { return it }
         synchronized(failedKeys) {
             if (failedKeys.contains(key)) return null
