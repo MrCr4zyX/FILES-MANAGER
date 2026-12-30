@@ -567,9 +567,6 @@ private fun ImageGalleryViewer(
                         )
                     }
                 }
-                IconButton(onClick = { com.example.nextgen.ImageViewerActivity.open(context, displayedItem.path) }) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Trình xem độc lập", tint = Color.White)
-                }
                 IconButton(
                     onClick = { onShare(displayedItem) },
                     modifier = Modifier.testTag("preview_share_button")
