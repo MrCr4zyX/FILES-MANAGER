@@ -267,7 +267,7 @@ fun BuiltInZipViewer(
                     Text(
                         text = item.name,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -278,6 +278,12 @@ fun BuiltInZipViewer(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 IconButton(
                     onClick = {
                         isSearchVisible = !isSearchVisible
@@ -558,22 +564,12 @@ fun BuiltInZipViewer(
 
             HorizontalDivider()
 
-            if (isSelectionMode && selectedEntries.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            selectedEntries = emptySet()
-                            isSelectionMode = false
-                        },
-                        modifier = Modifier.height(48.dp)
-                    ) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
+            // Full-width actions keep Vietnamese labels readable at narrow widths / larger font scales.
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (isSelectionMode && selectedEntries.isNotEmpty()) {
                     Button(
                         onClick = {
                             val chosen = selectedEntries
@@ -581,44 +577,41 @@ fun BuiltInZipViewer(
                             isSelectionMode = false
                             onExtractSelected(item, chosen, true, appliedPassword)
                         },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("zip_extract_selected_button")
+                        enabled = !isLoading && errorMessage == null,
+                        modifier = Modifier.fillMaxWidth().testTag("zip_extract_selected_button"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                     ) {
                         Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Giải nén đã chọn (${selectedEntries.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Giải nén đã chọn (${selectedEntries.size})", textAlign = TextAlign.Center)
                     }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
                     OutlinedButton(
-                        onClick = { onExtractHere(item, false, appliedPassword) },
-                        enabled = !isLoading && errorMessage == null && entries.isNotEmpty(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("zip_extract_current_button")
+                        onClick = {
+                            selectedEntries = emptySet()
+                            isSelectionMode = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Giải nén vào đây", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(stringResource(R.string.action_cancel))
                     }
+                } else {
                     Button(
                         onClick = { onExtractHere(item, true, appliedPassword) },
                         enabled = !isLoading && errorMessage == null && entries.isNotEmpty(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("zip_extract_subfolder_button")
+                        modifier = Modifier.fillMaxWidth().testTag("zip_extract_subfolder_button"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                     ) {
                         Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Giải nén thư mục riêng", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Giải nén vào thư mục riêng", textAlign = TextAlign.Center)
+                    }
+                    OutlinedButton(
+                        onClick = { onExtractHere(item, false, appliedPassword) },
+                        enabled = !isLoading && errorMessage == null && entries.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth().testTag("zip_extract_current_button"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
+                        Text("Giải nén tại đây", textAlign = TextAlign.Center)
                     }
                 }
             }

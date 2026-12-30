@@ -88,6 +88,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material3.Button
@@ -177,6 +178,7 @@ import com.example.model.WorkspaceTab
 import com.example.ui.components.AdvancedSearchFilterBar
 import com.example.ui.components.AppearanceSettingsDialog
 import com.example.ui.components.ArchiveFilterBar
+import com.example.ui.components.ArchiveExtractDialog
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Computer
@@ -217,6 +219,7 @@ import com.example.ui.components.ViewAndSortDialog
 import com.example.ui.components.ViewOnPcScreen
 import com.example.ui.components.WallpaperCropDialog
 import com.example.ui.components.buildMediaFolderGroups
+import com.example.util.ArchiveDestinationPolicy
 import com.example.util.FileIntents
 import com.example.util.Formatters
 import com.example.util.SelectionRangeUtils
@@ -360,6 +363,7 @@ fun FileManagerApp(
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var batchRenameTargets by remember { mutableStateOf<List<FileItem>?>(null) }
     var zipTargets by remember { mutableStateOf<List<String>?>(null) }
+    var extractTarget by remember { mutableStateOf<FileItem?>(null) }
     var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateTextFileDialog by remember { mutableStateOf(false) }
@@ -635,6 +639,9 @@ fun FileManagerApp(
                                 SelectionBottomBar(
                                     selectedCount = selectedPaths.size,
                                     selectedSingleFile = singleSelectedFile,
+                                    canExtract = activeTab.kind in setOf(TabKind.DIRECTORY, TabKind.CATEGORY) &&
+                                        singleSelectedFile?.isZipPreviewable == true && singleSelectedFile.canRead,
+                                    onExtract = { item -> extractTarget = item },
                                     hasSelectedAudio = selectedAudioItems.isNotEmpty(),
                                     showMoreMenu = showMoreMenu,
                                     onToggleMoreMenu = { showMoreMenu = it },
@@ -1007,6 +1014,40 @@ fun FileManagerApp(
             onDismiss = { batchRenameTargets = null },
             onConfirm = { pairs -> viewModel.batchRename(pairs) }
         )
+    }
+
+    extractTarget?.let { target ->
+        val canShow = activeTab.kind in setOf(TabKind.DIRECTORY, TabKind.CATEGORY) &&
+            selectionState.selectedPaths == setOf(target.path) &&
+            personalSpacePath.isNotBlank()
+        if (canShow) {
+            val policy = remember(target.path, activeTab.rootPath, personalSpacePath) {
+                runCatching {
+                    ArchiveDestinationPolicy(
+                        File(target.path),
+                        File(activeTab.rootPath.ifBlank { File(target.path).parent.orEmpty() }),
+                        File(personalSpacePath)
+                    )
+                }.getOrNull()
+            }
+            if (policy != null &&
+                (!policy.sourceInVault || !shellAppearance.isVaultLockedEnabled || shellAppearance.isVaultUnlocked)
+            ) {
+                ArchiveExtractDialog(
+                    item = target,
+                    policy = policy,
+                    onDismiss = { extractTarget = null },
+                    onExtract = { destination, password ->
+                        extractTarget = null
+                        viewModel.extractZipFile(target, false, password = password, destinationOverride = destination)
+                    }
+                )
+            } else {
+                LaunchedEffect(target.path) { extractTarget = null }
+            }
+        } else {
+            LaunchedEffect(target.path) { extractTarget = null }
+        }
     }
 
     zipTargets?.let { paths ->
@@ -2755,6 +2796,8 @@ private fun RangeSelectIcon(tint: Color) {
 private fun SelectionBottomBar(
     selectedCount: Int,
     selectedSingleFile: FileItem?,
+    canExtract: Boolean,
+    onExtract: (FileItem) -> Unit,
     hasSelectedAudio: Boolean,
     showMoreMenu: Boolean,
     onToggleMoreMenu: (Boolean) -> Unit,
@@ -2808,7 +2851,14 @@ private fun SelectionBottomBar(
                 .weight(1f)
                 .testTag("selection_delete_button")
         )
-        if (selectedCount == 1) {
+        if (canExtract && selectedSingleFile != null) {
+            BottomActionButton(
+                icon = Icons.Filled.Unarchive,
+                label = "Giải nén",
+                onClick = { onExtract(selectedSingleFile) },
+                modifier = Modifier.weight(1f).testTag("selection_extract_button")
+            )
+        } else if (selectedCount == 1) {
             BottomActionButton(
                 icon = Icons.Filled.DriveFileRenameOutline,
                 label = stringResource(R.string.action_rename),
@@ -2862,6 +2912,20 @@ private fun SelectionBottomBar(
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                             onClick = { onToggleMoreMenu(false); onOpenExternal(selectedSingleFile) },
                             modifier = Modifier.testTag("selection_open_external_menu")
+                        )
+                    }
+                    if (canExtract && selectedSingleFile != null) {
+                        DropdownMenuItem(
+                            text = { Text("Giải nén đến… (Extract to)") },
+                            leadingIcon = { Icon(Icons.Filled.Unarchive, contentDescription = null) },
+                            onClick = { onToggleMoreMenu(false); onExtract(selectedSingleFile) },
+                            modifier = Modifier.testTag("selection_extract_to_menu")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_rename)) },
+                            leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
+                            onClick = { onToggleMoreMenu(false); onRename() },
+                            modifier = Modifier.testTag("selection_rename_menu")
                         )
                     }
                     DropdownMenuItem(

@@ -53,6 +53,7 @@ import com.example.model.ThemeMode
 import com.example.model.UserPreferences
 import com.example.model.ViewPreset
 import com.example.model.WorkspaceTab
+import com.example.util.ArchiveDestinationPolicy
 import com.example.util.DuplicateAnalyzerUtils
 import com.example.util.Formatters
 import com.example.util.SelectionRangeUtils
@@ -2954,14 +2955,15 @@ class FileManagerViewModel(
         item: FileItem,
         createSubfolder: Boolean,
         selectedEntryNames: Set<String>? = null,
-        password: String? = null
+        password: String? = null,
+        destinationOverride: File? = null
     ) {
         val zipFile = File(item.path)
         val parentDir = zipFile.parentFile ?: File(
             _uiState.value.primaryRootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }
         )
-        val baseName = item.name.substringBeforeLast('.').ifBlank { "Archive" }
-        val destinationDir = if (createSubfolder) File(parentDir, baseName) else parentDir
+        val baseName = ArchiveDestinationPolicy.suggestedFolderName(item.name)
+        val destinationDir = destinationOverride ?: if (createSubfolder) File(parentDir, baseName) else parentDir
 
         if (activeTransferJob?.isCompleted == false) {
             emitMessage("Đang có thao tác khác. Hãy đợi hoàn tất hoặc hủy trước.")
@@ -2969,6 +2971,30 @@ class FileManagerViewModel(
         }
         activeTransferJob = viewModelScope.launch {
             try {
+                if (destinationOverride != null) {
+                    val state = _uiState.value
+                    val valid = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val policy = ArchiveDestinationPolicy(
+                                zipFile,
+                                File(state.activeTab.rootPath.ifBlank { fileRepository.getPrimaryRoot().absolutePath }),
+                                fileRepository.getPersonalSpaceRoot()
+                            )
+                            val target = destinationDir.canonicalFile
+                            val allowed = if (target.isDirectory) policy.destination(target, null)
+                                else target.parentFile?.let { policy.destination(it, target.name) }
+                            item.isZipPreviewable && zipFile.isFile && allowed == target &&
+                                (!policy.sourceInVault || !state.preferences.isVaultLockedEnabled || state.isVaultUnlocked)
+                        }.getOrDefault(false)
+                    }
+                    if (!valid) {
+                        emitMessage("Tệp hoặc thư mục đích không hợp lệ / không có quyền ghi.")
+                        return@launch
+                    }
+                }
+                _uiState.update { it.copy(operationProgress = FileOperationProgress(
+                    title = "Đang giải nén…", currentItemName = item.name, isIndeterminate = true
+                )) }
                 fileRepository.extractZip(
                     zipFile = zipFile,
                     destinationDir = destinationDir,
@@ -2980,12 +3006,14 @@ class FileManagerViewModel(
                 ).fold(
                     onSuccess = { count ->
                         _uiState.update { it.copy(operationProgress = null) }
-                        if (selectedEntryNames == null) {
+                        if (destinationOverride != null) {
+                            if (_uiState.value.selectedPaths == setOf(item.path)) clearSelection()
+                        } else if (selectedEntryNames == null) {
                             closePreview()
                         }
                         reloadAllContentTabs()
                         refreshStorageAndCounts()
-                        val folderNote = if (createSubfolder) " vào thư mục \"${destinationDir.name}\"" else ""
+                        val folderNote = if (createSubfolder || destinationOverride != null) " vào thư mục \"${destinationDir.name}\"" else ""
                         emitMessage("Đã giải nén $count tệp$folderNote.")
                     },
                     onFailure = { error ->
@@ -2994,7 +3022,9 @@ class FileManagerViewModel(
                             reloadAllContentTabs()
                             emitMessage("Đã hủy giải nén.")
                         } else {
-                            emitMessage(error.message ?: "Giải nén ZIP thất bại.")
+                            reloadAllContentTabs()
+                            refreshStorageAndCounts()
+                            emitMessage(error.message ?: "Giải nén thất bại. Kiểm tra định dạng, mật khẩu và dung lượng.")
                         }
                     }
                 )
