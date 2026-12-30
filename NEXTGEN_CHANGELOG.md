@@ -22,3 +22,7 @@ Validation: source review only; Android SDK/Gradle build and device tests not pe
 ## 2026-12-30 — NextGen 2.5 integration preview
 - See NEXTGEN25_README_VI.md and AI_STUDIO_TEST_PROMPT_VI.md.
 - Build and device validation pending; no signing or package identity changes.
+
+## NextGen 2.8.2 — View on PC layout fix
+- Responsive wrapping for FTP/Web addresses, QR options, settings button and shared directory paths.
+- Android narrow-screen regression test added; Gradle/device verification pending.

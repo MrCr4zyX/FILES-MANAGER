@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.network.PcTransferHistoryEntry
 import com.example.network.ViewOnPcSettings
@@ -400,8 +402,7 @@ fun ViewOnPcScreen(
                                 text = "Thư mục chia sẻ: $effectiveRoot",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = true
                             )
 
                             val uniqueClients = remember(runtimeState.history) {
@@ -433,8 +434,7 @@ fun ViewOnPcScreen(
                                 text = "Thư mục gốc: $effectiveRoot",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = true
                             )
                         }
                     }
@@ -471,7 +471,7 @@ fun ViewOnPcScreen(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .heightIn(min = 52.dp)
                     .testTag("view_on_pc_toggle_button")
             ) {
                 Text(
@@ -488,14 +488,19 @@ fun ViewOnPcScreen(
             OutlinedButton(
                 onClick = { showSettingsPage = true },
                 shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("view_on_pc_open_settings_button")
             ) {
                 Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Cài đặt cổng, thư mục gốc & tài khoản")
+                Text(
+                    text = "Cài đặt cổng, thư mục gốc & tài khoản",
+                    modifier = Modifier.weight(1f).testTag("view_on_pc_settings_label"),
+                    softWrap = true
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -525,46 +530,50 @@ private fun AddressCopyShareRow(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 12.dp, end = 8.dp, bottom = 12.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = onCopy,
+                    modifier = Modifier.testTag("${tagPrefix}_copy_button")
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = "Sao chép $label")
+                }
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.testTag("${tagPrefix}_share_button")
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = "Chia sẻ $label")
+                }
             }
-            Spacer(modifier = Modifier.width(10.dp))
+            // The URL has its own full-width line(s), independent of action buttons.
             Text(
                 text = address,
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                softWrap = true,
+                modifier = Modifier.fillMaxWidth().testTag("${tagPrefix}_text")
             )
-            IconButton(
-                onClick = onCopy,
-                modifier = Modifier.testTag("${tagPrefix}_copy_button")
-            ) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = "Sao chép $label")
-            }
-            IconButton(
-                onClick = onShare,
-                modifier = Modifier.testTag("${tagPrefix}_share_button")
-            ) {
-                Icon(Icons.Filled.Share, contentDescription = "Chia sẻ $label")
-            }
         }
     }
 }
@@ -753,7 +762,10 @@ private fun ViewOnPcSettingsPane(
             onDismissRequest = { showRootDialog = false },
             title = { Text("Chọn thư mục gốc chia sẻ") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     presets.forEach { (label, path) ->
                         Row(
                             modifier = Modifier
@@ -768,7 +780,7 @@ private fun ViewOnPcSettingsPane(
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(label, modifier = Modifier.weight(1f), softWrap = true)
                         }
                     }
                 }
@@ -937,8 +949,7 @@ private fun SettingsClickableItem(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = true
         )
     }
 }
@@ -1067,37 +1078,39 @@ private fun PcConnectionQrCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Icon(
+                    imageVector = Icons.Filled.QrCode2,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Quét mã QR để mở nhanh",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    softWrap = true
+                )
+            }
+            if (hasWeb && hasFtp) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.QrCode2,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                    FilterChip(
+                        selected = preferWebQr,
+                        onClick = { preferWebQr = true },
+                        label = { Text("Web", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("view_on_pc_qr_web")
                     )
-                    Text(
-                        text = "Quét mã QR để mở nhanh",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
+                    FilterChip(
+                        selected = !preferWebQr,
+                        onClick = { preferWebQr = false },
+                        label = { Text("FTP", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("view_on_pc_qr_ftp")
                     )
-                }
-                if (hasWeb && hasFtp) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = preferWebQr,
-                            onClick = { preferWebQr = true },
-                            label = { Text("Web", style = MaterialTheme.typography.labelSmall) }
-                        )
-                        FilterChip(
-                            selected = !preferWebQr,
-                            onClick = { preferWebQr = false },
-                            label = { Text("FTP", style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
                 }
             }
 
@@ -1136,8 +1149,9 @@ private fun PcConnectionQrCard(
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                softWrap = true,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().testTag("view_on_pc_qr_address")
             )
         }
     }
