@@ -31,7 +31,7 @@ import kotlin.math.roundToInt
 private val NoticeText = Color(0xFF0F172A)
 private val NoticeAccent = Color(0xFF0B2942)
 
-/** White, slightly see-through card with a light (level 5) wallpaper blur, shared by all notices. */
+/** White, slightly see-through card with a strong (level 8) wallpaper blur, shared by all notices. */
 @Composable
 private fun NoticeCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(12.dp)

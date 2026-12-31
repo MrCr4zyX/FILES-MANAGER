@@ -10,6 +10,7 @@ import com.example.model.SortOption
 import com.example.nextgen.SafeFileEngine
 import com.example.nextgen.SwapJournal
 import com.example.ui.components.NOTICE_BACKGROUND_ALPHA
+import com.example.ui.components.NOTICE_BLUR_LEVEL
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -118,7 +119,8 @@ class NextGen29SafetyTest {
         } finally { store.discardDownload(key) }
     }
 
-    @Test fun noticeOpacityIsSeventyPercent() {
-        assertEquals(0.70f, NOTICE_BACKGROUND_ALPHA, 0.0001f)
+    @Test fun noticeOpacityIsEightyPercentAndBlurIsEight() {
+        assertEquals(0.80f, NOTICE_BACKGROUND_ALPHA, 0.0001f)
+        assertEquals(8f, NOTICE_BLUR_LEVEL, 0.0001f)
     }
 }

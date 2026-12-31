@@ -30,10 +30,11 @@ class FrostedGlass(val image: ImageBitmap, val strongImage: ImageBitmap, val not
 
 val LocalFrostedGlass = compositionLocalOf<FrostedGlass?> { null }
 
-// Notice background: total opacity 70%, i.e. transparency 30% (level 3/10).
+// Notice background: total opacity 80%, i.e. transparency 20% (level 2/10).
 // Split the opacity across the white tint and the blurred wallpaper so the
 // underlying live content remains visible instead of being covered by an opaque bitmap.
-internal const val NOTICE_BACKGROUND_ALPHA = 0.70f
+internal const val NOTICE_BACKGROUND_ALPHA = 0.80f
+internal const val NOTICE_BLUR_LEVEL = 8f
 private const val NOTICE_WHITE_TINT_ALPHA = 0.55f
 private const val NOTICE_WALLPAPER_ALPHA =
     (NOTICE_BACKGROUND_ALPHA - NOTICE_WHITE_TINT_ALPHA) / (1f - NOTICE_WHITE_TINT_ALPHA)
@@ -49,7 +50,7 @@ fun rememberFrostedGlass(path: String?, isDark: Boolean, backgroundBlur: Float, 
                 WallpaperImageOptimizer.loadBackdropBitmap(file, level.coerceAtMost(10f))?.asImageBitmap()
             val panel = backgroundBlur + glassBlur * 0.7f
             val normal = if (file.exists()) load(panel) else null
-            normal?.let { Triple(it, load(panel + 4f) ?: it, load(5f) ?: it) }
+            normal?.let { Triple(it, load(panel + 4f) ?: it, load(NOTICE_BLUR_LEVEL) ?: it) }
         }
     }
     // Same scrim as AtmosphericBackdrop, so a panel matches its surroundings.
