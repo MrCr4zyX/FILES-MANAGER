@@ -2,7 +2,6 @@ package com.example.nextgen
 
 import java.io.File
 import java.io.RandomAccessFile
-import java.io.FileOutputStream
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -141,32 +140,13 @@ class LocalCopyRecovery(private val journal: TransferJournal) {
             check(source.length() == task.size && source.lastModified() == task.modified && temp.length() == task.size)
             journal.save(task.copy(bytes = bytes, state = "PUBLISHING"))
             currentCoroutineContext().ensureActive(); checkpoint()
-            // A hard link is atomic where supported. FAT/emulated storage may reject it;
-            // exclusive creation + streaming is the non-atomic fallback, never overwrite.
+            // Verify all bytes before publication. A same-directory rename avoids
+            // leaving a partial final file when a process is killed during publication.
+            SafeFileEngine.verifySameTree(source, temp)
             val linked = runCatching {
                 android.system.Os.link(temp.absolutePath, destination.absolutePath)
             }.isSuccess && destination.isFile && destination.length() == task.size
-            if (!linked) {
-                check(destination.createNewFile()) { "Đích đã tồn tại; không ghi đè." }
-                try {
-                    temp.inputStream().use { input ->
-                        FileOutputStream(destination).use { output ->
-                            val buffer = ByteArray(128 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive(); checkpoint()
-                                val n = input.read(buffer); if (n < 0) break
-                                output.write(buffer, 0, n)
-                            }
-                            output.fd.sync()
-                        }
-                    }
-                    check(destination.length() == task.size)
-                } catch (t: Throwable) {
-                    // Leave ambiguous final files untouched if deletion fails; do not retry over them.
-                    destination.delete()
-                    throw t
-                }
-            }
+            if (!linked) SafeFileEngine.publishNew(temp, destination)
             check(destination.isFile && destination.length() == task.size) {
                 "Tệp đích chưa được xuất bản đầy đủ."
             }

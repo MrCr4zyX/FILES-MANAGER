@@ -471,6 +471,9 @@ fun FileManagerApp(
                                         }
                                         SelectionBottomBar(
                                             selectedCount = selectedPaths.size,
+                                            onRestoreTrash = if (activeTab.kind == TabKind.RECYCLE_BIN) {
+                                                { viewModel.restoreSelectedTrash(selectedPaths) }
+                                            } else null,
                                             selectedSingleFile = singleSelectedFile,
                                             canExtract = activeTab.kind in setOf(TabKind.DIRECTORY, TabKind.CATEGORY) &&
                                                 singleSelectedFile?.isZipPreviewable == true && singleSelectedFile.canRead,

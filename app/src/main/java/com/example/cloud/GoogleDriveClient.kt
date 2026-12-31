@@ -359,6 +359,20 @@ class GoogleDriveClient(
                              onProgress: ((Float) -> Unit)? = null): Result<File> =
         downloadFile(accessToken, item, destinationDir, onProgress, null)
 
+    private suspend fun digestFile(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val bytes = ByteArray(128 * 1024)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = input.read(bytes)
+                if (n < 0) break
+                digest.update(bytes, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+
     internal suspend fun downloadFile(
         accessToken: String,
         item: CloudFileItem,
@@ -398,6 +412,23 @@ class GoogleDriveClient(
             val partialFile = checkpoint?.partial ?: File(destinationDir, ".pro_download_${java.util.UUID.randomUUID()}.part")
             var responseMime: String? = null
             check(partialFile.canonicalFile == File(destinationDir.canonicalFile, partialFile.name)) { "Đường dẫn tệp tạm không an toàn." }
+            // A completed publication is journaled BEFORE rename. On restart, prove the
+            // existing file (or complete stage) matches; never allocate a duplicate name.
+            checkpoint?.loadPublication?.invoke()?.let { saved ->
+                check(saved.file.parentFile?.canonicalFile == destinationDir.canonicalFile &&
+                    saved.file.canonicalFile == File(destinationDir.canonicalFile, saved.file.name)) {
+                    "Đích tải cũ không còn khả dụng. Hãy kiểm tra hàng đợi."
+                }
+                val candidate = if (saved.file.exists()) saved.file else partialFile
+                check(candidate.isFile && candidate.length() == saved.size && digestFile(candidate) == saved.sha256) {
+                    "Không thể xác minh bản tải trước. Hãy kiểm tra tệp, rồi bỏ hàng đợi nếu muốn tải lại."
+                }
+                if (candidate == partialFile) {
+                    check(!saved.file.exists() && partialFile.renameTo(saved.file)) { "Không thể hoàn tất bản tải trước." }
+                }
+                onProgress?.invoke(1f)
+                return@runCatching saved.file
+            }
             val retained = checkpoint?.load?.invoke()
             var validator: String? = retained?.first
             var expectedTotal: Long? = retained?.second
@@ -407,6 +438,8 @@ class GoogleDriveClient(
                 expectedTotal = null
             }
             var published = false
+            var preparedPublication = false
+            var finalFile = targetFile
             try {
                 var attempt = 0
                 while (true) {
@@ -465,7 +498,8 @@ class GoogleDriveClient(
                             var copied = if (append) offset else 0L
                             var lastProgress = 0L
                             body.byteStream().use { input ->
-                                BufferedOutputStream(FileOutputStream(partialFile, append), 64 * 1024).use { out ->
+                                val fileOut = FileOutputStream(partialFile, append)
+                                BufferedOutputStream(fileOut, 64 * 1024).use { out ->
                                     val buf = ByteArray(64 * 1024)
                                     while (true) {
                                         currentCoroutineContext().ensureActive()
@@ -480,6 +514,8 @@ class GoogleDriveClient(
                                             onProgress?.invoke((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
                                         }
                                     }
+                                    out.flush()
+                                    fileOut.fd.sync()
                                 }
                             }
                             if (expectedTotal != null && copied != expectedTotal)
@@ -501,38 +537,23 @@ class GoogleDriveClient(
                     }
                 }
                 currentCoroutineContext().ensureActive()
-                check(!targetFile.exists() && partialFile.renameTo(targetFile)) { "Không thể hoàn tất tệp tải xuống." }
+                if (exportSpec == null) {
+                    val realMime = com.example.util.MediaStoreSync.resolveRealMimeType(
+                        partialFile, hintMimeType = responseMime ?: effectiveMime)
+                    val finalName = com.example.util.MediaStoreSync.ensureFileNameHasExtension(targetFile.name, realMime)
+                    if (finalName != targetFile.name) finalFile = resolveUniqueLocalFile(destinationDir, finalName)
+                }
+                checkpoint?.let {
+                    it.savePublication(DrivePublication(finalFile, partialFile.length(), digestFile(partialFile)))
+                    preparedPublication = true
+                }
+                check(!finalFile.exists() && partialFile.renameTo(finalFile)) { "Không thể hoàn tất tệp tải xuống." }
                 published = true
             } finally {
-                if (published || checkpoint == null || validator == null || !partialFile.isFile) {
+                if (published || (!preparedPublication && (checkpoint == null || validator == null || !partialFile.isFile))) {
                     partialFile.delete()
                     checkpoint?.save?.invoke(null, null)
                 }
-            }
-            val finalFile = if (exportSpec == null) {
-                val realMime = com.example.util.MediaStoreSync.resolveRealMimeType(
-                    targetFile,
-                    hintMimeType = responseMime ?: effectiveMime
-                )
-                val finalName = com.example.util.MediaStoreSync.ensureFileNameHasExtension(targetFile.name, realMime)
-                if (finalName != targetFile.name) {
-                    val renamed = resolveUniqueLocalFile(destinationDir, finalName)
-                    if (targetFile.renameTo(renamed)) {
-                        com.example.util.MediaStoreSync.logD(
-                            "[DRIVE_SYNC] Post-download appended extension: ${targetFile.name} -> ${renamed.name} mime=$realMime"
-                        )
-                        renamed
-                    } else {
-                        com.example.util.MediaStoreSync.logW(
-                            "[DRIVE_SYNC] Post-download rename failed: ${targetFile.name} -> ${renamed.name} mime=$realMime"
-                        )
-                        targetFile
-                    }
-                } else {
-                    targetFile
-                }
-            } else {
-                targetFile
             }
             onProgress?.invoke(1f)
             finalFile
@@ -540,11 +561,12 @@ class GoogleDriveClient(
     }
 
     /** Public media is written directly to MediaStore, without an intermediate download file. */
-    suspend fun downloadPublicMedia(
+    internal suspend fun downloadPublicMedia(
         context: android.content.Context,
         accessToken: String,
         item: CloudFileItem,
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)? = null,
+        checkpoint: DriveMediaCheckpoint? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(android.os.Build.VERSION.SDK_INT >= 29)
@@ -557,6 +579,33 @@ class GoogleDriveClient(
             val request = Request.Builder().url(url)
                 .header("Authorization", "Bearer $accessToken").get().build()
             val resolver = context.contentResolver
+            @Suppress("DEPRECATION")
+            fun mediaPath(uri: android.net.Uri): File? =
+                resolver.query(uri, arrayOf(android.provider.MediaStore.MediaColumns.DATA), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0)?.let(::File) else null }
+            checkpoint?.load?.invoke()?.let { previous ->
+                val pending = resolver.query(previous.uri, arrayOf(android.provider.MediaStore.MediaColumns.IS_PENDING),
+                    null, null, null)?.use { if (it.moveToFirst()) it.getInt(0) else null }
+                if (previous.size >= 0L) {
+                    // A ready/published MediaStore row is already the download.
+                    check(pending != null) { "Không tìm thấy media đã tải trước; kiểm tra hàng đợi." }
+                    if (pending == 1) {
+                        val candidate = checkNotNull(mediaPath(previous.uri))
+                        check(candidate.isFile && candidate.length() == previous.size) { "Media tạm chưa hoàn chỉnh." }
+                        check(resolver.update(previous.uri, android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                        }, null, null) > 0)
+                    }
+                    val existing = checkNotNull(mediaPath(previous.uri))
+                    check(existing.isFile && existing.length() == previous.size) { "Media đã tải không còn khớp." }
+                    onProgress?.invoke(1f)
+                    return@runCatching existing
+                }
+                // A known incomplete, still-pending row can be restarted; never delete a published row.
+                check(pending == null || pending == 1) { "Media đã xuất bản nhưng chưa xác minh; kiểm tra thủ công." }
+                if (pending == 1) check(resolver.delete(previous.uri, null, null) > 0)
+                checkpoint?.save?.invoke(null)
+            }
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throwForHttpError(response.code, response.body?.string().orEmpty(), "Tải media thất bại")
                 val body = response.body ?: error("Không nhận được dữ liệu.")
@@ -591,7 +640,10 @@ class GoogleDriveClient(
                         put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
                     }
                     val uri = resolver.insert(collection, values) ?: error("Không tạo được mục MediaStore.")
+                    var ready = false
+                    var published = false
                     try {
+                        checkpoint?.save?.invoke(DriveMediaPublication(uri, -1L))
                         val size = body.contentLength()
                         val buffer = ByteArray(128 * 1024)
                         var copied = 0L
@@ -607,9 +659,12 @@ class GoogleDriveClient(
                         } ?: error("Không mở được luồng ghi MediaStore.")
                         check(copied > 0 && (size < 0 || copied == size)) { "Dữ liệu tải không đầy đủ." }
                         currentCoroutineContext().ensureActive()
+                        checkpoint?.save?.invoke(DriveMediaPublication(uri, copied))
+                        ready = checkpoint != null
                         check(resolver.update(uri, android.content.ContentValues().apply {
                             put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
                         }, null, null) > 0) { "Không thể hoàn tất MediaStore." }
+                        published = true
                         // The existing file manager uses paths; obtain the real path instead of
                         // guessing the name, since MediaStore may suffix duplicates.
                         @Suppress("DEPRECATION")
@@ -621,7 +676,10 @@ class GoogleDriveClient(
                         onProgress?.invoke(1f)
                         result
                     } catch (t: Throwable) {
-                        runCatching { resolver.delete(uri, null, null) }
+                        if (!ready && !published) {
+                            val removed = runCatching { resolver.delete(uri, null, null) > 0 }.getOrDefault(false)
+                            if (removed) runCatching { checkpoint?.save?.invoke(null) }
+                        }
                         throw t
                     }
                 }

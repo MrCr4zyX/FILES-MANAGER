@@ -677,7 +677,7 @@ internal fun TabFileBrowserContent(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Đã tải ${visibleItems.size}/$directoryTotal", modifier = Modifier.weight(1f))
                     TextButton(enabled = !tab.isLoading, onClick = { onLoadDirectoryPage(false) }) { Text("Tải thêm") }
-                    TextButton(enabled = !tab.isLoading, onClick = { onLoadDirectoryPage(true) }) { Text("Tất cả") }
+                    TextButton(enabled = !tab.isLoading, onClick = { onLoadDirectoryPage(true) }) { Text(if (directoryTotal - visibleItems.size > 3_000) "Tải 3.000" else "Tất cả") }
                 }
                 if (isSelectionMode) {
                     Text(

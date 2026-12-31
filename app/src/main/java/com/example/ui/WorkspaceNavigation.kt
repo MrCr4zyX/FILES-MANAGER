@@ -522,7 +522,8 @@ internal fun SelectionBottomBar(
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onDetails: () -> Unit,
-    onToggleFavorite: () -> Unit
+    onToggleFavorite: () -> Unit,
+    onRestoreTrash: (() -> Unit)? = null
 ) {
     val hasSelection = selectedCount > 0
     Row(
@@ -532,6 +533,15 @@ internal fun SelectionBottomBar(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (onRestoreTrash != null) {
+            BottomActionButton(
+                icon = Icons.Filled.Refresh,
+                label = "Khôi phục",
+                enabled = hasSelection,
+                onClick = onRestoreTrash,
+                modifier = Modifier.weight(1f).testTag("selection_restore_trash")
+            )
+        } else {
         BottomActionButton(
             icon = Icons.Filled.ContentCopy,
             label = stringResource(R.string.action_copy),
@@ -541,6 +551,7 @@ internal fun SelectionBottomBar(
                 .weight(1f)
                 .testTag("selection_copy_button")
         )
+        }
         BottomActionButton(
             icon = Icons.AutoMirrored.Filled.DriveFileMove,
             label = stringResource(R.string.action_move),
@@ -559,14 +570,14 @@ internal fun SelectionBottomBar(
                 .weight(1f)
                 .testTag("selection_delete_button")
         )
-        if (canExtract && selectedSingleFile != null) {
+        if (onRestoreTrash == null && canExtract && selectedSingleFile != null) {
             BottomActionButton(
                 icon = Icons.Filled.Unarchive,
                 label = "Giải nén",
                 onClick = { onExtract(selectedSingleFile) },
                 modifier = Modifier.weight(1f).testTag("selection_extract_button")
             )
-        } else if (selectedCount == 1) {
+        } else if (onRestoreTrash == null && selectedCount == 1) {
             BottomActionButton(
                 icon = Icons.Filled.DriveFileRenameOutline,
                 label = stringResource(R.string.action_rename),
@@ -575,7 +586,7 @@ internal fun SelectionBottomBar(
                     .weight(1f)
                     .testTag("selection_rename_button")
             )
-        } else if (selectedCount >= 2) {
+        } else if (onRestoreTrash == null && selectedCount >= 2) {
             BottomActionButton(
                 icon = Icons.Filled.DriveFileRenameOutline,
                 label = "Đổi tên loạt",

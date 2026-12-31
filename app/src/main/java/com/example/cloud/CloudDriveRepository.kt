@@ -3,6 +3,8 @@ package com.example.cloud
 import android.content.Context
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -166,10 +168,14 @@ class CloudDriveRepository(context: Context) {
             destinationDir.name == "PRO_Files_Cloud" &&
             destinationDir.parentFile?.name.orEmpty() in setOf("Pictures", "Movies", "Music") &&
             (mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/"))
-        if (publicMedia) googleDriveClient.downloadPublicMedia(appContext, token, item, onProgress)
+        val queue = DriveQueueStore(appContext)
+        val destination = withContext(Dispatchers.IO) { queue.resolveDestination(account.id, item.id, destinationDir, publicMedia) }
+        if (destination.publicMedia) googleDriveClient.downloadPublicMedia(appContext, token, item, onProgress,
+            queue.mediaCheckpoint(account.id, item.id))
         else {
             // Ordinary downloads retry inside the client, with checked Range and strong ETag.
-            googleDriveClient.downloadFile(token, item, destinationDir, onProgress, DriveQueueStore(appContext).checkpoint(account.id, item.id, destinationDir))
+            googleDriveClient.downloadFile(token, item, destination.directory, onProgress,
+                queue.checkpoint(account.id, item.id, destination.directory))
         }
     }
 

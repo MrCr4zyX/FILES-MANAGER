@@ -266,6 +266,12 @@ class FileManagerViewModel(
 
     private val tabJobs = mutableMapOf<String, Job>()
     private val directorySnapshots = mutableMapOf<String, DirectoryPageEngine.Snapshot>()
+    override fun onCleared() {
+        directorySnapshots.values.forEach { it.close() }
+        directorySnapshots.clear()
+        super.onCleared()
+    }
+
     private val tabLoadVersions = mutableMapOf<String, Long>()
     private var searchJob: Job? = null
     private var searchVersion: Long = 0L
@@ -379,6 +385,11 @@ class FileManagerViewModel(
 
     init {
         observePreferences()
+        viewModelScope.launch {
+            runCatching { fileRepository.recoverInterruptedSwaps() }.onSuccess { pending ->
+                if (pending > 0) emitMessage("Có $pending bản sao lưu ghi đè cần kiểm tra (tệp .tmp_old_). Dữ liệu được giữ nguyên.")
+            }
+        }
         viewModelScope.launch {
             var seenRunning = false
             LocalTransferController.state.collect { state ->
@@ -2636,7 +2647,9 @@ class FileManagerViewModel(
         val undo = _undoDelete.value ?: return
         _undoDelete.value = null
         viewModelScope.launch {
-            val restored = fileRepository.restoreFromTrash(undo.moves)
+            val restored = try { fileRepository.restoreFromTrash(undo.moves) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { emitMessage("Không thể khôi phục. Tệp còn trong Thùng rác."); 0 }
             reloadAllContentTabs()
             refreshStorageAndCounts()
             refreshAnalyzerOverviewInBackground()
@@ -2647,11 +2660,29 @@ class FileManagerViewModel(
         }
     }
 
+    fun restoreSelectedTrash(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        val tabId = _uiState.value.activeTab.id
+        viewModelScope.launch {
+            val count = try { fileRepository.restoreTrashPaths(paths) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { 0 }
+            if (_uiState.value.activeTab.id == tabId) clearSelection()
+            reloadAllContentTabs()
+            refreshStorageAndCounts()
+            refreshAnalyzerOverviewInBackground()
+            emitMessage(if (count == paths.size) "Đã khôi phục $count mục."
+                else "Đã khôi phục $count/${paths.size} mục. Các mục chưa khôi phục có thể trùng tên, mất đường dẫn gốc hoặc không có quyền ghi.")
+        }
+    }
+
     fun deletePaths(paths: Collection<String>, permanent: Boolean) {
         if (paths.isEmpty()) return
+        val deletingTab = _uiState.value.activeTab
+        val isPermanentDelete = permanent || deletingTab.kind == TabKind.RECYCLE_BIN
         viewModelScope.launch {
             val moved = mutableListOf<Pair<String, String>>()
-            val result = if (permanent || _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN) {
+            val result = if (isPermanentDelete) {
                 fileRepository.deleteFilesPermanently(paths)
             } else {
                 fileRepository.moveToTrash(paths) { from, to -> moved.add(from to to) }
@@ -2660,7 +2691,6 @@ class FileManagerViewModel(
                 onSuccess = { count ->
                     // A batch can partially fail. Remove only paths that truly disappeared.
                     val deletedSet = withContext(Dispatchers.IO) { paths.filterNot { File(it).exists() }.toSet() }
-                    val isPermanentDelete = permanent || _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN
                     preferencesRepository.removeFavorites(deletedSet)
                     preferencesRepository.removeRecentFiles(deletedSet)
                     recentFilesJob?.cancel()
@@ -2699,7 +2729,7 @@ class FileManagerViewModel(
                         recordedPaths = currentPrefs.recentFilePaths.filterNot { it in deletedSet },
                         historyCleared = currentPrefs.recentHistoryCleared
                     )
-                    clearSelection()
+                    if (_uiState.value.activeTab.id == deletingTab.id) clearSelection()
                     reloadAllContentTabs()
                     refreshStorageAndCounts()
                     refreshAnalyzerOverviewInBackground()
@@ -2712,7 +2742,10 @@ class FileManagerViewModel(
                     else _undoDelete.value = UndoDelete(System.nanoTime(), moved.toList())
                 },
                 onFailure = { error ->
-                    emitMessage(error.message ?: "Xóa thất bại.")
+                    if (moved.isNotEmpty()) _undoDelete.value = UndoDelete(System.nanoTime(), moved.toList())
+                    reloadAllContentTabs()
+                    refreshStorageAndCounts()
+                    emitMessage(error.message ?: "Xóa thất bại; kiểm tra các mục đã chuyển.")
                 }
             )
         }
@@ -3144,7 +3177,7 @@ class FileManagerViewModel(
             updateTab(tabId) { it.copy(isLoading = true, errorMessage = null) }
             try {
                 val page = fileRepository.readDirectoryPage(snapshot, start,
-                    if (all) total - start else DirectoryPageEngine.PAGE_SIZE)
+                    if (all) minOf(total - start, 3_000) else DirectoryPageEngine.PAGE_SIZE)
                 if (tabLoadVersions[tabId] != version || directorySnapshots[tabId] !== snapshot) return@launch
                 updateTab(tabId) { current ->
                     if (current.currentPath != tab.currentPath || current.isSearchActive) current
@@ -3184,14 +3217,20 @@ class FileManagerViewModel(
             val prefs = _uiState.value.preferences
             directorySnapshots.remove(tabId)?.close()
             if (requestedKind == TabKind.DIRECTORY && !tab.isSearchActive) {
+                var opened: DirectoryPageEngine.Snapshot? = null
+                var transferred = false
                 try {
                     val snapshot = fileRepository.openDirectorySnapshot(File(requestedPath),
                         prefs.showHiddenFiles, prefs.sortOption, prefs.sortDirection, forceRefresh)
+                    opened = snapshot
                     val items = fileRepository.readDirectoryPage(snapshot, 0, DirectoryPageEngine.PAGE_SIZE)
                     if (tabLoadVersions[tabId] != requestVersion) return@launch
                     val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return@launch
                     if (current.currentPath != requestedPath || current.isSearchActive) return@launch
-                    if (snapshot.total > items.size) directorySnapshots[tabId] = snapshot else snapshot.close()
+                    if (snapshot.total > items.size) {
+                        directorySnapshots[tabId] = snapshot
+                        transferred = true
+                    }
                     updateTab(tabId) { it.copy(items = items, directoryPageTotal = snapshot.total,
                         isLoading = false, errorMessage = null) }
                     if (_uiState.value.activeTab.id == tabId) {
@@ -3208,6 +3247,8 @@ class FileManagerViewModel(
                         it.copy(items = emptyList(), directoryPageTotal = null, isLoading = false,
                             errorMessage = e.message ?: "Không thể tải thư mục.")
                     }
+                } finally {
+                    if (!transferred) opened?.close()
                 }
                 return@launch
             }

@@ -39,6 +39,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.example.nextgen.SafeFileEngine
+import com.example.nextgen.SwapJournal
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -59,6 +64,24 @@ class FileRepository internal constructor(
         outputStreamOpener = { it.outputStream() },
         moveRenamer = { src, dst -> src.renameTo(dst) }
     )
+
+    private val trashJournal by lazy { TrashJournal(context) }
+    private val swapJournal by lazy { SwapJournal(File(context.filesDir, "safe_swaps_v29")) }
+    private val mutationMutex = Mutex()
+
+    suspend fun recoverInterruptedSwaps(): Int = withContext(Dispatchers.IO) {
+        mutationMutex.withLock {
+            val restored = mutableListOf<File>()
+            val unresolved = swapJournal.recover { restored.add(it) }
+            restored.forEach { file ->
+                DirectoryCache.invalidateSubtree(file.absolutePath)
+                FileHashCache.invalidateSubtree(file.absolutePath)
+                file.parentFile?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
+                MediaMutationSync.changed(context, file)
+            }
+            unresolved
+        }
+    }
 
     private val duplicateAndJunkScanner by lazy {
         DuplicateAndJunkScanner(
@@ -783,11 +806,21 @@ class FileRepository internal constructor(
     internal suspend fun openDirectorySnapshot(
         directory: File, showHidden: Boolean, sortOption: SortOption, sortDirection: SortDirection,
         forceRefresh: Boolean = false
-    ): DirectoryPageEngine.Snapshot = withContext(Dispatchers.IO) {
-        if (com.example.util.MediaStoreSync.isInAppPrivateStorage(context, directory)) {
-            DirectoryPageEngine.scan(directory, showHidden, sortOption, sortDirection, forceRefresh, allowCache = false)
-        } else {
-            DirectoryPageEngine.scanAdaptive(context.cacheDir, directory, showHidden, sortOption, sortDirection)
+    ): DirectoryPageEngine.Snapshot {
+        var created: DirectoryPageEngine.Snapshot? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                val snapshot = if (com.example.util.MediaStoreSync.isInAppPrivateStorage(context, directory)) {
+                    DirectoryPageEngine.scan(directory, showHidden, sortOption, sortDirection, forceRefresh, allowCache = false)
+                } else {
+                    DirectoryPageEngine.scanAdaptive(context.cacheDir, directory, showHidden, sortOption, sortDirection, forceRefresh)
+                }
+                created = snapshot
+                snapshot
+            }
+        } catch (t: Throwable) {
+            withContext(NonCancellable + Dispatchers.IO) { created?.close() }
+            throw t
         }
     }
 
@@ -1337,100 +1370,124 @@ class FileRepository internal constructor(
         paths: Collection<String>,
         onMoved: (original: String, trashed: String) -> Unit = { _, _ -> }
     ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            val trashDir = getTrashDirectory()
-            var movedCount = 0
-            val affectedParents = LinkedHashMap<String, Pair<File, Long>>()
-            for (path in paths) {
+        mutationMutex.withLock {
+            runCatching {
+                val trashDir = getTrashDirectory().canonicalFile
+                var movedCount = 0
+                for (path in paths.distinct()) {
+                    currentCoroutineContext().ensureActive()
+                    val source = File(path)
+                    if (!source.exists()) continue
+                    // Never interpret a prefix match as permission to delete permanently.
+                    SafeFileEngine.requirePlain(source)
+                    require(source.canonicalFile != trashDir && !SafeFileEngine.isInside(source, trashDir) &&
+                        !SafeFileEngine.isInside(trashDir, source)) { "Không thể chuyển Thùng rác vào chính nó." }
+                    val original = source.absoluteFile
+                    val oldMedia = MediaMutationSync.capture(context, original)
+                    val target = resolveUniqueTarget(trashDir, original.name)
+                    trashJournal.prepare(original, target)
+                    val stage = File(trashDir.parentFile, ".trash_stage_${UUID.randomUUID()}")
+                    try {
+                        if (!target.exists() && original.renameTo(target)) {
+                            // Same-volume atomic rename.
+                        } else {
+                            SafeFileEngine.copyVerified(original, stage)
+                            trashJournal.updateIdentity(target, stage)
+                            SafeFileEngine.publishNew(stage, target)
+                            // Entire verified copy is already in trash. Do not abandon its journal on a partial delete.
+                            SafeFileEngine.verifySameTree(original, target)
+                            check(original.deleteRecursively()) { "Đã lưu bản sao trong Thùng rác nhưng chưa xóa hết nguồn." }
+                        }
+                        movedCount++
+                        onMoved(path, target.absolutePath)
+                    } finally {
+                        if (stage.exists()) stage.deleteRecursively()
+                        if (!target.exists()) trashJournal.remove(target)
+                        DirectoryCache.invalidateSubtree(original.absolutePath)
+                        original.parentFile?.let { DirectoryCache.invalidateDirectory(it.absolutePath) }
+                        DirectoryCache.invalidateDirectory(trashDir.absolutePath)
+                        FileHashCache.invalidateSubtree(original.absolutePath)
+                    }
+                    // Secondary metadata failure must not erase a successful move or undo record.
+                    try {
+                        MediaMutationSync.notify(context, oldMedia)
+                        fileIndexRepository.removeSubtree(original.absolutePath)
+                        original.parentFile?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                }
+                check(movedCount > 0 || paths.isEmpty()) { "Không thể chuyển vào Thùng rác. Kiểm tra quyền ghi." }
+                movedCount
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+    }
+
+    /** Restore only a recorded TOP-LEVEL trash item. Never overwrite another file. */
+    suspend fun restoreTrashPaths(paths: Collection<String>): Int = withContext(Dispatchers.IO) {
+        mutationMutex.withLock {
+            var restored = 0
+            val trash = getTrashDirectory().canonicalFile
+            for (path in paths.distinct()) {
                 currentCoroutineContext().ensureActive()
                 val source = File(path)
-                if (!source.exists()) continue
-                val oldMedia = MediaMutationSync.capture(context, source)
-                val parentDir = source.parentFile
-                val parentMtimeBefore = parentDir?.lastModified() ?: 0L
-                if (source.canonicalPath.startsWith(trashDir.canonicalPath)) {
-                    if (source.deleteRecursively()) {
-                        movedCount++
-                        MediaMutationSync.notify(context, oldMedia)
-                        DirectoryCache.invalidateSubtree(source.absolutePath)
-                        FileHashCache.invalidateSubtree(source.absolutePath)
-                        fileIndexRepository.removeSubtree(source.absolutePath)
+                if (!source.exists() || source.parentFile?.canonicalFile != trash) continue
+                if (runCatching { SafeFileEngine.requirePlain(source) }.isFailure) continue
+                val original = trashJournal.lookup(source) ?: continue
+                val target = File(original)
+                val parent = target.parentFile ?: continue
+                if (target.exists() || runCatching { SafeFileEngine.requirePlain(target) }.isFailure ||
+                    (!parent.isDirectory && !parent.mkdirs())) continue
+                val stage = File(parent, ".restore_stage_${UUID.randomUUID()}")
+                try {
+                    SafeFileEngine.requirePlain(target)
+                    require(!SafeFileEngine.isInside(target, trash) && target != trash)
+                    if (!source.renameTo(target)) {
+                        SafeFileEngine.copyVerified(source, stage)
+                        SafeFileEngine.publishNew(stage, target)
+                        SafeFileEngine.verifySameTree(source, target)
+                        check(source.deleteRecursively()) { "Bản khôi phục đã lưu; vẫn còn dữ liệu trong Thùng rác." }
                     }
-                    continue
-                }
-                val target = resolveUniqueTarget(trashDir, source.name)
-                if (source.renameTo(target)) {
-                    movedCount++
-                        MediaMutationSync.notify(context, oldMedia)
+                    restored++
+                    trashJournal.remove(source)
                     DirectoryCache.invalidateSubtree(source.absolutePath)
-                    DirectoryCache.invalidateDirectory(trashDir.absolutePath)
-                    FileHashCache.invalidateSubtree(source.absolutePath)
-                    fileIndexRepository.removeSubtree(source.absolutePath)
-                    onMoved(path, target.absolutePath)
-                    parentDir?.let { affectedParents.putIfAbsent(it.absolutePath, it to parentMtimeBefore) }
-                } else {
-                    val copied = if (source.isDirectory) {
-                        source.copyRecursively(target, overwrite = false)
-                    } else {
-                        runCatching { source.copyTo(target, overwrite = false); true }.getOrDefault(false)
-                    }
-                    if (copied && source.deleteRecursively()) {
-                        movedCount++
-                        MediaMutationSync.notify(context, oldMedia)
-                        DirectoryCache.invalidateSubtree(source.absolutePath)
-                        DirectoryCache.invalidateDirectory(trashDir.absolutePath)
-                        FileHashCache.invalidateSubtree(source.absolutePath)
-                        fileIndexRepository.removeSubtree(source.absolutePath)
-                        onMoved(path, target.absolutePath)
-                        parentDir?.let { affectedParents.putIfAbsent(it.absolutePath, it to parentMtimeBefore) }
-                    }
+                    DirectoryCache.invalidateDirectory(trash.absolutePath)
+                    DirectoryCache.invalidateDirectory(parent.absolutePath)
+                    FileHashCache.invalidateSubtree(target.absolutePath)
+                    fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, null)
+                    android.media.MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+                } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                    // A conflicting target or unavailable storage is left untouched for manual resolution.
+                } finally {
+                    if (stage.exists()) stage.deleteRecursively()
                 }
             }
-            affectedParents.values.forEach { (parent, mtimeBefore) ->
-                fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, mtimeBefore)
-            }
-            if (movedCount == 0 && paths.isNotEmpty()) {
-                throw IllegalStateException("Không thể chuyển vào Thùng rác. Kiểm tra quyền ghi.")
-            }
-            movedCount
-        }.onFailure { if (it is CancellationException) throw it }
+            restored
+        }
     }
 
-    /** Put items back where they were. Existing files are never overwritten. */
-    suspend fun restoreFromTrash(moves: List<Pair<String, String>>): Int = withContext(Dispatchers.IO) {
-        var restored = 0
-        for ((original, trashed) in moves.asReversed()) {
-            currentCoroutineContext().ensureActive()
-            val source = File(trashed)
-            val target = File(original)
-            val parent = target.parentFile ?: continue
-            if (!source.exists() || target.exists() || (!parent.isDirectory && !parent.mkdirs())) continue
-            val ok = source.renameTo(target) || runCatching {
-                source.copyRecursively(target, overwrite = false) && source.deleteRecursively()
-            }.getOrDefault(false)
-            if (!ok) continue
-            restored++
-            DirectoryCache.invalidateSubtree(source.absolutePath)
-            DirectoryCache.invalidateDirectory(parent.absolutePath)
-            FileHashCache.invalidateSubtree(target.absolutePath)
-            // A null stamp marks the search index incomplete, so it is rebuilt with the restored item.
-            fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, null)
-            android.media.MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
-        }
-        restored
-    }
+    suspend fun restoreFromTrash(moves: List<Pair<String, String>>): Int =
+        restoreTrashPaths(moves.asReversed().map { it.second })
 
     suspend fun deleteFilesPermanently(paths: Collection<String>): Result<Int> = withContext(Dispatchers.IO) {
+        mutationMutex.withLock {
         runCatching {
             var deletedCount = 0
             val affectedParents = LinkedHashMap<String, Pair<File, Long>>()
             for (path in paths) {
                 currentCoroutineContext().ensureActive()
                 val target = File(path)
+                require(target.parentFile != null && target.canonicalFile != getPrimaryRoot().canonicalFile &&
+                    target.canonicalFile != getPersonalSpaceRoot().canonicalFile &&
+                    target.canonicalFile != getTrashDirectory().canonicalFile) { "Không thể xóa thư mục gốc." }
                 val parentDir = target.parentFile
                 val parentMtimeBefore = parentDir?.lastModified() ?: 0L
                 val oldMedia = MediaMutationSync.capture(context, target)
-                if (target.exists() && target.deleteRecursively()) {
+                if (target.exists()) SafeFileEngine.validateTree(target)
+                val deleted = target.exists() && target.deleteRecursively()
+                DirectoryCache.invalidateSubtree(target.absolutePath)
+                FileHashCache.invalidateSubtree(target.absolutePath)
+                if (target.exists()) parentDir?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
+                if (deleted) {
+                    if (target.parentFile?.canonicalFile == getTrashDirectory().canonicalFile) trashJournal.remove(target.absoluteFile)
                     MediaMutationSync.notify(context, oldMedia)
                     deletedCount++
                     DirectoryCache.invalidateSubtree(target.absolutePath)
@@ -1447,18 +1504,24 @@ class FileRepository internal constructor(
             }
             deletedCount
         }.onFailure { if (it is CancellationException) throw it }
+        }
     }
 
     suspend fun emptyTrash(): Result<Int> = withContext(Dispatchers.IO) {
+        mutationMutex.withLock {
         runCatching {
             val trashDir = getTrashDirectory()
             val items = trashDir.listFiles()?.toList().orEmpty()
             var deleted = 0
             for (item in items) {
-                if (item.deleteRecursively()) deleted++
+                currentCoroutineContext().ensureActive()
+                SafeFileEngine.validateTree(item)
+                if (item.deleteRecursively()) { trashJournal.remove(item.absoluteFile); deleted++ }
             }
             DirectoryCache.invalidateSubtree(trashDir.absolutePath)
+            check(items.isEmpty() || deleted > 0) { "Không thể dọn Thùng rác." }
             deleted
+        }.onFailure { if (it is CancellationException) throw it }
         }
     }
 
@@ -1514,6 +1577,7 @@ class FileRepository internal constructor(
         checkpoint: suspend () -> Unit = {},
         onProgress: ((FileOperationProgress) -> Unit)? = null
     ): Result<PasteExecutionResult> = withContext(Dispatchers.IO) {
+        mutationMutex.withLock {
         runCatching {
             require(destinationDir.exists() && destinationDir.isDirectory) {
                 "Thư mục đích không hợp lệ."
@@ -1529,6 +1593,7 @@ class FileRepository internal constructor(
                 currentCoroutineContext().ensureActive()
                 checkpoint()
                 if (!file.exists()) return
+                SafeFileEngine.requirePlain(file)
                 if (file.isDirectory) {
                     val children = directoryLister(file)
                         ?: throw IllegalStateException("Không thể đọc thư mục \"${file.name}\".")
@@ -1590,8 +1655,10 @@ class FileRepository internal constructor(
                 try {
                     inputStreamOpener(srcFile).use { rawIn ->
                         val input = BufferedInputStream(rawIn, buffer.size)
-                        createdFile = !existedBefore
-                        BufferedOutputStream(outputStreamOpener(dstFile), buffer.size).use { output ->
+                        check(!existedBefore && dstFile.createNewFile()) { "Đích tạm đã tồn tại." }
+                        createdFile = true
+                        val rawOut = outputStreamOpener(dstFile)
+                        BufferedOutputStream(rawOut, buffer.size).use { output ->
                             var read: Int
                             while (input.read(buffer).also { read = it } != -1) {
                                 ctx.ensureActive()
@@ -1600,8 +1667,11 @@ class FileRepository internal constructor(
                                 bytesProcessed += read
                                 reportProgress(srcFile.name)
                             }
+                            output.flush()
+                            if (rawOut is java.io.FileOutputStream) rawOut.fd.sync()
                         }
                     }
+                    dstFile.setLastModified(expectedModified)
                     check(dstFile.length() == expectedSize && srcFile.length() == expectedSize &&
                         srcFile.lastModified() == expectedModified) {
                         "Tệp nguồn thay đổi hoặc sao chép không đầy đủ."
@@ -1617,7 +1687,10 @@ class FileRepository internal constructor(
             suspend fun copyRecursivelyStreaming(src: File, dst: File) {
                 ctx.ensureActive()
                 checkpoint()
+                SafeFileEngine.requirePlain(src)
+                require(!dst.exists()) { "Đích tạm đã tồn tại." }
                 if (src.isDirectory) {
+                    val directoryStamp = src.lastModified()
                     val createdDir = if (!dst.exists()) {
                         if (!dst.mkdirs()) {
                             throw IllegalStateException("Không thể tạo thư mục đích \"${dst.name}\".")
@@ -1632,6 +1705,9 @@ class FileRepository internal constructor(
                         for (child in children) {
                             copyRecursivelyStreaming(child, File(dst, child.name))
                         }
+                        check(src.lastModified() == directoryStamp &&
+                            src.list()?.toSet() == children.map { it.name }.toSet()) { "Thư mục nguồn đã thay đổi." }
+                        dst.setLastModified(directoryStamp)
                     } catch (t: Throwable) {
                         if (createdDir) {
                             runCatching { dst.deleteRecursively() }
@@ -1640,23 +1716,6 @@ class FileRepository internal constructor(
                     }
                 } else {
                     copySingleFileStreaming(src, dst)
-                }
-            }
-
-            fun replaceSafelyWithTemp(staging: File, finalTarget: File) {
-                val backup = File(finalTarget.parentFile ?: destinationDir, ".tmp_old_${UUID.randomUUID()}")
-                val hadExisting = finalTarget.exists()
-                if (hadExisting && !finalTarget.renameTo(backup)) {
-                    throw IllegalStateException("Không thể ghi đè \"${finalTarget.name}\".")
-                }
-                if (!staging.renameTo(finalTarget)) {
-                    if (hadExisting && backup.exists()) {
-                        backup.renameTo(finalTarget)
-                    }
-                    throw IllegalStateException("Không thể hoàn tất ghi đè \"${finalTarget.name}\".")
-                }
-                if (hadExisting && backup.exists()) {
-                    backup.deleteRecursively()
                 }
             }
 
@@ -1716,93 +1775,42 @@ class FileRepository internal constructor(
 
                 val oldMedia = if (operation == ClipboardOperation.MOVE) MediaMutationSync.capture(context, source) else emptyList()
                 reportProgress(source.name, force = true)
-                when (operation) {
-                    ClipboardOperation.COPY -> {
-                        if (needsSafeOverwrite) {
-                            val staging = File(destinationDir, ".tmp_paste_${UUID.randomUUID()}")
-                            try {
-                                copyRecursivelyStreaming(source, staging)
-                                replaceSafelyWithTemp(staging, targetFile)
-                            } catch (t: Throwable) {
-                                runCatching { staging.deleteRecursively() }
-                                throw t
-                            }
-                        } else {
-                            val existedBefore = targetFile.exists()
-                            try {
-                                copyRecursivelyStreaming(source, targetFile)
-                            } catch (t: Throwable) {
-                                if (!existedBefore) {
-                                    runCatching { targetFile.deleteRecursively() }
-                                }
-                                throw t
-                            }
-                        }
+                SafeFileEngine.requirePlain(source)
+                SafeFileEngine.requirePlain(targetFile)
+                val sourceParentStamp = source.parentFile?.lastModified() ?: 0L
+                if (operation == ClipboardOperation.MOVE && !needsSafeOverwrite &&
+                    !targetFile.exists() && moveRenamer(source, targetFile)) {
+                    processedCount++
+                    movedSources.add(source)
+                    source.parentFile?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to sourceParentStamp) }
+                    actualTargets.add(targetFile to false)
+                    bytesProcessed += if (targetFile.isDirectory) 0L else targetFile.length()
+                    reportProgress(source.name, force = true)
+                } else {
+                    // All non-atomic paths publish from a private, unique stage. Overwrites have a durable backup journal.
+                    val stage = File(destinationDir, ".tmp_paste_${UUID.randomUUID()}")
+                    val srcParent = source.parentFile
+                    val srcParentMtimeBefore = srcParent?.lastModified() ?: 0L
+                    try {
+                        copyRecursivelyStreaming(source, stage)
+                        // Verify the stage before touching the old destination.
+                        SafeFileEngine.verifySameTree(source, stage)
+                        ctx.ensureActive()
+                        swapJournal.publish(stage, targetFile, needsSafeOverwrite)
                         actualTargets.add(targetFile to needsSafeOverwrite)
-                        processedCount++
-                    }
-
-                    ClipboardOperation.MOVE -> {
-                        val srcParent = source.parentFile
-                        val srcParentMtimeBefore = srcParent?.lastModified() ?: 0L
-                        if (needsSafeOverwrite) {
-                            // Try atomic move via backup swap first when on same filesystem.
-                            val backup = File(destinationDir, ".tmp_old_${UUID.randomUUID()}")
-                            val backedUp = targetFile.renameTo(backup)
-                            if (backedUp && moveRenamer(source, targetFile)) {
-                                backup.deleteRecursively()
-                                bytesProcessed += if (targetFile.isDirectory) 0L else targetFile.length()
-                                processedCount++
-                                movedSources.add(source)
-                                srcParent?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to srcParentMtimeBefore) }
-                                actualTargets.add(targetFile to true)
-                                reportProgress(source.name, force = true)
-                            } else {
-                                if (backedUp && backup.exists() && !targetFile.exists()) {
-                                    backup.renameTo(targetFile)
-                                }
-                                val staging = File(destinationDir, ".tmp_paste_${UUID.randomUUID()}")
-                                try {
-                                    copyRecursivelyStreaming(source, staging)
-                                    replaceSafelyWithTemp(staging, targetFile)
-                                    actualTargets.add(targetFile to true)
-                                    if (source.deleteRecursively()) {
-                                        processedCount++
-                                        movedSources.add(source)
-                                        srcParent?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to srcParentMtimeBefore) }
-                                    }
-                                } catch (t: Throwable) {
-                                    runCatching { staging.deleteRecursively() }
-                                    throw t
-                                }
-                            }
-                        } else {
-                            val movedDirectly = moveRenamer(source, targetFile)
-                            if (movedDirectly) {
-                                bytesProcessed += if (targetFile.isDirectory) 0L else targetFile.length()
-                                processedCount++
-                                movedSources.add(source)
-                                srcParent?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to srcParentMtimeBefore) }
-                                actualTargets.add(targetFile to false)
-                                reportProgress(source.name, force = true)
-                            } else {
-                                val existedBefore = targetFile.exists()
-                                try {
-                                    copyRecursivelyStreaming(source, targetFile)
-                                } catch (t: Throwable) {
-                                    if (!existedBefore) {
-                                        runCatching { targetFile.deleteRecursively() }
-                                    }
-                                    throw t
-                                }
-                                actualTargets.add(targetFile to false)
-                                if (source.deleteRecursively()) {
-                                    processedCount++
-                                    movedSources.add(source)
-                                    srcParent?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to srcParentMtimeBefore) }
-                                }
-                            }
+                        if (operation == ClipboardOperation.MOVE) {
+                            SafeFileEngine.verifySameTree(source, targetFile)
+                            check(source.deleteRecursively()) { "Đã lưu bản sao đích nhưng chưa xóa hết nguồn." }
+                            movedSources.add(source)
+                            srcParent?.let { movedParentMtimesBefore.putIfAbsent(it.absolutePath, it to srcParentMtimeBefore) }
                         }
+                        processedCount++
+                    } finally {
+                        if (stage.exists()) stage.deleteRecursively()
+                        DirectoryCache.invalidateDirectory(destinationDir.absolutePath)
+                        srcParent?.let { DirectoryCache.invalidateDirectory(it.absolutePath) }
+                        FileHashCache.invalidateSubtree(targetFile.absolutePath)
+                        if (!source.exists()) FileHashCache.invalidateSubtree(source.absolutePath)
                     }
                 }
                 if (targetFile.exists()) MediaMutationSync.changed(context, targetFile)
@@ -1850,7 +1858,18 @@ class FileRepository internal constructor(
                 skippedCount = skippedCount,
                 destinationPath = destinationDir.absolutePath
             )
-        }.onFailure { if (it is CancellationException) throw it }
+        }.onFailure { failure ->
+            withContext(NonCancellable + Dispatchers.IO) {
+                // Some earlier items in the batch may already be committed.
+                (listOf(destinationDir) + sourcePaths.mapNotNull { File(it).parentFile }).distinct().forEach {
+                    DirectoryCache.invalidateSubtree(it.absolutePath)
+                    FileHashCache.invalidateSubtree(it.absolutePath)
+                    runCatching { fileIndexRepository.markCoveringRootsIncomplete(it) }
+                }
+            }
+            if (failure is CancellationException) throw failure
+        }
+        }
     }
 
     suspend fun readTextPreview(file: File, maxBytes: Int = 128 * 1024): Result<String> =

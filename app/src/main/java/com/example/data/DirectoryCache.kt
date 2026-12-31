@@ -83,6 +83,7 @@ object DirectoryCache {
     }
 
     fun invalidateDirectory(path: String) {
+        DirectoryPageEngine.invalidate(path)
         val normalized = normalizePath(path)
         synchronized(lock) {
             removeMatchingLocked { key -> key.path == normalized }
@@ -90,6 +91,8 @@ object DirectoryCache {
     }
 
     fun invalidatePathAndParent(path: String) {
+        DirectoryPageEngine.invalidate(path)
+        File(path).parent?.let { DirectoryPageEngine.invalidate(it) }
         val normalized = normalizePath(path)
         val parent = File(normalized).parent?.let(::normalizePath)
         synchronized(lock) {
@@ -100,6 +103,8 @@ object DirectoryCache {
     }
 
     fun invalidateSubtree(path: String) {
+        DirectoryPageEngine.invalidateSubtree(path)
+        File(path).parent?.let { DirectoryPageEngine.invalidate(it) }
         val normalized = normalizePath(path)
         val prefix = "$normalized${File.separator}"
         val parent = File(normalized).parent?.let(::normalizePath)
@@ -113,6 +118,7 @@ object DirectoryCache {
     }
 
     fun trimMemory(aggressive: Boolean) {
+        if (aggressive) DirectoryPageEngine.trimCache()
         synchronized(lock) {
             if (aggressive) {
                 entries.clear()

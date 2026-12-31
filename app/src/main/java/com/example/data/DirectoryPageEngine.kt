@@ -30,12 +30,18 @@ internal object DirectoryPageEngine {
                         val option: SortOption, val direction: SortDirection, val showHidden: Boolean,
                         val databaseFile: File? = null, val indexedTotal: Int = names.size) {
         val total get() = indexedTotal
-        fun close() { databaseFile?.let { android.database.sqlite.SQLiteDatabase.deleteDatabase(it) } }
+        private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun close() { if (closed.compareAndSet(false, true)) databaseFile?.let { release(it) } }
+        fun fork(): Snapshot {
+            databaseFile?.let { retain(it) }
+            return copy()
+        }
         fun isCurrent() = directory.isDirectory && directory.canRead() && directory.lastModified() == stamp
         fun page(offset: Int, count: Int): List<String> {
             val start = offset.coerceIn(0, total)
             val end = (start.toLong() + count.coerceAtLeast(0)).coerceAtMost(total.toLong()).toInt()
             val db = databaseFile ?: return names.subList(start, end)
+            check(!closed.get()) { "Snapshot đã đóng." }
             return android.database.sqlite.SQLiteDatabase.openDatabase(db.path, null,
                 android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { sql ->
                 sql.rawQuery("SELECT name FROM pages WHERE rowid > ? ORDER BY rowid LIMIT ?",
@@ -50,42 +56,98 @@ internal object DirectoryPageEngine {
     private data class CacheKey(val path: String, val hidden: Boolean, val option: SortOption, val direction: SortDirection)
     private data class Cached(val snapshot: Snapshot, val timestamp: Long)
     private val cache = LinkedHashMap<CacheKey, Cached>(8, 0.75f, true)
+    private val diskCache = LinkedHashMap<CacheKey, Cached>(8, 0.75f, true)
+    private val references = HashMap<String, Int>()
+    private const val DISK_TTL_MS = 15_000L
+    private const val MAX_DISK_BYTES = 64L * 1024 * 1024
+
+    private fun retain(file: File) = synchronized(cache) {
+        references[file.absolutePath] = (references[file.absolutePath] ?: 0) + 1
+    }
+    private fun release(file: File) = synchronized(cache) {
+        val count = references[file.absolutePath] ?: return@synchronized
+        if (count <= 1) {
+            references.remove(file.absolutePath)
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
+        } else references[file.absolutePath] = count - 1
+    }
+
+    private fun now() = System.nanoTime() / 1_000_000L
+    private fun evictDiskLocked() {
+        val expired = diskCache.filterValues { now() - it.timestamp > DISK_TTL_MS ||
+            !it.snapshot.isCurrent() }.keys.toList()
+        expired.forEach { diskCache.remove(it)?.snapshot?.close() }
+        while (diskCache.size > 4 || diskCache.values.sumOf { it.snapshot.databaseFile?.length() ?: 0L } > MAX_DISK_BYTES) {
+            val key = diskCache.keys.firstOrNull() ?: break
+            diskCache.remove(key)?.snapshot?.close()
+        }
+    }
     private const val CACHE_TTL_MS = 5_000L
     private const val MAX_CACHED_NAMES = 30_000
 
     fun invalidate(path: String) {
-        synchronized(cache) { cache.keys.removeAll { it.path == path } }
+        synchronized(cache) {
+            cache.keys.removeAll { it.path == path }
+            diskCache.keys.filter { it.path == path }.toList().forEach { diskCache.remove(it)?.snapshot?.close() }
+        }
+    }
+
+    fun invalidateSubtree(path: String) = synchronized(cache) {
+        val prefix = path.trimEnd(File.separatorChar) + File.separator
+        cache.keys.removeAll { it.path == path || it.path.startsWith(prefix) }
+        diskCache.keys.filter { it.path == path || it.path.startsWith(prefix) }.toList()
+            .forEach { diskCache.remove(it)?.snapshot?.close() }
+    }
+
+    fun trimCache() = synchronized(cache) {
+        cache.clear()
+        diskCache.values.forEach { it.snapshot.close() }
+        diskCache.clear()
     }
 
     private data class Key(val name: String, val folder: Boolean, val nameKey: String,
                            val type: String, val value: Long)
 
-    /** Choose the snapshot type by entry count (hidden entries included). Never uses the TTL cache,
-     * so every load still reads the directory again. */
+    /** Reuse a short-lived NAME/TYPE SQLite snapshot only if its directory stamp still matches.
+     * DATE/SIZE always rescan because editing a child need not update the parent mtime. */
     suspend fun scanAdaptive(cache: File, directory: File, showHidden: Boolean,
-                             option: SortOption, direction: SortDirection): Snapshot {
-        // Also runs for small directories, so abandoned snapshots do not wait for a large one.
+                             option: SortOption, direction: SortDirection,
+                             forceRefresh: Boolean = false): Snapshot {
         purgeStaleSnapshots(cache)
+        val key = CacheKey(directory.absolutePath, showHidden, option, direction)
+        val cacheable = option == SortOption.NAME || option == SortOption.TYPE
+        synchronized(this.cache) {
+            evictDiskLocked()
+            if (forceRefresh) diskCache.remove(key)?.snapshot?.close()
+            if (cacheable && !forceRefresh) {
+                val entry = diskCache[key]
+                if (entry != null && entry.snapshot.databaseFile?.isFile == true && entry.snapshot.isCurrent())
+                    return entry.snapshot.fork()
+            }
+        }
         val listing = list(directory)
-        if (listing.names.size <= IN_MEMORY_LIMIT) {
-            return sortInMemory(listing, directory, showHidden, option, direction)
+        if (listing.names.size <= IN_MEMORY_LIMIT) return sortInMemory(listing, directory, showHidden, option, direction)
+        // Do not fall back to an unbounded RAM sort when the disk is full.
+        val snapshot = writeSqlite(listing, cache, directory, showHidden, option, direction)
+        if (cacheable) synchronized(this.cache) {
+            if (snapshot.isCurrent()) {
+                diskCache.remove(key)?.snapshot?.close()
+                diskCache[key] = Cached(snapshot.fork(), now())
+                evictDiskLocked()
+            }
         }
-        return try {
-            writeSqlite(listing, cache, directory, showHidden, option, direction)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // List again: the failure may be that the directory changed during the SQLite pass.
-            sortInMemory(list(directory), directory, showHidden, option, direction)
-        }
+        return snapshot
     }
 
     private fun snapshotDir(cache: File) = File(cache, "directory_pages_v27")
 
     // Abandoned process snapshots are disposable and contain no file contents.
     private fun purgeStaleSnapshots(cache: File) {
-        snapshotDir(cache).listFiles()?.filter { it.name.endsWith(".db") && System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L }
-            ?.forEach { android.database.sqlite.SQLiteDatabase.deleteDatabase(it) }
+        synchronized(this.cache) {
+            snapshotDir(cache).listFiles()?.filter { it.name.endsWith(".db") &&
+                it.absolutePath !in references && System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L }
+                ?.forEach { android.database.sqlite.SQLiteDatabase.deleteDatabase(it) }
+        }
     }
 
     /** Dedicated full-directory snapshot (not the filtered search index). SQLite sorts once,
@@ -101,6 +163,7 @@ internal object DirectoryPageEngine {
         val stamp = listing.stamp
         val dir = snapshotDir(cache).apply { mkdirs() }
         val dbFile = File.createTempFile("page_", ".db", dir)
+        retain(dbFile)
         try {
             val count = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
                 db.execSQL("CREATE TABLE staging (name TEXT NOT NULL, folder INTEGER NOT NULL, name_key BLOB NOT NULL, type_key BLOB NOT NULL, num INTEGER NOT NULL, tie_key BLOB NOT NULL)")
@@ -145,7 +208,7 @@ internal object DirectoryPageEngine {
             }
             return Snapshot(directory, stamp, emptyList(), option, direction, showHidden, dbFile, count)
         } catch (t: Throwable) {
-            android.database.sqlite.SQLiteDatabase.deleteDatabase(dbFile)
+            release(dbFile)
             throw t
         }
     }
