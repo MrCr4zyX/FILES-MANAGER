@@ -50,10 +50,16 @@ object MediaMutationSync {
         return result
     }
 
-    fun notify(context: Context, paths: Collection<String>) {
+    fun notify(context: Context, paths: Collection<String>) = notify(context, paths, null)
+
+    internal fun notify(context: Context, paths: Collection<String>, trace: MediaDeleteDiagnostics.Trace?) {
         val eligible = paths.asSequence().distinct().filter { isPublicCatalogPath(context, File(it), includePackages = true) }.take(LIMIT).toList()
+        if (eligible.isEmpty()) MediaDeleteDiagnostics.mark(context, trace, MediaDeleteDiagnostics.Stage.MEDIA_NO_ELIGIBLE)
         eligible.chunked(128).forEach { batch ->
+            MediaDeleteDiagnostics.mark(context, trace, MediaDeleteDiagnostics.Stage.SCAN_BEGIN, batch.size)
             runCatching { MediaScannerConnection.scanFile(context.applicationContext, batch.toTypedArray(), null, null) }
+                .onSuccess { MediaDeleteDiagnostics.mark(context, trace, MediaDeleteDiagnostics.Stage.SCAN_SUBMITTED, batch.size) }
+                .onFailure { MediaDeleteDiagnostics.mark(context, trace, MediaDeleteDiagnostics.Stage.SCAN_FAILED, batch.size) }
         }
     }
 

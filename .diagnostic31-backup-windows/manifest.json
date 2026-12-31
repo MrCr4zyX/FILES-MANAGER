@@ -1,0 +1,38 @@
+[
+    {
+        "relative":  "app/src/main/java/com/example/data/FileRepository.kt",
+        "isNew":  false,
+        "before":  "556e27d0dbd712f15d3a873178fa06b0f61d45b27840b08cda0060b5f7145baa",
+        "after":  "c7ae0441d7f61f69beb798f349a03315a73fb3bcd9d3a66385e98580e9a67272"
+    },
+    {
+        "relative":  "app/src/main/java/com/example/util/MediaMutationSync.kt",
+        "isNew":  false,
+        "before":  "24532d2734058300705f288d239f9e812901e07df8d435980de1cfb0a5b023b2",
+        "after":  "a5117d6648ef39df45f605bb4826c7c003f63159f0add0140266ed3aeba668e0"
+    },
+    {
+        "relative":  "app/src/main/java/com/example/ui/components/DialogsAndSheets.kt",
+        "isNew":  false,
+        "before":  "cc73fd0edac5eed27fbd0936658afd42f98d046b5d204acdf5d69f6efd114ae5",
+        "after":  "50388091e6f6028acb6328f05e6f33a7e4522d30d5f15d50780a4dfebd4659b3"
+    },
+    {
+        "relative":  "app/src/main/java/com/example/util/MediaDeleteDiagnostics.kt",
+        "isNew":  true,
+        "before":  null,
+        "after":  "9092e53a20a1158718e3df64d493ecc5b7db2ffe26cfb2504039906641855d6e"
+    },
+    {
+        "relative":  "app/src/main/java/com/example/ui/components/MediaDeleteDiagnosticSettings.kt",
+        "isNew":  true,
+        "before":  null,
+        "after":  "233f6d033fcbcdaa9fc3c2b62a94fb31199b9b656a4b0175045854629aeb34f0"
+    },
+    {
+        "relative":  "app/src/test/java/com/example/MediaDeleteDiagnosticsTest.kt",
+        "isNew":  true,
+        "before":  null,
+        "after":  "e8293117920bfd9550032c4563e393acd10783c19e0030c0630595fcc93ed8eb"
+    }
+]

@@ -1166,6 +1166,8 @@ fun AppearanceSettingsDialog(
                     }
                     OutlinedButton(onClick = onOpenCopyQueue) { Text("Hàng đợi sao chép / Khôi phục") }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    MediaDeleteDiagnosticSettings()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     // 5. Image cache limit (default 50 MB)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(

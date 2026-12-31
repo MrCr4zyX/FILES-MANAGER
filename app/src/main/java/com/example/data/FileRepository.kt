@@ -7,6 +7,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
 import com.example.util.MediaMutationSync
+import com.example.util.MediaDeleteDiagnostics as DeleteDiag
 import com.example.model.AnalyzeFilter
 import com.example.model.AnalyzeOverviewBreakdown
 import com.example.model.CategoryCounts
@@ -1383,22 +1384,31 @@ class FileRepository internal constructor(
                     require(source.canonicalFile != trashDir && !SafeFileEngine.isInside(source, trashDir) &&
                         !SafeFileEngine.isInside(trashDir, source)) { "Không thể chuyển Thùng rác vào chính nó." }
                     val original = source.absoluteFile
+                    val diagnosticTrace = DeleteDiag.begin(context, original.absolutePath, DeleteDiag.Operation.TRASH)
                     val oldMedia = MediaMutationSync.capture(context, original)
+                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.CAPTURED, oldMedia.size)
                     val target = resolveUniqueTarget(trashDir, original.name)
                     trashJournal.prepare(original, target)
                     val stage = File(trashDir.parentFile, ".trash_stage_${UUID.randomUUID()}")
                     try {
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_BEGIN)
                         if (!target.exists() && original.renameTo(target)) {
                             // Same-volume atomic rename.
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_OK)
                         } else {
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_BEGIN)
                             SafeFileEngine.copyVerified(original, stage)
                             trashJournal.updateIdentity(target, stage)
                             SafeFileEngine.publishNew(stage, target)
                             // Entire verified copy is already in trash. Do not abandon its journal on a partial delete.
                             SafeFileEngine.verifySameTree(original, target)
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_VERIFIED)
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_BEGIN)
                             check(original.deleteRecursively()) { "Đã lưu bản sao trong Thùng rác nhưng chưa xóa hết nguồn." }
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_OK)
                         }
                         movedCount++
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.REPORTED_OK)
                         onMoved(path, target.absolutePath)
                     } finally {
                         if (stage.exists()) stage.deleteRecursively()
@@ -1410,7 +1420,9 @@ class FileRepository internal constructor(
                     }
                     // Secondary metadata failure must not erase a successful move or undo record.
                     try {
-                        MediaMutationSync.notify(context, oldMedia)
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_BEGIN)
+                        MediaMutationSync.notify(context, oldMedia, diagnosticTrace)
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_RETURNED)
                         fileIndexRepository.removeSubtree(original.absolutePath)
                         original.parentFile?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
                     } catch (e: CancellationException) { throw e } catch (_: Exception) { }
@@ -1480,16 +1492,23 @@ class FileRepository internal constructor(
                     target.canonicalFile != getTrashDirectory().canonicalFile) { "Không thể xóa thư mục gốc." }
                 val parentDir = target.parentFile
                 val parentMtimeBefore = parentDir?.lastModified() ?: 0L
+                val diagnosticTrace = DeleteDiag.begin(context, target.absolutePath, DeleteDiag.Operation.PERMANENT)
                 val oldMedia = MediaMutationSync.capture(context, target)
+                DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.CAPTURED, oldMedia.size)
                 if (target.exists()) SafeFileEngine.validateTree(target)
+                DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_BEGIN)
                 val deleted = target.exists() && target.deleteRecursively()
+                DeleteDiag.mark(context, diagnosticTrace, if (deleted) DeleteDiag.Stage.RAW_DELETE_OK else DeleteDiag.Stage.RAW_DELETE_FAILED)
                 DirectoryCache.invalidateSubtree(target.absolutePath)
                 FileHashCache.invalidateSubtree(target.absolutePath)
                 if (target.exists()) parentDir?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
                 if (deleted) {
                     if (target.parentFile?.canonicalFile == getTrashDirectory().canonicalFile) trashJournal.remove(target.absoluteFile)
-                    MediaMutationSync.notify(context, oldMedia)
+                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_BEGIN)
+                    MediaMutationSync.notify(context, oldMedia, diagnosticTrace)
+                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_RETURNED)
                     deletedCount++
+                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.REPORTED_OK)
                     DirectoryCache.invalidateSubtree(target.absolutePath)
                     FileHashCache.invalidateSubtree(target.absolutePath)
                     fileIndexRepository.removeSubtree(target.absolutePath)
