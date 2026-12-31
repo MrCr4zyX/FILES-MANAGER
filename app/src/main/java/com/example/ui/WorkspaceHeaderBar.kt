@@ -78,7 +78,6 @@ import com.example.model.TabKind
 import com.example.model.WorkspaceTab
 import com.example.ui.components.AdvancedSearchFilterBar
 import com.example.util.Formatters
-import com.example.util.SelectionRangeUtils
 import com.example.viewmodel.SelectionUiState
 import com.example.viewmodel.WorkspaceUiState
 
@@ -116,63 +115,58 @@ internal fun EsStyleTopWorkspaceHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(
-                if (selectionState.isSelectionMode) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.surface.copy(alpha = 0.96f * com.example.ui.theme.LocalPanelOpacity.current)
-                }
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.96f * com.example.ui.theme.LocalPanelOpacity.current)
             )
             .statusBarsPadding()
     ) {
-        if (!selectionState.isSelectionMode) {
-            LazyRow(
-                state = tabStripState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+        // Keep the strip mounted: entering selection must not move the file list by one row.
+        LazyRow(
+            state = tabStripState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(workspaceState.tabs, key = { _, tab -> tab.id }) { index, tab ->
-                    val isActive = index == workspaceState.activeTabIndex
-                    Row(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isActive) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                } else {
-                                    Color.Transparent
-                                }
-                            )
-                            .clickable { onSelectTab(index) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                            .testTag("top_tab_pill_$index"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = tabSmallIcon(tab),
-                            contentDescription = tab.title,
-                            tint = if (isActive) {
-                                MaterialTheme.colorScheme.primary
+            itemsIndexed(workspaceState.tabs, key = { _, tab -> tab.id }) { index, tab ->
+                val isActive = index == workspaceState.activeTabIndex
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isActive) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                            },
-                            modifier = Modifier.size(16.dp)
+                                Color.Transparent
+                            }
                         )
-                        if (isActive) {
-                            Text(
-                                text = tab.title,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        .clickable(enabled = !selectionState.isSelectionMode) { onSelectTab(index) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("top_tab_pill_$index"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = tabSmallIcon(tab),
+                        contentDescription = tab.title,
+                        tint = if (isActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                        },
+                        modifier = Modifier.size(16.dp)
+                    )
+                    if (isActive) {
+                        Text(
+                            text = tab.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -180,18 +174,17 @@ internal fun EsStyleTopWorkspaceHeader(
 
         when {
             selectionState.isSelectionMode -> {
-                val visiblePaths = activeTab.displayedItems.map { it.path }
-                val totalVisible = visiblePaths.size
-                val allSelected = SelectionRangeUtils.isAllVisibleSelected(
-                    visiblePaths = visiblePaths,
-                    currentSelected = selectionState.selectedPaths
-                )
+                val visibleItems = remember(activeTab) { activeTab.displayedItems }
+                val totalVisible = visibleItems.size
+                val allSelected = totalVisible > 0 && selectionState.selectedPaths.size >= totalVisible &&
+                    visibleItems.all { it.path in selectionState.selectedPaths }
                 val barContentColor = MaterialTheme.colorScheme.onPrimary
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 54.dp)
+                        .heightIn(min = 50.dp)
+                        .background(MaterialTheme.colorScheme.primary)
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

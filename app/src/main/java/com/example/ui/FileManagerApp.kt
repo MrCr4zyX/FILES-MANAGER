@@ -166,6 +166,7 @@ fun FileManagerApp(
     var zipTargets by remember { mutableStateOf<List<String>?>(null) }
     var extractTarget by remember { mutableStateOf<FileItem?>(null) }
     var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
+    var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateTextFileDialog by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
@@ -473,13 +474,17 @@ fun FileManagerApp(
 
                                     if (selectionState.isSelectionMode) {
                                         val selectedPaths = selectionState.selectedPaths
-                                        val selectedItems = activeTab.displayedItems.filter { it.path in selectedPaths }
-                                        val selectedAudioItems = selectedItems.filter { it.isAudioPreviewable }
-                                        val singleSelectedFile = if (selectedPaths.size == 1) {
-                                            val path = selectedPaths.first()
-                                            activeTab.items.firstOrNull { it.path == path && !it.isDirectory }
-                                        } else {
-                                            null
+                                        val visibleItems = remember(activeTab) { activeTab.displayedItems }
+                                        val selectedItems = remember(visibleItems, selectedPaths) {
+                                            when (selectedPaths.size) {
+                                                0 -> emptyList()
+                                                1 -> listOfNotNull(visibleItems.firstOrNull { it.path == selectedPaths.first() })
+                                                else -> visibleItems.filter { it.path in selectedPaths }
+                                            }
+                                        }
+                                        val selectedAudioItems = remember(selectedItems) { selectedItems.filter { it.isAudioPreviewable } }
+                                        val singleSelectedFile = selectedItems.singleOrNull()?.takeIf {
+                                            selectedPaths.size == 1 && !it.isDirectory
                                         }
                                         SelectionBottomBar(
                                             selectedCount = selectedPaths.size,
@@ -548,7 +553,7 @@ fun FileManagerApp(
                                             onOpenAppearance = { showAppearanceDialog = true },
                                             onOpenVaultSecurity = { showVaultSecurityDialog = true },
                                             onLockVault = { viewModel.lockVault() },
-                                            onEmptyTrash = { viewModel.emptyRecycleBin() }
+                                            onEmptyTrash = { showEmptyTrashConfirm = true }
                                         )
                                     }
                                 }
@@ -757,6 +762,8 @@ fun FileManagerApp(
         showVaultSecurityDialog = showVaultSecurityDialog,
         onDismissVaultSecurity = { showVaultSecurityDialog = false },
         deleteTargets = deleteTargets,
-        onDismissDelete = { deleteTargets = null }
+        onDismissDelete = { deleteTargets = null },
+        showEmptyTrashConfirm = showEmptyTrashConfirm,
+        onDismissEmptyTrash = { showEmptyTrashConfirm = false }
     )
 }

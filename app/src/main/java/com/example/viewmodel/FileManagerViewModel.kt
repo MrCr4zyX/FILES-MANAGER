@@ -58,6 +58,7 @@ import com.example.model.WorkspaceTab
 import com.example.util.ArchiveDestinationPolicy
 import com.example.util.DuplicateAnalyzerUtils
 import com.example.util.Formatters
+import com.example.util.FileMutationUiPolicy
 import com.example.util.SelectionRangeUtils
 import com.example.util.VaultSecurityUtils
 import kotlinx.coroutines.CancellationException
@@ -485,17 +486,20 @@ class FileManagerViewModel(
     private var observedMediaDirty = false
 
     fun onObservedFileChange(directory: String?, mediaChanged: Boolean) {
-        directory?.let { dirtyObservedPaths.add(it); DirectoryCache.invalidateDirectory(it); DirectoryPageEngine.invalidate(it) }
+        directory?.let { dirtyObservedPaths.add(it) }
         observedMediaDirty = observedMediaDirty || mediaChanged
         observerRefreshJob?.cancel()
         observerRefreshJob = viewModelScope.launch {
             delay(350L)
+            // Let an app-initiated delete finish before reconciling its file events.
+            while (activeDeleteOperations > 0) delay(100L)
             val paths = dirtyObservedPaths.toSet()
             val media = observedMediaDirty
             // Keep pending changes until all invalidation work completes.
             withContext(Dispatchers.IO) {
                 paths.forEach { path ->
                     val dir = File(path)
+                    DirectoryCache.invalidateDirectory(path)
                     fileRepository.markIndexIncompleteFor(dir)
                     // Never add private-vault paths to the public index via the observer.
                     if (!com.example.util.MediaStoreSync.isInAppPrivateStorage(appContext, dir)) {
@@ -510,7 +514,7 @@ class FileManagerViewModel(
             val active = _uiState.value.activeTab
             if ((active.kind == TabKind.DIRECTORY && active.currentPath in paths) ||
                 (active.kind == TabKind.CATEGORY && media)) {
-                reloadTabById(active.id, forceRefresh = true)
+                reloadTabById(active.id, forceRefresh = true, preserveLoadedItems = true)
             }
             if (media && active.kind == TabKind.HOMEPAGE) refreshCategoryCounts()
         }
@@ -1627,8 +1631,8 @@ class FileManagerViewModel(
     fun toggleSelection(path: String) {
         var feedbackMessage: String? = null
         _uiState.update { state ->
-            val visiblePaths = state.activeTab.displayedItems.map { it.path }
             if (state.isRangeSelectMode) {
+                val visiblePaths = state.activeTab.displayedItems.map { it.path }
                 val anchor = state.rangeAnchorPath?.takeIf { it in visiblePaths }
                 if (anchor == null) {
                     feedbackMessage = "Đã chọn điểm đầu. Chạm tệp cuối để chọn cả đoạn."
@@ -2676,93 +2680,135 @@ class FileManagerViewModel(
         }
     }
 
+    private var activeDeleteOperations = 0
+    private var emptyTrashJob: Job? = null
+
     fun deletePaths(paths: Collection<String>, permanent: Boolean) {
         if (paths.isEmpty()) return
+        val requestedPaths = paths.toSet()
         val deletingTab = _uiState.value.activeTab
         val isPermanentDelete = permanent || deletingTab.kind == TabKind.RECYCLE_BIN
         viewModelScope.launch {
-            val moved = mutableListOf<Pair<String, String>>()
-            val result = if (isPermanentDelete) {
-                fileRepository.deleteFilesPermanently(paths)
-            } else {
-                fileRepository.moveToTrash(paths) { from, to -> moved.add(from to to) }
-            }
-            result.fold(
-                onSuccess = { count ->
-                    // A batch can partially fail. Remove only paths that truly disappeared.
-                    val deletedSet = withContext(Dispatchers.IO) { paths.filterNot { File(it).exists() }.toSet() }
-                    preferencesRepository.removeFavorites(deletedSet)
-                    preferencesRepository.removeRecentFiles(deletedSet)
-                    recentFilesJob?.cancel()
-                    _uiState.update { state ->
-                        val prunedAnalysis = state.comprehensiveAnalysis?.let { current ->
-                            DuplicateAnalyzerUtils.pruneAnalysisAfterDeletion(
-                                analysis = current,
-                                deletedPaths = deletedSet,
-                                permanent = isPermanentDelete
+            activeDeleteOperations++
+            try {
+                val moved = mutableListOf<Pair<String, String>>()
+                val result = if (isPermanentDelete) {
+                    fileRepository.deleteFilesPermanently(paths)
+                } else {
+                    fileRepository.moveToTrash(paths) { from, to -> moved.add(from to to) }
+                }
+                result.fold(
+                    onSuccess = { count ->
+                        // A batch can partially fail. Remove only paths that truly disappeared.
+                        val deletedSet = withContext(Dispatchers.IO) { paths.filterNot { File(it).exists() }.toSet() }
+                        recentFilesJob?.cancel()
+                        fun wasDeleted(path: String): Boolean =
+                            FileMutationUiPolicy.isRemoved(path, deletedSet)
+                        _uiState.update { state ->
+                            val prunedAnalysis = state.comprehensiveAnalysis?.let { current ->
+                                DuplicateAnalyzerUtils.pruneAnalysisAfterDeletion(
+                                    analysis = current,
+                                    deletedPaths = deletedSet,
+                                    permanent = isPermanentDelete
+                                )
+                            }
+                            val prunedCleanerGroups = DuplicateAnalyzerUtils.pruneCleanerGroups(
+                                groups = state.cleanerState.groups,
+                                deletedPaths = deletedSet
+                            )
+                            val currentSelection = if (state.activeTab.id == deletingTab.id &&
+                                state.activeTab.currentPath == deletingTab.currentPath &&
+                                state.selectedPaths.all { it in requestedPaths }) state.withClearedSelection()
+                            else state.copy(
+                                selectedPaths = state.selectedPaths.filterNot(::wasDeleted).toSet(),
+                                rangeAnchorPath = state.rangeAnchorPath?.takeUnless(::wasDeleted)
+                            )
+                            currentSelection.copy(
+                                tabs = state.tabs.map { tab ->
+                                    if (deletedSet.isNotEmpty() && (tab.kind == TabKind.DIRECTORY ||
+                                        tab.kind == TabKind.CATEGORY || tab.kind == TabKind.RECYCLE_BIN)) {
+                                        val remaining = tab.items.filterNot { wasDeleted(it.path) }
+                                        if (remaining.size == tab.items.size) tab
+                                        else tab.copy(items = remaining,
+                                            directoryPageTotal = tab.directoryPageTotal?.let {
+                                                (it - (tab.items.size - remaining.size)).coerceAtLeast(remaining.size)
+                                            })
+                                    } else tab
+                                },
+                                recentFiles = state.recentFiles.filterNot { wasDeleted(it.path) },
+                                comprehensiveAnalysis = prunedAnalysis,
+                                analyzerStats = prunedAnalysis?.folderStats ?: state.analyzerStats,
+                                cleanerState = state.cleanerState.copy(
+                                    groups = prunedCleanerGroups,
+                                    selectedPaths = state.cleanerState.selectedPaths - deletedSet
+                                )
                             )
                         }
-                        val prunedCleanerGroups = DuplicateAnalyzerUtils.pruneCleanerGroups(
-                            groups = state.cleanerState.groups,
-                            deletedPaths = deletedSet
+                        // Start reconciliation immediately, before waiting for DataStore edits.
+                        reloadAllContentTabs(preserveLoadedItems = true)
+                        preferencesRepository.removeFavorites(deletedSet)
+                        preferencesRepository.removeRecentFiles(deletedSet)
+                        val currentPrefs = _uiState.value.preferences
+                        refreshRecentFiles(
+                            recordedPaths = currentPrefs.recentFilePaths.filterNot { it in deletedSet },
+                            historyCleared = currentPrefs.recentHistoryCleared
                         )
-                        state.copy(
-                            tabs = state.tabs.map { tab ->
-                                if (tab.kind == TabKind.CATEGORY && tab.quickFilter == QuickFilter.APPS) {
-                                    tab.copy(items = tab.items.filterNot { item ->
-                                        deletedSet.any { removed -> item.path == removed ||
-                                            item.path.startsWith(removed.trimEnd(File.separatorChar) + File.separator) }
-                                    })
-                                } else tab
-                            },
-                            recentFiles = state.recentFiles.filterNot { it.path in deletedSet },
-                            comprehensiveAnalysis = prunedAnalysis,
-                            analyzerStats = prunedAnalysis?.folderStats ?: state.analyzerStats,
-                            cleanerState = state.cleanerState.copy(
-                                groups = prunedCleanerGroups,
-                                selectedPaths = state.cleanerState.selectedPaths - deletedSet
-                            )
-                        )
+                        refreshStorageAndCounts()
+                        refreshAnalyzerOverviewInBackground()
+                        val msg = if (isPermanentDelete) {
+                            "Đã xóa vĩnh viễn $count mục."
+                        } else {
+                            "Đã chuyển $count mục vào Thùng rác."
+                        }
+                        if (moved.isEmpty()) emitMessage(msg)
+                        else _undoDelete.value = UndoDelete(System.nanoTime(), moved.toList())
+                    },
+                    onFailure = { error ->
+                        if (moved.isNotEmpty()) _undoDelete.value = UndoDelete(System.nanoTime(), moved.toList())
+                        reloadAllContentTabs(preserveLoadedItems = true)
+                        refreshStorageAndCounts()
+                        emitMessage(error.message ?: "Xóa thất bại; kiểm tra các mục đã chuyển.")
                     }
-                    val currentPrefs = _uiState.value.preferences
-                    refreshRecentFiles(
-                        recordedPaths = currentPrefs.recentFilePaths.filterNot { it in deletedSet },
-                        historyCleared = currentPrefs.recentHistoryCleared
-                    )
-                    if (_uiState.value.activeTab.id == deletingTab.id) clearSelection()
-                    reloadAllContentTabs()
-                    refreshStorageAndCounts()
-                    refreshAnalyzerOverviewInBackground()
-                    val msg = if (isPermanentDelete) {
-                        "Đã xóa vĩnh viễn $count mục."
-                    } else {
-                        "Đã chuyển $count mục vào Thùng rác."
-                    }
-                    if (moved.isEmpty()) emitMessage(msg)
-                    else _undoDelete.value = UndoDelete(System.nanoTime(), moved.toList())
-                },
-                onFailure = { error ->
-                    if (moved.isNotEmpty()) _undoDelete.value = UndoDelete(System.nanoTime(), moved.toList())
-                    reloadAllContentTabs()
-                    refreshStorageAndCounts()
-                    emitMessage(error.message ?: "Xóa thất bại; kiểm tra các mục đã chuyển.")
-                }
-            )
+                )
+            } finally {
+                activeDeleteOperations--
+            }
         }
     }
 
     fun emptyRecycleBin() {
-        viewModelScope.launch {
-            fileRepository.emptyTrash().fold(
-                onSuccess = { count ->
-                    reloadAllContentTabs()
-                    refreshStorageAndCounts()
-                    emitMessage("Đã dọn sạch $count mục trong Thùng rác.")
-                },
-                onFailure = { error ->
-                    emitMessage(error.message ?: "Không thể dọn Thùng rác.")
+        if (emptyTrashJob?.isActive == true) return
+        emptyTrashJob = viewModelScope.launch {
+            activeDeleteOperations++
+            try {
+                fileRepository.emptyTrash().fold(
+                    onSuccess = { count ->
+                        // Do not reset unrelated directory pages merely because trash was emptied.
+                        _uiState.value.tabs.filter { it.kind == TabKind.RECYCLE_BIN }.forEach {
+                            reloadTabById(it.id, preserveLoadedItems = true)
+                        }
+                        refreshStorageAndCounts()
+                        emitMessage(if (count == 0) "Thùng rác đang trống." else "Đã xóa vĩnh viễn $count mục trong Thùng rác.")
+                    },
+                    onFailure = { error ->
+                        _uiState.value.tabs.filter { it.kind == TabKind.RECYCLE_BIN }.forEach {
+                            reloadTabById(it.id, preserveLoadedItems = true)
+                        }
+                        emitMessage(error.message ?: "Không thể dọn Thùng rác.")
+                    }
+                )
+                val pendingUndo = _undoDelete.value
+                if (pendingUndo != null) {
+                    val remaining = withContext(Dispatchers.IO) {
+                        pendingUndo.moves.filter { File(it.second).exists() }
+                    }
+                    if (_undoDelete.value?.id == pendingUndo.id && remaining.size != pendingUndo.moves.size) {
+                        _undoDelete.value = if (remaining.isEmpty()) null else pendingUndo.copy(moves = remaining)
+                    }
                 }
-            )
+            } finally {
+                activeDeleteOperations--
+            }
         }
     }
 
@@ -3120,7 +3166,7 @@ class FileManagerViewModel(
         }
     }
 
-    private fun reloadAllContentTabs() {
+    private fun reloadAllContentTabs(preserveLoadedItems: Boolean = false) {
         _uiState.value.tabs.forEach { tab ->
             if (tab.kind != TabKind.HOMEPAGE &&
                 tab.kind != TabKind.CLEANER &&
@@ -3128,12 +3174,12 @@ class FileManagerViewModel(
                 tab.kind != TabKind.CLOUD_DRIVE &&
                 tab.kind != TabKind.APP_MANAGER
             ) {
-                reloadTabById(tab.id, forceRefresh = false)
+                reloadTabById(tab.id, forceRefresh = false, preserveLoadedItems = preserveLoadedItems)
             }
         }
     }
 
-    private fun reloadTabById(tabId: String, forceRefresh: Boolean = false) {
+    private fun reloadTabById(tabId: String, forceRefresh: Boolean = false, preserveLoadedItems: Boolean = false) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         when (tab.kind) {
             TabKind.HOMEPAGE, TabKind.CLEANER, TabKind.VIEW_ON_PC, TabKind.CLOUD_DRIVE, TabKind.APP_MANAGER -> Unit
@@ -3148,7 +3194,7 @@ class FileManagerViewModel(
                         useIndex = !forceRefresh
                     )
                 } else {
-                    loadTabContent(tab.id, forceRefresh = forceRefresh)
+                    loadTabContent(tab.id, forceRefresh = forceRefresh, preserveLoadedItems = preserveLoadedItems)
                 }
             }
         }
@@ -3195,7 +3241,7 @@ class FileManagerViewModel(
         }
     }
 
-    private fun loadTabContent(tabId: String, forceRefresh: Boolean = false) {
+    private fun loadTabContent(tabId: String, forceRefresh: Boolean = false, preserveLoadedItems: Boolean = false) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         if (tab.kind == TabKind.HOMEPAGE ||
             tab.kind == TabKind.ANALYZER ||
@@ -3223,7 +3269,10 @@ class FileManagerViewModel(
                     val snapshot = fileRepository.openDirectorySnapshot(File(requestedPath),
                         prefs.showHiddenFiles, prefs.sortOption, prefs.sortDirection, forceRefresh)
                     opened = snapshot
-                    val items = fileRepository.readDirectoryPage(snapshot, 0, DirectoryPageEngine.PAGE_SIZE)
+                    val pageCount = FileMutationUiPolicy.refreshPageSize(
+                        DirectoryPageEngine.PAGE_SIZE, tab.items.size, preserveLoadedItems
+                    )
+                    val items = fileRepository.readDirectoryPage(snapshot, 0, pageCount)
                     if (tabLoadVersions[tabId] != requestVersion) return@launch
                     val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return@launch
                     if (current.currentPath != requestedPath || current.isSearchActive) return@launch
@@ -3233,7 +3282,7 @@ class FileManagerViewModel(
                     }
                     updateTab(tabId) { it.copy(items = items, directoryPageTotal = snapshot.total,
                         isLoading = false, errorMessage = null) }
-                    if (_uiState.value.activeTab.id == tabId) {
+                    if (_uiState.value.activeTab.id == tabId && _uiState.value.isSelectionMode) {
                         val available = items.map { it.path }.toSet()
                         _uiState.update { state ->
                             if (state.activeTab.id != tabId) state

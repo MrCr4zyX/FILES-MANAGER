@@ -32,6 +32,7 @@ import com.example.ui.components.CreateFolderDialog
 import com.example.ui.components.CreateTextFileDialog
 import com.example.ui.components.CreateZipDialog
 import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.EmptyTrashConfirmDialog
 import com.example.ui.components.FileDetailsDialog
 import com.example.ui.components.FileOperationProgressDialog
 import com.example.ui.components.InAppMediaViewerDialog
@@ -93,7 +94,9 @@ internal fun WorkspaceAuxiliaryDialogsHost(
     showVaultSecurityDialog: Boolean,
     onDismissVaultSecurity: () -> Unit,
     deleteTargets: List<String>?,
-    onDismissDelete: () -> Unit
+    onDismissDelete: () -> Unit,
+    showEmptyTrashConfirm: Boolean,
+    onDismissEmptyTrash: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -319,6 +322,16 @@ internal fun WorkspaceAuxiliaryDialogsHost(
             onSetPin = { newPin -> viewModel.setVaultPin(newPin) },
             onDisablePin = { viewModel.setVaultPin(null) },
             onToggleBiometric = { enabled -> viewModel.setVaultBiometric(enabled) }
+        )
+    }
+
+    if (showEmptyTrashConfirm) {
+        EmptyTrashConfirmDialog(
+            onDismiss = onDismissEmptyTrash,
+            onConfirm = {
+                onDismissEmptyTrash()
+                viewModel.emptyRecycleBin()
+            }
         )
     }
 

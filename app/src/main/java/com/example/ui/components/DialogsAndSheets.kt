@@ -1386,6 +1386,36 @@ fun RenameDialog(
 }
 
 @Composable
+fun EmptyTrashConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("Dọn sạch Thùng rác?") },
+        text = {
+            Text("Bạn có muốn xóa vĩnh viễn tất cả tệp và thư mục trong Thùng rác không? Thao tác này không thể hoàn tác.")
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("empty_trash_confirm_button")
+            ) { Text("Dọn sạch") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("empty_trash_cancel_button")) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
+@Composable
 fun DeleteConfirmDialog(
     count: Int,
     singleItemName: String?,

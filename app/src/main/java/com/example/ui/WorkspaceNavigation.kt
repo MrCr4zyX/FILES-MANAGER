@@ -474,7 +474,8 @@ internal fun NormalBottomBar(
                         DropdownMenuItem(
                             text = { Text("Dọn sạch Recycle Bin", color = MaterialTheme.colorScheme.onSurface) },
                             leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
-                            onClick = { onToggleMoreMenu(false); onEmptyTrash() }
+                            onClick = { onToggleMoreMenu(false); onEmptyTrash() },
+                            modifier = Modifier.testTag("more_menu_empty_trash")
                         )
                     }
                     if (isVaultPinEnabled && isVaultUnlocked) {

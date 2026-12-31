@@ -440,7 +440,10 @@ internal fun WorkspaceTabPageContent(
                     }
                 )
             } else {
-                val selectionState by viewModel.selectionState.collectAsStateWithLifecycle()
+                val selectionState = if (isInteractiveSelectionPane) {
+                    val current by viewModel.selectionState.collectAsStateWithLifecycle()
+                    current
+                } else com.example.viewmodel.SelectionUiState()
                 TabFileBrowserContent(
                     tab = tab,
                     viewPreset = browserPrefs.viewPreset,
@@ -687,7 +690,7 @@ internal fun TabFileBrowserContent(
                 }
             }
         }
-        if (tab.isLoading) {
+        if (tab.isLoading && tab.items.isEmpty()) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
@@ -1014,6 +1017,10 @@ internal fun TabFileBrowserContent(
                     }
                 }
             }
+        }
+        // Keep list geometry fixed while a nonempty directory refreshes.
+        if (tab.isLoading && tab.items.isNotEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth())
         }
         }
     }
