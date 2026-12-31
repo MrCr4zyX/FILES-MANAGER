@@ -30,11 +30,11 @@ class FrostedGlass(val image: ImageBitmap, val strongImage: ImageBitmap, val not
 
 val LocalFrostedGlass = compositionLocalOf<FrostedGlass?> { null }
 
-// Notice background: total opacity 90%, i.e. transparency 10% (level 1/10).
+// Notice white tint: 80%, revealing 20% of the opaque blurred source (level 2/10).
 // Never let sharp workspace text leak through the legacy wallpaper fallback.
-internal const val NOTICE_BACKGROUND_ALPHA = 0.90f
+internal const val NOTICE_BACKGROUND_ALPHA = 0.80f
 internal const val NOTICE_BLUR_LEVEL = 10f
-private const val NOTICE_WHITE_TINT_ALPHA = 0.90f
+private const val NOTICE_WHITE_TINT_ALPHA = 0.80f
 private const val NOTICE_WALLPAPER_ALPHA = 1f
 
 /** Returns null when there is no custom wallpaper or the glass blur is off. */
