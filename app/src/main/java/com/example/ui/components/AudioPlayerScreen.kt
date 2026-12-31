@@ -1550,6 +1550,7 @@ private fun PlaylistTabPage(
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                         text = {
                             Text(
                                 text = PLAYLIST_LABEL_ALL_SONGS,
@@ -1563,6 +1564,7 @@ private fun PlaylistTabPage(
                         modifier = Modifier.testTag("playlist_option_all_songs")
                     )
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                         text = {
                             val suffix = if (audioState.activePlaylistId == PLAYLIST_ID_UNSAVED) " (đang mở)" else ""
                             Text(
@@ -1580,6 +1582,7 @@ private fun PlaylistTabPage(
                         HorizontalDivider()
                         savedPlaylists.forEach { saved ->
                             DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                                 text = {
                                     Text(
                                         text = "${saved.name} (${saved.trackPaths.size})",

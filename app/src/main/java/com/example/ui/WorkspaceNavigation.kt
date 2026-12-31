@@ -23,6 +23,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -644,6 +646,7 @@ internal fun SelectionBottomBar(
                         onClick = { onToggleMoreMenu(false); onShare() }
                     )
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Filled.StarBorder, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                         text = { Text(stringResource(R.string.action_favorite), color = MaterialTheme.colorScheme.onSurface) },
                         onClick = { onToggleMoreMenu(false); onToggleFavorite() }
                     )
@@ -656,6 +659,7 @@ internal fun SelectionBottomBar(
                 }
                 if (hasSelection) {
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Filled.CheckBoxOutlineBlank, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                         text = {
                             Text(
                                 text = stringResource(R.string.action_clear_selection),
@@ -667,6 +671,7 @@ internal fun SelectionBottomBar(
                     )
                 } else {
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Filled.SelectAll, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                         text = {
                             Text(
                                 text = stringResource(R.string.action_select_all),

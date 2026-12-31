@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.ContentCopy
@@ -157,6 +158,7 @@ fun DualPaneHeaderBar(
                 ) {
                     allTabs.forEachIndexed { idx, candidate ->
                         DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Filled.Tab, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
                             text = {
                                 Text(
                                     text = candidate.title,

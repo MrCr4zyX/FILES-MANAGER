@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
@@ -86,7 +87,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.filled.History
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -188,21 +188,7 @@ fun OverviewScreen(
                 CollapsibleSectionCard(
                     title = "Công cụ",
                     expanded = toolsExpanded,
-                    onToggleExpand = { toolsExpanded = !toolsExpanded },
-                    headerAction = {
-                        TextButton(
-                            onClick = onCreateNoteClick,
-                            modifier = Modifier.testTag("overview_create_note_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.NoteAdd,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Ghi chú", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
+                    onToggleExpand = { toolsExpanded = !toolsExpanded }
                 ) {
                     val tools = listOf(
                         ToolActionItem(
@@ -252,6 +238,12 @@ fun OverviewScreen(
                             label = "Giao diện & Nền",
                             tint = MaterialTheme.colorScheme.tertiary,
                             onClick = onOpenAppearanceSettings
+                        ),
+                        ToolActionItem(
+                            icon = Icons.AutoMirrored.Filled.NoteAdd,
+                            label = "Ghi chú",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = onCreateNoteClick
                         )
                     )
                     ToolGrid(items = tools, columns = 2, showCardStyle = true)
