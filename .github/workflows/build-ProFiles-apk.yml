@@ -326,7 +326,7 @@ jobs:
           name: TepSach-v${{ steps.app_version.outputs.version_name }}-APK
           path: ${{ steps.apk_output.outputs.apk_file }}
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
       # 10. Phát hành vào đúng 3 tag cố định: auto, debug hoặc release (mỗi tag chỉ giữ APK mới nhất)
       - name: Publish APK to GitHub Releases
