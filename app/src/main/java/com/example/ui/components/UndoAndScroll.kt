@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -28,13 +27,9 @@ import com.example.viewmodel.FileManagerViewModel
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-// The card is 65% see-through, so the text colour follows what shows behind it.
-private val isDarkBackdrop: Boolean
-    @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
-private val NoticeText: Color
-    @Composable get() = if (isDarkBackdrop) Color.White else Color(0xFF0F172A)
-private val NoticeAccent: Color
-    @Composable get() = if (isDarkBackdrop) Color(0xFFB3E5FC) else Color(0xFF01579B)
+// The notice has a light white background even in dark theme.
+private val NoticeText = Color(0xFF0F172A)
+private val NoticeAccent = Color(0xFF0B2942)
 
 /** White, slightly see-through card with a light (level 5) wallpaper blur, shared by all notices. */
 @Composable
@@ -43,7 +38,7 @@ private fun NoticeCard(modifier: Modifier = Modifier, content: @Composable () ->
     val hasGlass = LocalFrostedGlass.current != null
     Surface(
         // With a wallpaper the white tint is drawn by frostedGlass; without one, use a plain see-through white.
-        color = if (hasGlass) Color.Transparent else Color.White.copy(alpha = 0.35f),
+        color = if (hasGlass) Color.Transparent else Color.White.copy(alpha = NOTICE_BACKGROUND_ALPHA),
         contentColor = NoticeText,
         shape = shape,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)

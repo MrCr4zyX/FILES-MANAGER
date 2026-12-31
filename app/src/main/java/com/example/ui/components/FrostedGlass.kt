@@ -30,6 +30,14 @@ class FrostedGlass(val image: ImageBitmap, val strongImage: ImageBitmap, val not
 
 val LocalFrostedGlass = compositionLocalOf<FrostedGlass?> { null }
 
+// Notice background: total opacity 60%, i.e. transparency 40% (level 4/10).
+// Split the opacity across the white tint and the blurred wallpaper so the
+// underlying live content remains visible instead of being covered by an opaque bitmap.
+internal const val NOTICE_BACKGROUND_ALPHA = 0.60f
+private const val NOTICE_WHITE_TINT_ALPHA = 0.55f
+private const val NOTICE_WALLPAPER_ALPHA =
+    (NOTICE_BACKGROUND_ALPHA - NOTICE_WHITE_TINT_ALPHA) / (1f - NOTICE_WHITE_TINT_ALPHA)
+
 /** Returns null when there is no custom wallpaper or the glass blur is off. */
 @Composable
 fun rememberFrostedGlass(path: String?, isDark: Boolean, backgroundBlur: Float, glassBlur: Float): FrostedGlass? {
@@ -71,7 +79,10 @@ fun Modifier.frostedGlass(shape: Shape, strong: Boolean = false, notice: Boolean
         .clip(shape)
         .drawBehind {
             val area = glass.bounds
-            if (area.width <= 0f || area.height <= 0f) return@drawBehind
+            if (area.width <= 0f || area.height <= 0f) {
+                if (notice) drawRect(Color.White.copy(alpha = NOTICE_BACKGROUND_ALPHA))
+                return@drawBehind
+            }
             val image = when {
                 notice -> glass.noticeImage
                 strong -> glass.strongImage
@@ -87,9 +98,10 @@ fun Modifier.frostedGlass(shape: Shape, strong: Boolean = false, notice: Boolean
                     (area.left + (area.width - width) / 2f - position.x).roundToInt(),
                     (area.top + (area.height - height) / 2f - position.y).roundToInt()
                 ),
-                dstSize = IntSize(width.roundToInt(), height.roundToInt())
+                dstSize = IntSize(width.roundToInt(), height.roundToInt()),
+                alpha = if (notice) NOTICE_WALLPAPER_ALPHA else 1f
             )
             // Notices are white frosted glass; panels keep the wallpaper scrim.
-            drawRect(if (notice) Color.White.copy(alpha = 0.35f) else glass.scrim)
+            drawRect(if (notice) Color.White.copy(alpha = NOTICE_WHITE_TINT_ALPHA) else glass.scrim)
         }
 }
