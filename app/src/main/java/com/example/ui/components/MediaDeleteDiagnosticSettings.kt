@@ -108,7 +108,7 @@ internal fun MediaDeleteDiagnosticSettings() {
         OutlinedButton(
             onClick = {
                 try {
-                    exportLauncher.launch("ProFiles_Diagnostic_3.1.txt")
+                    exportLauncher.launch("ProFiles_Diagnostic_3.2.txt")
                 } catch (_: Exception) { message = "Không mở được trình chọn nơi lưu." }
             },
             enabled = !busy && size > 0L,
@@ -120,6 +120,7 @@ internal fun MediaDeleteDiagnosticSettings() {
             modifier = Modifier.fillMaxWidth().testTag("diagnostic_clear")
         ) { Text("Xóa nhật ký") }
         if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall)
+        MediaDeleteCompatibilitySettings()
     }
 
     if (confirmClear) AlertDialog(

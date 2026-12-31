@@ -128,6 +128,15 @@ internal object MediaDeleteDiagnostics {
         current.appendBytes(bytes)
     }
 
+    fun compatibilityResult(context: Context, method: String, result: String) = synchronized(lock) {
+        if (enabled) try {
+            require(method in setOf("RAW", "MEDIA", "SAF"))
+            require(result in setOf("SYSTEM_APPROVED", "CANCELLED", "DELETED", "FAILED", "PROVIDER_REPORTED_DELETED", "PERMISSION_DENIED", "FAILED_OR_UNSUPPORTED"))
+            appendLocked(context, "utcMs=${System.currentTimeMillis()} compatibility32 method=$method result=$result\n")
+        } catch (_: Exception) { writeFailed = true }
+        Unit
+    }
+
     fun sizeBytes(context: Context): Long = synchronized(lock) {
         val folder = dir(context)
         File(folder, CURRENT).length() + File(folder, PREVIOUS).length()
@@ -149,7 +158,7 @@ internal object MediaDeleteDiagnostics {
         val stream = context.contentResolver.openOutputStream(uri, "wt")
             ?: error("Cannot open selected destination")
         stream.use { out ->
-            out.write("Pro Files • Media Delete Diagnostic 3.1\nUTC milliseconds; elapsed milliseconds per operation; no paths or photo content.\nMEDIA_RECONCILE_COUNTS: count=eligible, secondaryCount=scan. SCAN_SUBMITTED is not completion.\n\n".toByteArray(Charsets.UTF_8))
+            out.write("Pro Files • Media Delete Diagnostic 3.2\nUTC milliseconds; elapsed milliseconds per operation; no paths or photo content.\nMEDIA_RECONCILE_COUNTS: count=eligible, secondaryCount=scan. SCAN_SUBMITTED is not completion.\n\n".toByteArray(Charsets.UTF_8))
             snapshot.forEach { out.write(it) }
         }
     }
