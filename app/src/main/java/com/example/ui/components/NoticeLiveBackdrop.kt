@@ -105,7 +105,7 @@ internal fun Modifier.captureNoticeSource(
 }
 
 /** CSS preview uses 1.75px per level; use the corresponding dp scale on Android. */
-internal fun noticeLiveBlurDp(level: Float): Float = level.coerceIn(0f, 10f) * 1.75f
+internal fun noticeLiveBlurDp(level: Float): Float = level.coerceIn(0f, 10f) * 2.5f
 
 /** Draw a locally blurred copy of the actual wallpaper + visible file text, then the white tint. */
 @Composable
@@ -152,9 +152,11 @@ internal fun Modifier.liveNoticeGlass(shape: Shape, backdrop: NoticeLiveBackdrop
                 }
                 blurredLayer.renderEffect = effect
                 translate(-padOffset.x, -padOffset.y) { drawLayer(blurredLayer) }
+            } else {
+                // No valid captured frame: mask sharp text until live blur is ready.
+                drawRect(Color.White)
             }
-            // Unified 90% opaque white, like the selected live-backdrop preview.
-            // If a layer isn't ready yet, this also supplies a safe translucent fallback.
+            // Apply tint over an opaque blurred source, never over sharp text.
             drawRect(Color.White.copy(alpha = NOTICE_BACKGROUND_ALPHA))
             drawContent()
         }

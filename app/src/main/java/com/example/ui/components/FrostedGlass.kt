@@ -31,13 +31,11 @@ class FrostedGlass(val image: ImageBitmap, val strongImage: ImageBitmap, val not
 val LocalFrostedGlass = compositionLocalOf<FrostedGlass?> { null }
 
 // Notice background: total opacity 90%, i.e. transparency 10% (level 1/10).
-// Android < 12 wallpaper-only fallback: split opacity across the tint and wallpaper so the
-// underlying live content remains visible instead of being covered by an opaque bitmap.
+// Never let sharp workspace text leak through the legacy wallpaper fallback.
 internal const val NOTICE_BACKGROUND_ALPHA = 0.90f
-internal const val NOTICE_BLUR_LEVEL = 9f
-private const val NOTICE_WHITE_TINT_ALPHA = 0.85f
-private const val NOTICE_WALLPAPER_ALPHA =
-    (NOTICE_BACKGROUND_ALPHA - NOTICE_WHITE_TINT_ALPHA) / (1f - NOTICE_WHITE_TINT_ALPHA)
+internal const val NOTICE_BLUR_LEVEL = 10f
+private const val NOTICE_WHITE_TINT_ALPHA = 0.90f
+private const val NOTICE_WALLPAPER_ALPHA = 1f
 
 /** Returns null when there is no custom wallpaper or the glass blur is off. */
 @Composable
@@ -81,7 +79,7 @@ fun Modifier.frostedGlass(shape: Shape, strong: Boolean = false, notice: Boolean
         .drawBehind {
             val area = glass.bounds
             if (area.width <= 0f || area.height <= 0f) {
-                if (notice) drawRect(Color.White.copy(alpha = NOTICE_BACKGROUND_ALPHA))
+                if (notice) drawRect(Color.White)
                 return@drawBehind
             }
             val image = when {

@@ -41,7 +41,7 @@ private fun NoticeCard(modifier: Modifier = Modifier, content: @Composable () ->
         else Modifier.frostedGlass(shape, notice = true)
     Surface(
         // The live layer draws its own tint; older devices retain the wallpaper/white fallback.
-        color = if (hasGlass) Color.Transparent else Color.White.copy(alpha = NOTICE_BACKGROUND_ALPHA),
+        color = if (hasGlass) Color.Transparent else Color.White,
         contentColor = NoticeText,
         shape = shape,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)

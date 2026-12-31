@@ -1,0 +1,1 @@
+Blur 10/10, live radius 25dp, tint 90%. Android 11 fallback opaque blurred wallpaper or white, not actual live blur. Android 12+ invalid capture fallback opaque white. No changes to file operations. Static review only; build and device tests pending. Apply after Smooth UI patch.
