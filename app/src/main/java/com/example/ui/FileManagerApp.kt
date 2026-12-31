@@ -88,6 +88,8 @@ fun FileManagerApp(
                 ShellAppearanceSlice(
                     themeMode = it.preferences.themeMode,
                     atmosphericBackground = it.preferences.atmosphericBackground,
+                    panelTransparency = it.preferences.panelTransparency,
+                    panelBlur = it.preferences.panelBlur,
                     customWallpaperPath = it.preferences.customWallpaperPath,
                     backgroundBlurDp = it.preferences.backgroundBlurDp,
                     folderColor = it.preferences.folderColor,
@@ -103,6 +105,8 @@ fun FileManagerApp(
             ShellAppearanceSlice(
                 themeMode = s.preferences.themeMode,
                 atmosphericBackground = s.preferences.atmosphericBackground,
+                panelTransparency = s.preferences.panelTransparency,
+                panelBlur = s.preferences.panelBlur,
                 customWallpaperPath = s.preferences.customWallpaperPath,
                 backgroundBlurDp = s.preferences.backgroundBlurDp,
                 folderColor = s.preferences.folderColor,
@@ -359,6 +363,16 @@ fun FileManagerApp(
                 blurDp = shellAppearance.backgroundBlurDp
             )
 
+            val frostedGlass = com.example.ui.components.rememberFrostedGlass(
+                path = shellAppearance.customWallpaperPath,
+                isDark = isDarkEffective,
+                backgroundBlur = shellAppearance.backgroundBlurDp,
+                glassBlur = shellAppearance.panelBlur
+            )
+            com.example.ui.components.FrostedGlassBounds(frostedGlass)
+
+            CompositionLocalProvider(com.example.ui.components.LocalFrostedGlass provides frostedGlass) {
+            com.example.ui.theme.TranslucentPanels(shellAppearance.panelTransparency) {
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (useNavigationRail) {
@@ -414,7 +428,7 @@ fun FileManagerApp(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f * com.example.ui.theme.LocalPanelOpacity.current))
                                         .navigationBarsPadding()
                                 ) {
                                     AnimatedVisibility(
@@ -674,6 +688,8 @@ fun FileManagerApp(
                         }
                     }
                 }
+            }
+            }
             }
         }
     }

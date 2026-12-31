@@ -119,7 +119,7 @@ internal fun WorkspaceNavigationRail(
 ) {
     Row(modifier = Modifier.fillMaxHeight()) {
         NavigationRail(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f * com.example.ui.theme.LocalPanelOpacity.current),
             modifier = Modifier
                 .fillMaxHeight()
                 .statusBarsPadding()

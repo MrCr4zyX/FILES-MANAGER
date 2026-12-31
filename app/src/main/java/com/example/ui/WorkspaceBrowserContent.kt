@@ -117,6 +117,8 @@ import kotlin.random.Random
 internal data class ShellAppearanceSlice(
     val themeMode: ThemeMode,
     val atmosphericBackground: Boolean,
+    val panelTransparency: Float,
+    val panelBlur: Float,
     val customWallpaperPath: String?,
     val backgroundBlurDp: Float,
     val folderColor: FolderColorPreset,

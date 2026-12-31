@@ -119,7 +119,7 @@ internal fun EsStyleTopWorkspaceHeader(
                 if (selectionState.isSelectionMode) {
                     MaterialTheme.colorScheme.primary
                 } else {
-                    MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.96f * com.example.ui.theme.LocalPanelOpacity.current)
                 }
             )
             .statusBarsPadding()

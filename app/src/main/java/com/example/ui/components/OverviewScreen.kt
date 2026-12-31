@@ -406,7 +406,7 @@ fun OverviewScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f * com.example.ui.theme.LocalPanelOpacity.current)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -461,7 +461,7 @@ private fun RecentFileChipCard(
     }
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f * com.example.ui.theme.LocalPanelOpacity.current),
         border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier
             .width(164.dp)
@@ -545,9 +545,9 @@ private fun TopCategoryCounterStrip(
     )
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().frostedGlass(RoundedCornerShape(14.dp)),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f * com.example.ui.theme.LocalPanelOpacity.current),
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
@@ -634,9 +634,10 @@ private fun EsStyleStorageCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .testTag("hero_browse_storage_button"),
+            .testTag("hero_browse_storage_button")
+            .frostedGlass(RoundedCornerShape(14.dp)),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f * com.example.ui.theme.LocalPanelOpacity.current),
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     ) {
@@ -883,9 +884,10 @@ private fun CollapsibleSectionCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier),
+            .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier)
+            .frostedGlass(RoundedCornerShape(14.dp)),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f * com.example.ui.theme.LocalPanelOpacity.current),
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     ) {
@@ -960,7 +962,7 @@ private fun ToolGrid(
                                 if (showCardStyle) {
                                     Modifier
                                         .background(
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f * com.example.ui.theme.LocalPanelOpacity.current)
                                         )
                                         .border(
                                             width = 0.6.dp,

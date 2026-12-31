@@ -1,0 +1,86 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import com.example.util.WallpaperImageOptimizer
+import java.io.File
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** A blurred copy of the wallpaper that panels draw behind themselves (works on every API level). */
+class FrostedGlass(val image: ImageBitmap, val scrim: Color) {
+    var bounds by mutableStateOf(Rect.Zero)
+}
+
+val LocalFrostedGlass = compositionLocalOf<FrostedGlass?> { null }
+
+/** Returns null when there is no custom wallpaper or the glass blur is off. */
+@Composable
+fun rememberFrostedGlass(path: String?, isDark: Boolean, backgroundBlur: Float, glassBlur: Float): FrostedGlass? {
+    val image by produceState<ImageBitmap?>(null, path, backgroundBlur, glassBlur) {
+        value = if (path == null || glassBlur < 0.5f) null else withContext(Dispatchers.IO) {
+            val file = File(path)
+            if (!file.exists()) null else WallpaperImageOptimizer
+                .loadBackdropBitmap(file, (backgroundBlur + glassBlur).coerceAtMost(10f))
+                ?.asImageBitmap()
+        }
+    }
+    // Same scrim as AtmosphericBackdrop, so a panel matches its surroundings.
+    val scrim = if (isDark) {
+        Color(0xFF0A2038).copy(alpha = (0.48f + (backgroundBlur / 10f) * 0.12f).coerceIn(0.48f, 0.60f))
+    } else {
+        Color(0xFFF1F5F9).copy(alpha = (0.80f + (backgroundBlur / 10f) * 0.06f).coerceIn(0.80f, 0.86f))
+    }
+    val bitmap = image ?: return null
+    return remember(bitmap, scrim) { FrostedGlass(bitmap, scrim) }
+}
+
+/** Invisible full-size probe: records where the wallpaper is drawn so panels can line up with it. */
+@Composable
+fun FrostedGlassBounds(glass: FrostedGlass?) {
+    if (glass != null) {
+        Box(Modifier.fillMaxSize().onGloballyPositioned { glass.bounds = it.boundsInRoot() })
+    }
+}
+
+@Composable
+fun Modifier.frostedGlass(shape: Shape): Modifier {
+    val glass = LocalFrostedGlass.current ?: return this
+    var position by remember { mutableStateOf(Offset.Zero) }
+    return this
+        .onGloballyPositioned { position = it.positionInRoot() }
+        .clip(shape)
+        .drawBehind {
+            val area = glass.bounds
+            if (area.width <= 0f || area.height <= 0f) return@drawBehind
+            // Same center-crop mapping as the wallpaper itself.
+            val scale = maxOf(area.width / glass.image.width, area.height / glass.image.height)
+            val width = glass.image.width * scale
+            val height = glass.image.height * scale
+            drawImage(
+                image = glass.image,
+                dstOffset = IntOffset(
+                    (area.left + (area.width - width) / 2f - position.x).roundToInt(),
+                    (area.top + (area.height - height) / 2f - position.y).roundToInt()
+                ),
+                dstSize = IntSize(width.roundToInt(), height.roundToInt())
+            )
+            drawRect(glass.scrim)
+        }
+}

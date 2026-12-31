@@ -146,3 +146,24 @@ fun TepSachTheme(
         )
     }
 }
+
+/** Opacity of the main-screen panels (bars and cards), 1f = solid. */
+val LocalPanelOpacity = androidx.compose.runtime.compositionLocalOf { 1f }
+
+/** Makes surfaces see-through so the wallpaper shows. Dialog, sheet and menu container colors are unchanged. */
+@Composable
+fun TranslucentPanels(transparency: Float, content: @Composable () -> Unit) {
+    val opacity = 1f - transparency.coerceIn(0f, 80f) / 100f
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.runtime.CompositionLocalProvider(LocalPanelOpacity provides opacity) {
+        MaterialTheme(
+            colorScheme = colors.copy(
+                surface = colors.surface.copy(alpha = opacity),
+                surfaceVariant = colors.surfaceVariant.copy(alpha = opacity)
+            ),
+            typography = MaterialTheme.typography,
+            shapes = MaterialTheme.shapes,
+            content = content
+        )
+    }
+}

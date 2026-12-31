@@ -2980,6 +2980,14 @@ class FileManagerViewModel(
 
     private var blurSaveJob: Job? = null
 
+    fun setPanelBlur(level: Float) {
+        viewModelScope.launch { preferencesRepository.setPanelBlur(level) }
+    }
+
+    fun setPanelTransparency(percent: Float) {
+        viewModelScope.launch { preferencesRepository.setPanelTransparency(percent) }
+    }
+
     fun setBackgroundBlurDp(blurDp: Float) {
         val rounded = kotlin.math.round(blurDp).coerceIn(0f, 10f)
         blurSaveJob?.cancel()

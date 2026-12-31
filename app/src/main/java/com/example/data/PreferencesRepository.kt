@@ -45,6 +45,8 @@ class PreferencesRepository(private val context: Context) {
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden_files")
         val ATMOSPHERIC_BG = booleanPreferencesKey("atmospheric_bg")
         val CUSTOM_WALLPAPER_PATH = stringPreferencesKey("custom_wallpaper_path")
+        val PANEL_BLUR = androidx.datastore.preferences.core.floatPreferencesKey("panel_blur")
+        val PANEL_TRANSPARENCY = androidx.datastore.preferences.core.floatPreferencesKey("panel_transparency")
         val BACKGROUND_BLUR_DP = floatPreferencesKey("background_blur_dp")
         val FOLDER_COLOR = stringPreferencesKey("folder_color")
         val FAVORITE_PATHS = stringSetPreferencesKey("favorite_paths")
@@ -76,6 +78,8 @@ class PreferencesRepository(private val context: Context) {
             showHiddenFiles = prefs[Keys.SHOW_HIDDEN] ?: false,
             atmosphericBackground = prefs[Keys.ATMOSPHERIC_BG] ?: true,
             customWallpaperPath = rawWallpaper,
+            panelBlur = (prefs[Keys.PANEL_BLUR] ?: 4f).coerceIn(0f, 10f),
+            panelTransparency = (prefs[Keys.PANEL_TRANSPARENCY] ?: 30f).coerceIn(0f, 80f),
             backgroundBlurDp = (prefs[Keys.BACKGROUND_BLUR_DP] ?: 4f).coerceIn(0f, 10f),
             folderColor = prefs[Keys.FOLDER_COLOR]?.let { runCatching { FolderColorPreset.valueOf(it) }.getOrNull() }
                 ?: FolderColorPreset.GREEN,
@@ -98,6 +102,14 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.IMAGE_CACHE_LIMIT_MB] ?: ImageCacheManager.readSavedLimitMb(context)
             )
         )
+    }
+
+    suspend fun setPanelBlur(level: Float) {
+        context.userPreferencesDataStore.edit { it[Keys.PANEL_BLUR] = level.coerceIn(0f, 10f) }
+    }
+
+    suspend fun setPanelTransparency(percent: Float) {
+        context.userPreferencesDataStore.edit { it[Keys.PANEL_TRANSPARENCY] = percent.coerceIn(0f, 80f) }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {

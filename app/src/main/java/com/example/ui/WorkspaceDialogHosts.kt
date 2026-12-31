@@ -135,6 +135,8 @@ internal fun WorkspaceAuxiliaryDialogsHost(
             },
             onClearWallpaper = { viewModel.clearCustomWallpaper() },
             onBlurChange = { viewModel.setBackgroundBlurDp(it) },
+            onPanelTransparencyChange = { viewModel.setPanelTransparency(it) },
+            onPanelBlurChange = { viewModel.setPanelBlur(it) },
             onFolderColorChange = { viewModel.setFolderColor(it) },
             onImageCacheLimitChange = { viewModel.setImageCacheLimitMb(it) },
             onClearImageCache = { viewModel.clearImageCache(context) },
