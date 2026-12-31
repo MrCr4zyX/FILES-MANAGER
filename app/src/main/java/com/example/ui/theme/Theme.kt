@@ -115,7 +115,6 @@ fun SuppressForceDarkForReader(isDarkReader: Boolean) {
 @Composable
 fun TepSachTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
-    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -124,11 +123,7 @@ fun TepSachTheme(
         ThemeMode.DARK -> true
     }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val colorScheme = if (dynamicColor && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-        if (darkTheme) androidx.compose.material3.dynamicDarkColorScheme(context)
-        else androidx.compose.material3.dynamicLightColorScheme(context)
-    } else if (darkTheme) DarkColors else LightColors
+    val colorScheme = if (darkTheme) DarkColors else LightColors
 
     val view = LocalView.current
     if (!view.isInEditMode) {

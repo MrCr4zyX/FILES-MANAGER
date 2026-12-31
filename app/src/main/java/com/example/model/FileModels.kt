@@ -622,7 +622,6 @@ enum class FolderColorPreset(
 
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val dynamicColor: Boolean = false,
     val viewPreset: ViewPreset = ViewPreset.DETAIL_LARGE,
     val sortOption: SortOption = SortOption.DATE,
     val sortDirection: SortDirection = SortDirection.DESCENDING,

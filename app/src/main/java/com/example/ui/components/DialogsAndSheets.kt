@@ -681,7 +681,6 @@ fun AppearanceSettingsDialog(
     preferences: UserPreferences,
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
-    onDynamicColorChange: (Boolean) -> Unit = {},
     onShowHiddenChange: (Boolean) -> Unit,
     onAtmosphericBgChange: (Boolean) -> Unit,
     onPickWallpaper: () -> Unit,
@@ -795,17 +794,6 @@ fun AppearanceSettingsDialog(
                                         .testTag("theme_chip_${mode.name.lowercase()}")
                                 )
                             }
-                        }
-                    }
-
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Màu theo hình nền máy", modifier = Modifier.weight(1f))
-                            androidx.compose.material3.Switch(
-                                checked = preferences.dynamicColor,
-                                onCheckedChange = onDynamicColorChange,
-                                modifier = Modifier.testTag("dynamic_color_switch")
-                            )
                         }
                     }
 

@@ -125,7 +125,6 @@ internal fun WorkspaceAuxiliaryDialogsHost(
             preferences = settingsState.preferences,
             onDismiss = onDismissAppearance,
             onThemeModeChange = { viewModel.setThemeMode(it) },
-            onDynamicColorChange = { viewModel.setDynamicColor(it) },
             onShowHiddenChange = { viewModel.setShowHiddenFiles(it) },
             onAtmosphericBgChange = { viewModel.setAtmosphericBackground(it) },
             onPickWallpaper = onPickWallpaper,

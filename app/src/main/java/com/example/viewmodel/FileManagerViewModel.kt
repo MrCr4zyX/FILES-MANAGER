@@ -253,11 +253,6 @@ class FileManagerViewModel(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.preferences.themeMode)
 
-    val dynamicColorState: StateFlow<Boolean> = _uiState
-        .map { it.preferences.dynamicColor }
-        .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value.preferences.dynamicColor)
-
     val closeViewOnPcOnExitState: StateFlow<Boolean> = _uiState
         .map { it.viewOnPcSettings.closeOnExit }
         .distinctUntilChanged()
@@ -2961,10 +2956,6 @@ class FileManagerViewModel(
             val added = preferencesRepository.toggleFavorite(path)
             emitMessage(if (added) "Đã thêm vào Dấu trang." else "Đã gỡ khỏi Dấu trang.")
         }
-    }
-
-    fun setDynamicColor(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setDynamicColor(enabled) }
     }
 
     fun setThemeMode(mode: ThemeMode) {

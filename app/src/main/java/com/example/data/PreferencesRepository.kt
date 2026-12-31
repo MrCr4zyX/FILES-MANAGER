@@ -45,7 +45,6 @@ class PreferencesRepository(private val context: Context) {
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden_files")
         val ATMOSPHERIC_BG = booleanPreferencesKey("atmospheric_bg")
         val CUSTOM_WALLPAPER_PATH = stringPreferencesKey("custom_wallpaper_path")
-        val DYNAMIC_COLOR = androidx.datastore.preferences.core.booleanPreferencesKey("dynamic_color")
         val BACKGROUND_BLUR_DP = floatPreferencesKey("background_blur_dp")
         val FOLDER_COLOR = stringPreferencesKey("folder_color")
         val FAVORITE_PATHS = stringSetPreferencesKey("favorite_paths")
@@ -77,7 +76,6 @@ class PreferencesRepository(private val context: Context) {
             showHiddenFiles = prefs[Keys.SHOW_HIDDEN] ?: false,
             atmosphericBackground = prefs[Keys.ATMOSPHERIC_BG] ?: true,
             customWallpaperPath = rawWallpaper,
-            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
             backgroundBlurDp = (prefs[Keys.BACKGROUND_BLUR_DP] ?: 4f).coerceIn(0f, 10f),
             folderColor = prefs[Keys.FOLDER_COLOR]?.let { runCatching { FolderColorPreset.valueOf(it) }.getOrNull() }
                 ?: FolderColorPreset.GREEN,
@@ -100,10 +98,6 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.IMAGE_CACHE_LIMIT_MB] ?: ImageCacheManager.readSavedLimitMb(context)
             )
         )
-    }
-
-    suspend fun setDynamicColor(enabled: Boolean) {
-        context.userPreferencesDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
