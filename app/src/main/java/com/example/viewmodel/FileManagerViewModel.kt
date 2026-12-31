@@ -177,6 +177,12 @@ internal data class CloudUploadControl(
     var job: Job? = null
 )
 
+internal data class UploadUriMetadata(
+    val fileName: String,
+    val sizeBytes: Long,
+    val mimeType: String
+)
+
 class FileManagerViewModel(
     internal val appContext: Context,
     internal val fileRepository: FileRepository,
@@ -1075,11 +1081,6 @@ class FileManagerViewModel(
     }
 
 
-    private data class UploadUriMetadata(
-        val fileName: String,
-        val sizeBytes: Long,
-        val mimeType: String
-    )
 
     internal fun resolveUploadMetadata(uri: Uri): UploadUriMetadata {
         var name: String? = null
