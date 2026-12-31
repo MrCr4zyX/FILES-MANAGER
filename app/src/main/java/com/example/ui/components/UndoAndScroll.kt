@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -26,6 +27,40 @@ import com.example.viewmodel.FileManagerViewModel
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+private val NoticeText = Color(0xFF0F172A)
+private val NoticeAccent = Color(0xFF0277BD)
+
+/** White, slightly see-through card with a light (level 5) wallpaper blur, shared by all notices. */
+@Composable
+private fun NoticeCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    val hasGlass = LocalFrostedGlass.current != null
+    Surface(
+        // With a wallpaper the white tint is drawn by frostedGlass; without one, use a plain see-through white.
+        color = if (hasGlass) Color.Transparent else Color.White.copy(alpha = 0.90f),
+        contentColor = NoticeText,
+        shape = shape,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .frostedGlass(shape, notice = true).then(modifier),
+        content = content
+    )
+}
+
+@Composable
+fun FrostedSnackbar(data: SnackbarData) {
+    NoticeCard {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(data.visuals.message, Modifier.weight(1f))
+            data.visuals.actionLabel?.let { label ->
+                TextButton(onClick = { data.performAction() }) { Text(label, color = NoticeAccent) }
+            }
+            if (data.visuals.withDismissAction) {
+                IconButton(onClick = { data.dismiss() }) { Icon(Icons.Filled.Close, contentDescription = "Đóng") }
+            }
+        }
+    }
+}
+
 /** Small "deleted" bar with a 10 second countdown, Undo and close. */
 @Composable
 fun UndoDeleteBar(viewModel: FileManagerViewModel) {
@@ -42,26 +77,23 @@ fun UndoDeleteBar(viewModel: FileManagerViewModel) {
         }
         viewModel.dismissUndoDelete(undo.id)
     }
-    val shape = RoundedCornerShape(12.dp)
-    Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = shape,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
-            .frostedGlass(shape).testTag("undo_delete_bar")
-    ) {
+    NoticeCard(Modifier.testTag("undo_delete_bar")) {
         Column {
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Đã xoá ${undo.moves.size} mục · ${seconds}s", Modifier.weight(1f))
                 TextButton(onClick = { viewModel.undoLastDelete() }) {
-                    Text("Hoàn tác", color = MaterialTheme.colorScheme.primary)
+                    Text("Hoàn tác", color = NoticeAccent, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                 }
                 IconButton(onClick = { viewModel.dismissUndoDelete(undo.id) }) {
                     Icon(Icons.Filled.Close, contentDescription = "Đóng")
                 }
             }
-            LinearProgressIndicator(progress = { remaining.value }, modifier = Modifier.fillMaxWidth().height(3.dp))
+            LinearProgressIndicator(
+                progress = { remaining.value },
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+                color = NoticeAccent,
+                trackColor = NoticeAccent.copy(alpha = 0.18f)
+            )
         }
     }
 }

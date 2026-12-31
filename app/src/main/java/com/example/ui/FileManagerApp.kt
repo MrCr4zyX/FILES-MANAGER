@@ -394,7 +394,7 @@ fun FileManagerApp(
                         snackbarHost = {
                             Column {
                                 com.example.ui.components.UndoDeleteBar(viewModel)
-                                SnackbarHost(hostState = snackbarHostState)
+                                SnackbarHost(hostState = snackbarHostState) { com.example.ui.components.FrostedSnackbar(it) }
                             }
                         },
                         topBar = {

@@ -24,7 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** A blurred copy of the wallpaper that panels draw behind themselves (works on every API level). */
-class FrostedGlass(val image: ImageBitmap, val strongImage: ImageBitmap, val scrim: Color) {
+class FrostedGlass(val image: ImageBitmap, val strongImage: ImageBitmap, val noticeImage: ImageBitmap, val scrim: Color) {
     var bounds by mutableStateOf(Rect.Zero)
 }
 
@@ -34,14 +34,14 @@ val LocalFrostedGlass = compositionLocalOf<FrostedGlass?> { null }
 @Composable
 fun rememberFrostedGlass(path: String?, isDark: Boolean, backgroundBlur: Float, glassBlur: Float): FrostedGlass? {
     // Panels get a medium blur; buttons sitting on them get a stronger one.
-    val images by produceState<Pair<ImageBitmap, ImageBitmap>?>(null, path, backgroundBlur, glassBlur) {
+    val images by produceState<Triple<ImageBitmap, ImageBitmap, ImageBitmap>?>(null, path, backgroundBlur, glassBlur) {
         value = if (path == null) null else withContext(Dispatchers.IO) {
             val file = File(path)
             fun load(level: Float) =
                 WallpaperImageOptimizer.loadBackdropBitmap(file, level.coerceAtMost(10f))?.asImageBitmap()
             val panel = backgroundBlur + glassBlur * 0.7f
             val normal = if (file.exists()) load(panel) else null
-            normal?.let { it to (load(panel + 4f) ?: it) }
+            normal?.let { Triple(it, load(panel + 4f) ?: it, load(5f) ?: it) }
         }
     }
     // Same scrim as AtmosphericBackdrop, so a panel matches its surroundings.
@@ -51,7 +51,7 @@ fun rememberFrostedGlass(path: String?, isDark: Boolean, backgroundBlur: Float, 
         Color(0xFFF1F5F9).copy(alpha = (0.80f + (backgroundBlur / 10f) * 0.06f).coerceIn(0.80f, 0.86f))
     }
     val loaded = images ?: return null
-    return remember(loaded, scrim) { FrostedGlass(loaded.first, loaded.second, scrim) }
+    return remember(loaded, scrim) { FrostedGlass(loaded.first, loaded.second, loaded.third, scrim) }
 }
 
 /** Invisible full-size probe: records where the wallpaper is drawn so panels can line up with it. */
@@ -63,7 +63,7 @@ fun FrostedGlassBounds(glass: FrostedGlass?) {
 }
 
 @Composable
-fun Modifier.frostedGlass(shape: Shape, strong: Boolean = false): Modifier {
+fun Modifier.frostedGlass(shape: Shape, strong: Boolean = false, notice: Boolean = false): Modifier {
     val glass = LocalFrostedGlass.current ?: return this
     var position by remember { mutableStateOf(Offset.Zero) }
     return this
@@ -72,7 +72,11 @@ fun Modifier.frostedGlass(shape: Shape, strong: Boolean = false): Modifier {
         .drawBehind {
             val area = glass.bounds
             if (area.width <= 0f || area.height <= 0f) return@drawBehind
-            val image = if (strong) glass.strongImage else glass.image
+            val image = when {
+                notice -> glass.noticeImage
+                strong -> glass.strongImage
+                else -> glass.image
+            }
             // Same center-crop mapping as the wallpaper itself.
             val scale = maxOf(area.width / image.width, area.height / image.height)
             val width = image.width * scale
@@ -85,6 +89,7 @@ fun Modifier.frostedGlass(shape: Shape, strong: Boolean = false): Modifier {
                 ),
                 dstSize = IntSize(width.roundToInt(), height.roundToInt())
             )
-            drawRect(glass.scrim)
+            // Notices are white frosted glass; panels keep the wallpaper scrim.
+            drawRect(if (notice) Color.White.copy(alpha = 0.76f) else glass.scrim)
         }
 }
