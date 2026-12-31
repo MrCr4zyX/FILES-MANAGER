@@ -345,7 +345,7 @@ fun WallpaperCropDialog(
                                         .fillMaxSize()
                                         .then(
                                             if (previewBlur && initialBlurDp > 0.5f) {
-                                                Modifier.blur(initialBlurDp.dp)
+                                                Modifier.blur((com.example.util.WallpaperImageOptimizer.backdropSigma(initialBlurDp) * 0.8f).dp)
                                             } else {
                                                 Modifier
                                             }

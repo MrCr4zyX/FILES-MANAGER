@@ -681,6 +681,7 @@ fun AppearanceSettingsDialog(
     preferences: UserPreferences,
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit = {},
     onShowHiddenChange: (Boolean) -> Unit,
     onAtmosphericBgChange: (Boolean) -> Unit,
     onPickWallpaper: () -> Unit,
@@ -713,7 +714,7 @@ fun AppearanceSettingsDialog(
 
     val dismissWithCommit = {
         isDraggingBlur = false
-        val rounded = kotlin.math.round(localBlurDp).coerceIn(0f, 24f)
+        val rounded = kotlin.math.round(localBlurDp).coerceIn(0f, 10f)
         if (kotlin.math.abs(rounded - preferences.backgroundBlurDp) > 0.25f) {
             onBlurChange(rounded)
         }
@@ -797,6 +798,17 @@ fun AppearanceSettingsDialog(
                         }
                     }
 
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Màu theo hình nền máy", modifier = Modifier.weight(1f))
+                            androidx.compose.material3.Switch(
+                                checked = preferences.dynamicColor,
+                                onCheckedChange = onDynamicColorChange,
+                                modifier = Modifier.testTag("dynamic_color_switch")
+                            )
+                        }
+                    }
+
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     // 2. Custom wallpaper + blur
@@ -859,7 +871,7 @@ fun AppearanceSettingsDialog(
                                             modifier = Modifier.fillMaxSize()
                                         )
                                         if (localBlurDp > 0.5f) {
-                                            val previewScrimAlpha = (localBlurDp / 24f * 0.55f).coerceIn(0f, 0.55f)
+                                            val previewScrimAlpha = (localBlurDp / 10f * 0.30f).coerceIn(0f, 0.30f)
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxSize()
@@ -977,15 +989,15 @@ fun AppearanceSettingsDialog(
                                 value = localBlurDp,
                                 onValueChange = {
                                     isDraggingBlur = true
-                                    localBlurDp = kotlin.math.round(it).coerceIn(0f, 24f)
+                                    localBlurDp = kotlin.math.round(it).coerceIn(0f, 10f)
                                 },
                                 onValueChangeFinished = {
                                     isDraggingBlur = false
-                                    val committed = kotlin.math.round(localBlurDp).coerceIn(0f, 24f)
+                                    val committed = kotlin.math.round(localBlurDp).coerceIn(0f, 10f)
                                     localBlurDp = committed
                                     onBlurChange(committed)
                                 },
-                                valueRange = 0f..24f,
+                                valueRange = 0f..10f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = MaterialTheme.colorScheme.primary,
                                     activeTrackColor = MaterialTheme.colorScheme.primary

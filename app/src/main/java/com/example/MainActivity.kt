@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.viewmodel.handleCloudOAuthRedirect
+import com.example.viewmodel.openCloudDriveTab
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -53,6 +55,7 @@ class MainActivity : FragmentActivity() {
                 )
             )
             val themeMode by viewModel.themeModeState.collectAsStateWithLifecycle()
+            val dynamicColor by viewModel.dynamicColorState.collectAsStateWithLifecycle()
             val closeViewOnPcOnExit by viewModel.closeViewOnPcOnExitState.collectAsStateWithLifecycle()
             val reopenNonce by openAudioPlayerNonce.collectAsStateWithLifecycle()
             val viewOnPcNonce by openViewOnPcNonce.collectAsStateWithLifecycle()
@@ -83,7 +86,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            TepSachTheme(themeMode = themeMode) {
+            TepSachTheme(themeMode = themeMode, dynamicColor = dynamicColor) {
                 FileManagerApp(viewModel = viewModel)
             }
         }

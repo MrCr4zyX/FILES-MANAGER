@@ -1,5 +1,7 @@
 package com.example.ui
 
+import com.example.viewmodel.setCloudUploadMinimized
+import com.example.viewmodel.openCloudDriveTab
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut

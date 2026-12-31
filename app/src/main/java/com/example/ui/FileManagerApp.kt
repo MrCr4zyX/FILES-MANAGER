@@ -1,5 +1,8 @@
 package com.example.ui
 
+import com.example.viewmodel.openCloudDriveTab
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -376,7 +379,12 @@ fun FileManagerApp(
                         containerColor = Color.Transparent,
                         contentColor = MaterialTheme.colorScheme.onBackground,
                         contentWindowInsets = WindowInsets.safeDrawing,
-                        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                        snackbarHost = {
+                            Column {
+                                com.example.ui.components.UndoDeleteBar(viewModel)
+                                SnackbarHost(hostState = snackbarHostState)
+                            }
+                        },
                         topBar = {
                             EsStyleTopWorkspaceHeader(
                                 workspaceState = workspaceState,
@@ -528,6 +536,8 @@ fun FileManagerApp(
                             val secondaryTab = workspaceState.secondaryTab
                             val secondaryIndex = workspaceState.resolvedSecondaryTabIndex
                             if (workspaceState.isDualPaneEnabled && canUseDualPane && secondaryTab != null && secondaryIndex != null) {
+                                var dropBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+                                var dropHover by remember { mutableStateOf(false) }
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -542,7 +552,9 @@ fun FileManagerApp(
                                             },
                                             onMoveToOtherPane = {
                                                 viewModel.transferSelectionToTab(secondaryTab.id, ClipboardOperation.MOVE)
-                                            }
+                                            },
+                                            isOverTarget = { dropBounds.contains(it) },
+                                            onHoverTarget = { dropHover = it }
                                         )
                                     }
 
@@ -579,7 +591,9 @@ fun FileManagerApp(
                                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                                         )
 
-                                        Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                                        Column(modifier = Modifier.weight(1f).fillMaxSize()
+                                            .onGloballyPositioned { dropBounds = it.boundsInRoot() }
+                                            .background(if (dropHover) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent)) {
                                             DualPaneHeaderBar(
                                                 paneLabel = "right",
                                                 tab = secondaryTab,

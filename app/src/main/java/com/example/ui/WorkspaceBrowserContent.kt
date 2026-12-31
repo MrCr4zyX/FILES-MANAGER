@@ -1,5 +1,31 @@
 package com.example.ui
 
+import com.example.viewmodel.deleteCloudFile
+import com.example.viewmodel.renameCloudFile
+import com.example.viewmodel.downloadCloudFile
+import com.example.viewmodel.setCloudUploadMinimized
+import com.example.viewmodel.dismissCloudUploadTask
+import com.example.viewmodel.cancelCloudUpload
+import com.example.viewmodel.resumeCloudUpload
+import com.example.viewmodel.pauseCloudUpload
+import com.example.viewmodel.uploadUriToCloud
+import com.example.viewmodel.createCloudFolder
+import com.example.viewmodel.navigateCloudUp
+import com.example.viewmodel.navigateCloudBreadcrumb
+import com.example.viewmodel.loadCloudTextPreview
+import com.example.viewmodel.openCloudFolder
+import com.example.viewmodel.searchCloudDrive
+import com.example.viewmodel.loadMoreCloudFiles
+import com.example.viewmodel.refreshCloudDrive
+import com.example.viewmodel.disconnectCloudAccount
+import com.example.viewmodel.selectCloudAccount
+import com.example.viewmodel.handleCloudOAuthRedirect
+import com.example.viewmodel.dismissCloudSetupGuidance
+import com.example.viewmodel.cancelCloudAuthentication
+import com.example.viewmodel.setCloudAuthenticating
+import com.example.viewmodel.connectCloudProvider
+import com.example.viewmodel.isCloudProviderConfigured
+import com.example.viewmodel.openCloudDriveTab
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -499,10 +525,10 @@ internal fun AtmosphericBackdrop(
                 )
             }
             val scrimColor = if (isDark) {
-                val alpha = (0.48f + (blurDp / 24f) * 0.24f).coerceIn(0.48f, 0.74f)
+                val alpha = (0.48f + (blurDp / 10f) * 0.12f).coerceIn(0.48f, 0.60f)
                 Color(0xFF070A10).copy(alpha = alpha)
             } else {
-                val alpha = (0.80f + (blurDp / 24f) * 0.12f).coerceIn(0.80f, 0.92f)
+                val alpha = (0.80f + (blurDp / 10f) * 0.06f).coerceIn(0.80f, 0.86f)
                 Color(0xFFF1F5F9).copy(alpha = alpha)
             }
             Box(
@@ -548,7 +574,7 @@ internal fun AtmosphericBackdrop(
                     center = glowCenter,
                     radius = glowRadius
                 )
-                val softStarFactor = (blurDp / 24f).coerceIn(0f, 1f)
+                val softStarFactor = (blurDp / 10f).coerceIn(0f, 1f)
                 val starHaloScale = 1.6f + softStarFactor * 1.4f
                 val starCoreAlpha = 0.24f - softStarFactor * 0.06f
                 onDrawBehind {
@@ -707,6 +733,7 @@ internal fun TabFileBrowserContent(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         }
 
+        Box(modifier = Modifier.fillMaxSize()) {
         when {
             tab.errorMessage != null -> {
                 EmptyDirectoryState(
@@ -784,6 +811,7 @@ internal fun TabFileBrowserContent(
             viewPreset.style == ViewStyle.GALLERY_GRID -> {
                 val columns = if (isWideScreen) 6 else 4
                 val gridState = rememberLazyGridState()
+                com.example.ui.components.FastScrollbar(renderedItems.size, { gridState.firstVisibleItemIndex }) { gridState.scrollToItem(it) }
                 LaunchedEffect(gridState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -825,6 +853,7 @@ internal fun TabFileBrowserContent(
             viewPreset.style == ViewStyle.WATERFALL -> {
                 val columns = if (isWideScreen) 3 else 2
                 val staggeredState = rememberLazyStaggeredGridState()
+                com.example.ui.components.FastScrollbar(renderedItems.size, { staggeredState.firstVisibleItemIndex }) { staggeredState.scrollToItem(it) }
                 LaunchedEffect(staggeredState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { staggeredState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -865,6 +894,7 @@ internal fun TabFileBrowserContent(
 
             viewPreset.style == ViewStyle.MODERN_LIST -> {
                 val listState = rememberLazyListState()
+                com.example.ui.components.FastScrollbar(renderedItems.size, { listState.firstVisibleItemIndex }) { listState.scrollToItem(it) }
                 LaunchedEffect(listState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -908,6 +938,7 @@ internal fun TabFileBrowserContent(
                 }
                 val columns = if (isWideScreen) baseCols + 2 else baseCols
                 val gridState = rememberLazyGridState()
+                com.example.ui.components.FastScrollbar(renderedItems.size, { gridState.firstVisibleItemIndex }) { gridState.scrollToItem(it) }
                 LaunchedEffect(gridState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -947,6 +978,7 @@ internal fun TabFileBrowserContent(
 
             else -> {
                 val listState = rememberLazyListState()
+                com.example.ui.components.FastScrollbar(renderedItems.size, { listState.firstVisibleItemIndex }) { listState.scrollToItem(it) }
                 LaunchedEffect(listState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -981,6 +1013,7 @@ internal fun TabFileBrowserContent(
                     }
                 }
             }
+        }
         }
     }
 }

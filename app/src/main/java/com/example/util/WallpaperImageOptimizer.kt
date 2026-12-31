@@ -236,6 +236,12 @@ object WallpaperImageOptimizer {
         }
     }
 
+    /** Blur strength for levels 0..10, as a Gaussian sigma on a 1080 px long edge. Gentle at low levels. */
+    fun backdropSigma(level: Float): Float {
+        val l = level.coerceIn(0f, 10f)
+        return 0.25f * l * l + 0.75f * l
+    }
+
     /**
      * Loads a lightweight wallpaper bitmap for full-screen backdrops.
      * When [blurDp] > 0.5f, the image is downscaled and blurred once on CPU so Compose never has
@@ -244,7 +250,12 @@ object WallpaperImageOptimizer {
     fun loadBackdropBitmap(file: File, blurDp: Float): Bitmap? {
         if (!file.exists() || !file.canRead()) return null
         val shouldBlur = blurDp > 0.5f
-        val maxDim = if (shouldBlur) 220 else 1080
+        // Downscale gradually: only strong blur can hide a small source bitmap.
+        val maxDim = when {
+            blurDp <= 3f -> 1080
+            blurDp <= 6f -> 720
+            else -> 360
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -261,8 +272,9 @@ object WallpaperImageOptimizer {
 
         if (!shouldBlur) return scaled
 
-        // Scale blur radius proportionally to the downscaled bitmap so it matches visual dp blur.
-        val radius = ((blurDp / 2.2f).toInt()).coerceIn(1, 10)
+        // Radius of a two-pass box blur giving the target sigma at this bitmap's real size.
+        val sigma = backdropSigma(blurDp) * maxOf(scaled.width, scaled.height) / 1080f
+        val radius = kotlin.math.round((kotlin.math.sqrt(1f + 6f * sigma * sigma) - 1f) / 2f).toInt().coerceAtLeast(1)
         val blurred = fastSeparableBoxBlur(scaled, radius, passes = 2)
         if (blurred !== scaled) scaled.recycle()
         return blurred

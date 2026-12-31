@@ -1333,7 +1333,10 @@ class FileRepository internal constructor(
         }
     }
 
-    suspend fun moveToTrash(paths: Collection<String>): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun moveToTrash(
+        paths: Collection<String>,
+        onMoved: (original: String, trashed: String) -> Unit = { _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val trashDir = getTrashDirectory()
             var movedCount = 0
@@ -1363,6 +1366,7 @@ class FileRepository internal constructor(
                     DirectoryCache.invalidateDirectory(trashDir.absolutePath)
                     FileHashCache.invalidateSubtree(source.absolutePath)
                     fileIndexRepository.removeSubtree(source.absolutePath)
+                    onMoved(path, target.absolutePath)
                     parentDir?.let { affectedParents.putIfAbsent(it.absolutePath, it to parentMtimeBefore) }
                 } else {
                     val copied = if (source.isDirectory) {
@@ -1377,6 +1381,7 @@ class FileRepository internal constructor(
                         DirectoryCache.invalidateDirectory(trashDir.absolutePath)
                         FileHashCache.invalidateSubtree(source.absolutePath)
                         fileIndexRepository.removeSubtree(source.absolutePath)
+                        onMoved(path, target.absolutePath)
                         parentDir?.let { affectedParents.putIfAbsent(it.absolutePath, it to parentMtimeBefore) }
                     }
                 }
@@ -1389,6 +1394,30 @@ class FileRepository internal constructor(
             }
             movedCount
         }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    /** Put items back where they were. Existing files are never overwritten. */
+    suspend fun restoreFromTrash(moves: List<Pair<String, String>>): Int = withContext(Dispatchers.IO) {
+        var restored = 0
+        for ((original, trashed) in moves.asReversed()) {
+            currentCoroutineContext().ensureActive()
+            val source = File(trashed)
+            val target = File(original)
+            val parent = target.parentFile ?: continue
+            if (!source.exists() || target.exists() || (!parent.isDirectory && !parent.mkdirs())) continue
+            val ok = source.renameTo(target) || runCatching {
+                source.copyRecursively(target, overwrite = false) && source.deleteRecursively()
+            }.getOrDefault(false)
+            if (!ok) continue
+            restored++
+            DirectoryCache.invalidateSubtree(source.absolutePath)
+            DirectoryCache.invalidateDirectory(parent.absolutePath)
+            FileHashCache.invalidateSubtree(target.absolutePath)
+            // A null stamp marks the search index incomplete, so it is rebuilt with the restored item.
+            fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, null)
+            android.media.MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+        }
+        restored
     }
 
     suspend fun deleteFilesPermanently(paths: Collection<String>): Result<Int> = withContext(Dispatchers.IO) {

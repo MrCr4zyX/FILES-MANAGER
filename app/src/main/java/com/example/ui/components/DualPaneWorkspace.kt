@@ -1,5 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -187,8 +195,23 @@ fun CrossPaneTransferBar(
     selectedCount: Int,
     targetPaneTitle: String,
     onCopyToOtherPane: () -> Unit,
-    onMoveToOtherPane: () -> Unit
+    onMoveToOtherPane: () -> Unit,
+    isOverTarget: (androidx.compose.ui.geometry.Offset) -> Boolean = { false },
+    onHoverTarget: (Boolean) -> Unit = {}
 ) {
+    var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var finger by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var askDrop by remember { mutableStateOf(false) }
+    val overTarget by rememberUpdatedState(isOverTarget)
+    val hover by rememberUpdatedState(onHoverTarget)
+    if (askDrop) {
+        AlertDialog(
+            onDismissRequest = { askDrop = false },
+            title = { Text("Thả $selectedCount mục vào $targetPaneTitle") },
+            confirmButton = { TextButton(onClick = { askDrop = false; onMoveToOtherPane() }) { Text("Di chuyển") } },
+            dismissButton = { TextButton(onClick = { askDrop = false; onCopyToOtherPane() }) { Text("Sao chép") } }
+        )
+    }
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
         shape = RoundedCornerShape(12.dp),
@@ -204,6 +227,23 @@ fun CrossPaneTransferBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Icon(
+                Icons.Filled.DragIndicator,
+                contentDescription = "Kéo sang khung bên phải",
+                modifier = Modifier
+                    .size(40.dp)
+                    .padding(8.dp)
+                    .onGloballyPositioned { origin = it.positionInRoot() }
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = { finger = origin + it },
+                            onDrag = { change, amount -> change.consume(); finger += amount; hover(overTarget(finger)) },
+                            onDragEnd = { if (overTarget(finger)) askDrop = true; hover(false) },
+                            onDragCancel = { hover(false) }
+                        )
+                    }
+                    .testTag("dual_pane_drag_handle")
+            )
             Text(
                 text = "Chuyển nhanh $selectedCount mục → $targetPaneTitle",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),

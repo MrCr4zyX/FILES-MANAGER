@@ -622,13 +622,14 @@ enum class FolderColorPreset(
 
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val dynamicColor: Boolean = false,
     val viewPreset: ViewPreset = ViewPreset.DETAIL_LARGE,
     val sortOption: SortOption = SortOption.DATE,
     val sortDirection: SortDirection = SortDirection.DESCENDING,
     val showHiddenFiles: Boolean = false,
     val atmosphericBackground: Boolean = true,
     val customWallpaperPath: String? = null,
-    val backgroundBlurDp: Float = 8f,
+    val backgroundBlurDp: Float = 4f,
     val folderColor: FolderColorPreset = FolderColorPreset.GREEN,
     val favoritePaths: Set<String> = emptySet(),
     val recentMediaFolderPaths: List<String> = emptyList(),
