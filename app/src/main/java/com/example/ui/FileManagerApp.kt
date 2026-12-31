@@ -62,6 +62,9 @@ import com.example.model.ClipboardOperation
 import com.example.model.FileItem
 import com.example.model.TabKind
 import com.example.model.ThemeMode
+import com.example.ui.components.LocalNoticeLiveBackdrop
+import com.example.ui.components.captureNoticeSource
+import com.example.ui.components.rememberNoticeLiveBackdrop
 import com.example.ui.components.CrossPaneTransferBar
 import com.example.ui.components.DualPaneHeaderBar
 import com.example.ui.components.MiniAudioPlayerBar
@@ -354,12 +357,18 @@ fun FileManagerApp(
             val canUseDualPane = maxWidth >= 680.dp
             val useNavigationRail = maxWidth >= 840.dp
 
-            AtmosphericBackdrop(
-                isDark = isDarkEffective,
-                enableStars = shellAppearance.atmosphericBackground,
-                customWallpaperPath = shellAppearance.customWallpaperPath,
-                blurDp = shellAppearance.backgroundBlurDp
-            )
+            val noticeBackdrop = rememberNoticeLiveBackdrop()
+            Box(
+                Modifier.fillMaxSize()
+                    .captureNoticeSource(noticeBackdrop, noticeBackdrop?.wallpaper)
+            ) {
+                AtmosphericBackdrop(
+                    isDark = isDarkEffective,
+                    enableStars = shellAppearance.atmosphericBackground,
+                    customWallpaperPath = shellAppearance.customWallpaperPath,
+                    blurDp = shellAppearance.backgroundBlurDp
+                )
+            }
 
             val frostedGlass = com.example.ui.components.rememberFrostedGlass(
                 path = shellAppearance.customWallpaperPath,
@@ -369,7 +378,10 @@ fun FileManagerApp(
             )
             com.example.ui.components.FrostedGlassBounds(frostedGlass)
 
-            CompositionLocalProvider(com.example.ui.components.LocalFrostedGlass provides frostedGlass) {
+            CompositionLocalProvider(
+                com.example.ui.components.LocalFrostedGlass provides frostedGlass,
+                LocalNoticeLiveBackdrop provides noticeBackdrop
+            ) {
             com.example.ui.theme.TranslucentPanels(shellAppearance.panelBlur) {
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -547,6 +559,7 @@ fun FileManagerApp(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(innerPadding)
+                                .captureNoticeSource(noticeBackdrop, noticeBackdrop?.workspace)
                         ) {
                             val secondaryTab = workspaceState.secondaryTab
                             val secondaryIndex = workspaceState.resolvedSecondaryTabIndex

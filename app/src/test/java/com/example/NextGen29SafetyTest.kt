@@ -11,6 +11,7 @@ import com.example.nextgen.SafeFileEngine
 import com.example.nextgen.SwapJournal
 import com.example.ui.components.NOTICE_BACKGROUND_ALPHA
 import com.example.ui.components.NOTICE_BLUR_LEVEL
+import com.example.ui.components.noticeLiveBlurDp
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -119,8 +120,11 @@ class NextGen29SafetyTest {
         } finally { store.discardDownload(key) }
     }
 
-    @Test fun noticeOpacityIsEightyPercentAndBlurIsEight() {
-        assertEquals(0.80f, NOTICE_BACKGROUND_ALPHA, 0.0001f)
-        assertEquals(8f, NOTICE_BLUR_LEVEL, 0.0001f)
+    @Test fun noticeOpacityIsSixtyPercentAndBlurIsFour() {
+        assertEquals(0.60f, NOTICE_BACKGROUND_ALPHA, 0.0001f)
+        assertEquals(4f, NOTICE_BLUR_LEVEL, 0.0001f)
+        assertEquals(7f, noticeLiveBlurDp(NOTICE_BLUR_LEVEL), 0.0001f)
+        assertEquals(0f, noticeLiveBlurDp(-1f), 0.0001f)
+        assertEquals(17.5f, noticeLiveBlurDp(11f), 0.0001f)
     }
 }

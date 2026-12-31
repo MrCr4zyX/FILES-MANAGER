@@ -31,18 +31,21 @@ import kotlin.math.roundToInt
 private val NoticeText = Color(0xFF0F172A)
 private val NoticeAccent = Color(0xFF0B2942)
 
-/** White, slightly see-through card with a strong (level 8) wallpaper blur, shared by all notices. */
+/** Shared notice card: live content blur (Android 12+) or wallpaper-only fallback. */
 @Composable
 private fun NoticeCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
-    val hasGlass = LocalFrostedGlass.current != null
+    val liveBackdrop = LocalNoticeLiveBackdrop.current
+    val hasGlass = liveBackdrop != null || LocalFrostedGlass.current != null
+    val glassModifier = if (liveBackdrop != null) Modifier.liveNoticeGlass(shape, liveBackdrop)
+        else Modifier.frostedGlass(shape, notice = true)
     Surface(
-        // With a wallpaper the white tint is drawn by frostedGlass; without one, use a plain see-through white.
+        // The live layer draws its own tint; older devices retain the wallpaper/white fallback.
         color = if (hasGlass) Color.Transparent else Color.White.copy(alpha = NOTICE_BACKGROUND_ALPHA),
         contentColor = NoticeText,
         shape = shape,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
-            .frostedGlass(shape, notice = true).then(modifier),
+            .then(glassModifier).then(modifier),
         content = content
     )
 }
