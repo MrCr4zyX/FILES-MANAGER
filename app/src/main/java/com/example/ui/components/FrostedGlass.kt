@@ -34,7 +34,7 @@ val LocalFrostedGlass = compositionLocalOf<FrostedGlass?> { null }
 // Android < 12 wallpaper-only fallback: split opacity across the tint and wallpaper so the
 // underlying live content remains visible instead of being covered by an opaque bitmap.
 internal const val NOTICE_BACKGROUND_ALPHA = 0.90f
-internal const val NOTICE_BLUR_LEVEL = 8f
+internal const val NOTICE_BLUR_LEVEL = 9f
 private const val NOTICE_WHITE_TINT_ALPHA = 0.85f
 private const val NOTICE_WALLPAPER_ALPHA =
     (NOTICE_BACKGROUND_ALPHA - NOTICE_WHITE_TINT_ALPHA) / (1f - NOTICE_WHITE_TINT_ALPHA)
