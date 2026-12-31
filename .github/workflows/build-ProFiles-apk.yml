@@ -328,19 +328,20 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # 10. Phát hành vào đúng 2 tag cố định: debug hoặc release (mỗi tag chỉ giữ APK mới nhất)
+      # 10. Phát hành vào đúng 3 tag cố định: auto, debug hoặc release (mỗi tag chỉ giữ APK mới nhất)
       - name: Publish APK to GitHub Releases
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VERSION_NAME: ${{ steps.app_version.outputs.version_name }}
           APP_VERSION_CODE: ${{ steps.app_version.outputs.version_code }}
-          TAG_NAME: ${{ steps.signing_setup.outputs.variant }}
+          TAG_NAME: ${{ inputs.build_type }}
+          VARIANT: ${{ steps.signing_setup.outputs.variant }}
           APK_OUT: ${{ steps.apk_output.outputs.apk_file }}
         run: |
           set -euo pipefail
           TITLE="Tệp Sạch v${APP_VERSION_NAME} - ${TAG_NAME} (Build ${GITHUB_RUN_NUMBER})"
-          NOTES="APK Tệp Sạch phiên bản ${APP_VERSION_NAME} (versionCode ${APP_VERSION_CODE}, ${TAG_NAME}) được đóng gói tự động bằng GitHub Actions."
+          NOTES="APK Tệp Sạch phiên bản ${APP_VERSION_NAME} (versionCode ${APP_VERSION_CODE}, chế độ ${TAG_NAME}, APK ${VARIANT}) được đóng gói tự động bằng GitHub Actions."
 
           publish() {
             if gh release view "$TAG_NAME" >/dev/null 2>&1; then
