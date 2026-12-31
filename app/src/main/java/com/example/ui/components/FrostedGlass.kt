@@ -90,6 +90,6 @@ fun Modifier.frostedGlass(shape: Shape, strong: Boolean = false, notice: Boolean
                 dstSize = IntSize(width.roundToInt(), height.roundToInt())
             )
             // Notices are white frosted glass; panels keep the wallpaper scrim.
-            drawRect(if (notice) Color.White.copy(alpha = 0.76f) else glass.scrim)
+            drawRect(if (notice) Color.White.copy(alpha = 0.35f) else glass.scrim)
         }
 }
