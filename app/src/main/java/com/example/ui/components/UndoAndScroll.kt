@@ -42,18 +42,20 @@ fun UndoDeleteBar(viewModel: FileManagerViewModel) {
         }
         viewModel.dismissUndoDelete(undo.id)
     }
+    val shape = RoundedCornerShape(12.dp)
     Surface(
-        color = MaterialTheme.colorScheme.inverseSurface,
-        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-        shape = RoundedCornerShape(12.dp),
-        shadowElevation = 6.dp,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).testTag("undo_delete_bar")
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = shape,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .frostedGlass(shape).testTag("undo_delete_bar")
     ) {
         Column {
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Đã xoá ${undo.moves.size} mục · ${seconds}s", Modifier.weight(1f))
                 TextButton(onClick = { viewModel.undoLastDelete() }) {
-                    Text("Hoàn tác", color = MaterialTheme.colorScheme.inversePrimary)
+                    Text("Hoàn tác", color = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(onClick = { viewModel.dismissUndoDelete(undo.id) }) {
                     Icon(Icons.Filled.Close, contentDescription = "Đóng")

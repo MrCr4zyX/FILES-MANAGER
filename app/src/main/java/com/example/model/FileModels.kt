@@ -629,7 +629,6 @@ data class UserPreferences(
     val atmosphericBackground: Boolean = true,
     val customWallpaperPath: String? = null,
     val backgroundBlurDp: Float = 4f,
-    val panelTransparency: Float = 30f,
     val panelBlur: Float = 4f,
     val folderColor: FolderColorPreset = FolderColorPreset.GREEN,
     val favoritePaths: Set<String> = emptySet(),

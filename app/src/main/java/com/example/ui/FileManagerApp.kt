@@ -88,7 +88,6 @@ fun FileManagerApp(
                 ShellAppearanceSlice(
                     themeMode = it.preferences.themeMode,
                     atmosphericBackground = it.preferences.atmosphericBackground,
-                    panelTransparency = it.preferences.panelTransparency,
                     panelBlur = it.preferences.panelBlur,
                     customWallpaperPath = it.preferences.customWallpaperPath,
                     backgroundBlurDp = it.preferences.backgroundBlurDp,
@@ -105,7 +104,6 @@ fun FileManagerApp(
             ShellAppearanceSlice(
                 themeMode = s.preferences.themeMode,
                 atmosphericBackground = s.preferences.atmosphericBackground,
-                panelTransparency = s.preferences.panelTransparency,
                 panelBlur = s.preferences.panelBlur,
                 customWallpaperPath = s.preferences.customWallpaperPath,
                 backgroundBlurDp = s.preferences.backgroundBlurDp,
@@ -372,7 +370,7 @@ fun FileManagerApp(
             com.example.ui.components.FrostedGlassBounds(frostedGlass)
 
             CompositionLocalProvider(com.example.ui.components.LocalFrostedGlass provides frostedGlass) {
-            com.example.ui.theme.TranslucentPanels(shellAppearance.panelTransparency) {
+            com.example.ui.theme.TranslucentPanels(shellAppearance.panelBlur) {
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (useNavigationRail) {

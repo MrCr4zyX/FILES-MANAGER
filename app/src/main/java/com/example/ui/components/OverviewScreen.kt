@@ -766,14 +766,18 @@ private fun EsStyleStorageCard(
                         }
                     }
                 } else {
-                    Text(
-                        text = if (hasAllFilesPermission) "Chạm để duyệt bộ nhớ" else "Cấp quyền để xem đầy đủ",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (hasAllFilesPermission) {
+                        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                    } else {
+                        Text(
+                            text = "Cấp quyền để xem đầy đủ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 Surface(
@@ -961,9 +965,8 @@ private fun ToolGrid(
                             .then(
                                 if (showCardStyle) {
                                     Modifier
-                                        .background(
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f * com.example.ui.theme.LocalPanelOpacity.current)
-                                        )
+                                        .frostedGlass(itemShape, strong = true)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                                         .border(
                                             width = 0.6.dp,
                                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),

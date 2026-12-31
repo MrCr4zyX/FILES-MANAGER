@@ -687,7 +687,6 @@ fun AppearanceSettingsDialog(
     onEditWallpaper: () -> Unit,
     onClearWallpaper: () -> Unit,
     onBlurChange: (Float) -> Unit,
-    onPanelTransparencyChange: (Float) -> Unit = {},
     onPanelBlurChange: (Float) -> Unit = {},
     onFolderColorChange: (FolderColorPreset) -> Unit,
     onImageCacheLimitChange: (Int) -> Unit = {},
@@ -1084,30 +1083,12 @@ fun AppearanceSettingsDialog(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                    var panelLevel by androidx.compose.runtime.remember(preferences.panelTransparency) {
-                        androidx.compose.runtime.mutableFloatStateOf(preferences.panelTransparency)
-                    }
-                    Column {
-                        Text(
-                            text = "Độ trong suốt của khung: ${panelLevel.toInt()}%",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        androidx.compose.material3.Slider(
-                            value = panelLevel,
-                            onValueChange = { panelLevel = it },
-                            onValueChangeFinished = { onPanelTransparencyChange(panelLevel) },
-                            valueRange = 0f..80f,
-                            modifier = Modifier.testTag("panel_transparency_slider")
-                        )
-                    }
-
                     var glassLevel by androidx.compose.runtime.remember(preferences.panelBlur) {
                         androidx.compose.runtime.mutableFloatStateOf(preferences.panelBlur)
                     }
                     Column {
                         Text(
-                            text = "Độ mờ kính của khung: ${glassLevel.toInt()}",
+                            text = "Kính mờ của khung: ${glassLevel.toInt()}",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -1115,7 +1096,7 @@ fun AppearanceSettingsDialog(
                             value = glassLevel,
                             onValueChange = { glassLevel = kotlin.math.round(it) },
                             onValueChangeFinished = { onPanelBlurChange(glassLevel) },
-                            valueRange = 0f..10f,
+                            valueRange = 1f..10f,
                             modifier = Modifier.testTag("panel_blur_slider")
                         )
                     }
