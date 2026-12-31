@@ -1,8 +1,6 @@
 <div align="center">
 <img width="100" height="100" alt="GHBanner" src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS7jA9TVTh8IpYQuPjb7KmtwUg0Xffyx507eKJ1F_9ZVg&s=10" />
-</div>
-
-# Run and deploy your AI Studio app
+</div> # Run and deploy your AI Studio app
 
 This contains everything you need to run your app locally.
 
