@@ -510,7 +510,7 @@ fun CloudOnlinePreviewDialog(
                     val isErrorBanner = downloadingItemId == null && feedback?.second == true
                     val bannerColor = when {
                         isErrorBanner -> MaterialTheme.colorScheme.errorContainer
-                        downloadingItemId != null -> Color(0xFF1A2436)
+                        downloadingItemId != null -> Color(0xFF17365A)
                         else -> Color(0xFF163022)
                     }
                     val contentTint = when {

@@ -526,7 +526,7 @@ internal fun AtmosphericBackdrop(
             }
             val scrimColor = if (isDark) {
                 val alpha = (0.48f + (blurDp / 10f) * 0.12f).coerceIn(0.48f, 0.60f)
-                Color(0xFF070A10).copy(alpha = alpha)
+                Color(0xFF0A2038).copy(alpha = alpha)
             } else {
                 val alpha = (0.80f + (blurDp / 10f) * 0.06f).coerceIn(0.80f, 0.86f)
                 Color(0xFFF1F5F9).copy(alpha = alpha)
@@ -562,9 +562,9 @@ internal fun AtmosphericBackdrop(
             .drawWithCache {
                 val bgBrush = Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF0A0F1A),
-                        Color(0xFF10192A),
-                        Color(0xFF0B0E15)
+                        Color(0xFF081D33),
+                        Color(0xFF0F2C4C),
+                        Color(0xFF071A2E)
                     )
                 )
                 val glowCenter = Offset(size.width * 0.72f, size.height * 0.24f)

@@ -278,7 +278,7 @@ fun WallpaperCropDialog(
                                 modifier = Modifier
                                     .aspectRatio(frameAspect)
                                     .clip(RoundedCornerShape(22.dp))
-                                    .background(Color(0xFF0F172A))
+                                    .background(Color(0xFF0D2440))
                                     .pointerInput(bmp, frameAspect) {
                                         val srcAspect = bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f)
                                         detectTransformGestures { _, pan, gestureZoom, _ ->

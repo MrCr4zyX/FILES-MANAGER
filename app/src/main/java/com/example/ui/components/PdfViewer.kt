@@ -223,7 +223,7 @@ fun BuiltInPdfViewer(
             .padding(8.dp)
             .testTag("built_in_pdf_viewer"),
         shape = RoundedCornerShape(20.dp),
-        color = Color(0xFF0E131D),
+        color = Color(0xFF0D2440),
         contentColor = Color.White,
         tonalElevation = 4.dp
     ) {
@@ -232,7 +232,7 @@ fun BuiltInPdfViewer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF151C2A))
+                    .background(Color(0xFF133052))
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -313,7 +313,7 @@ fun BuiltInPdfViewer(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(Color(0xFF0A0E16))
+                    .background(Color(0xFF071A2E))
                     .pointerInput(item.path) {
                         detectTapGestures(
                             onDoubleTap = {
@@ -426,7 +426,7 @@ fun BuiltInPdfViewer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF151C2A))
+                        .background(Color(0xFF133052))
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically

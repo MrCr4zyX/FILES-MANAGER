@@ -270,7 +270,7 @@ fun BuiltInAudioPlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF070B12))
+            .background(Color(0xFF071A2E))
     ) {
         // Full-bleed soft blurred cover art backdrop (pre-blurred once off the UI thread)
         val bgArt = audioState.albumArt
@@ -319,7 +319,7 @@ fun BuiltInAudioPlayerScreen(
                             colors = listOf(
                                 artAccent.copy(alpha = 0.55f),
                                 Color(0xFF0D1320),
-                                Color(0xFF070B12)
+                                Color(0xFF071A2E)
                             )
                         )
                     )
@@ -1669,8 +1669,8 @@ private fun PlaylistTabPage(
                 } else null,
                 singleLine = true,
                 colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color(0xFF0E1624),
-                    unfocusedContainerColor = Color(0xFF0E1624),
+                    focusedContainerColor = Color(0xFF0D2440),
+                    unfocusedContainerColor = Color(0xFF0D2440),
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
                     focusedIndicatorColor = Color(0xFF38BDF8),
@@ -1692,7 +1692,7 @@ private fun PlaylistTabPage(
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color(0xFF101929), Color(0xFF0A0F1A))
+                        colors = listOf(Color(0xFF0F2C4C), Color(0xFF081D33))
                     )
                 )
         ) {
@@ -1761,7 +1761,7 @@ private fun PlaylistTabPage(
                                             shadowElevation = 12f
                                         }
                                     }
-                                    .background(if (isDragging) Color(0xFF1A263C) else Color.Transparent)
+                                    .background(if (isDragging) Color(0xFF1A3B62) else Color.Transparent)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1879,7 +1879,7 @@ private fun PlaylistTabPage(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0A0E16))
+                .background(Color(0xFF0A1F38))
                 .clickable(onClick = onOpenPlayingTab)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
