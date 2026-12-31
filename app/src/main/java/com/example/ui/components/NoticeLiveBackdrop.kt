@@ -153,7 +153,7 @@ internal fun Modifier.liveNoticeGlass(shape: Shape, backdrop: NoticeLiveBackdrop
                 blurredLayer.renderEffect = effect
                 translate(-padOffset.x, -padOffset.y) { drawLayer(blurredLayer) }
             }
-            // Unified 60% opaque white, like the selected live-backdrop preview.
+            // Unified 90% opaque white, like the selected live-backdrop preview.
             // If a layer isn't ready yet, this also supplies a safe translucent fallback.
             drawRect(Color.White.copy(alpha = NOTICE_BACKGROUND_ALPHA))
             drawContent()

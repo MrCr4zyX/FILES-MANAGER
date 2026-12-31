@@ -120,10 +120,10 @@ class NextGen29SafetyTest {
         } finally { store.discardDownload(key) }
     }
 
-    @Test fun noticeOpacityIsSixtyPercentAndBlurIsFour() {
-        assertEquals(0.60f, NOTICE_BACKGROUND_ALPHA, 0.0001f)
-        assertEquals(4f, NOTICE_BLUR_LEVEL, 0.0001f)
-        assertEquals(7f, noticeLiveBlurDp(NOTICE_BLUR_LEVEL), 0.0001f)
+    @Test fun noticeOpacityIsNinetyPercentAndBlurIsEight() {
+        assertEquals(0.90f, NOTICE_BACKGROUND_ALPHA, 0.0001f)
+        assertEquals(8f, NOTICE_BLUR_LEVEL, 0.0001f)
+        assertEquals(14f, noticeLiveBlurDp(NOTICE_BLUR_LEVEL), 0.0001f)
         assertEquals(0f, noticeLiveBlurDp(-1f), 0.0001f)
         assertEquals(17.5f, noticeLiveBlurDp(11f), 0.0001f)
     }

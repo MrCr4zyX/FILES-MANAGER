@@ -30,12 +30,12 @@ class FrostedGlass(val image: ImageBitmap, val strongImage: ImageBitmap, val not
 
 val LocalFrostedGlass = compositionLocalOf<FrostedGlass?> { null }
 
-// Notice background: total opacity 60%, i.e. transparency 40% (level 4/10).
+// Notice background: total opacity 90%, i.e. transparency 10% (level 1/10).
 // Android < 12 wallpaper-only fallback: split opacity across the tint and wallpaper so the
 // underlying live content remains visible instead of being covered by an opaque bitmap.
-internal const val NOTICE_BACKGROUND_ALPHA = 0.60f
-internal const val NOTICE_BLUR_LEVEL = 4f
-private const val NOTICE_WHITE_TINT_ALPHA = 0.55f
+internal const val NOTICE_BACKGROUND_ALPHA = 0.90f
+internal const val NOTICE_BLUR_LEVEL = 8f
+private const val NOTICE_WHITE_TINT_ALPHA = 0.85f
 private const val NOTICE_WALLPAPER_ALPHA =
     (NOTICE_BACKGROUND_ALPHA - NOTICE_WHITE_TINT_ALPHA) / (1f - NOTICE_WHITE_TINT_ALPHA)
 
