@@ -1398,6 +1398,7 @@ class FileRepository internal constructor(
                             SafeFileEngine.verifySameTree(original, target)
                             check(original.deleteRecursively()) { "Đã lưu bản sao trong Thùng rác nhưng chưa xóa hết nguồn." }
                         }
+                        check(target.exists() && !original.exists()) { "Chưa xác nhận được thao tác chuyển vào Thùng rác." }
                         movedCount++
                         onMoved(path, target.absolutePath)
                     } finally {
@@ -1410,7 +1411,7 @@ class FileRepository internal constructor(
                     }
                     // Secondary metadata failure must not erase a successful move or undo record.
                     try {
-                        MediaMutationSync.notify(context, oldMedia)
+                        MediaMutationSync.notifyRemoval(context, oldMedia)
                         fileIndexRepository.removeSubtree(original.absolutePath)
                         original.parentFile?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
                     } catch (e: CancellationException) { throw e } catch (_: Exception) { }
@@ -1482,13 +1483,13 @@ class FileRepository internal constructor(
                 val parentMtimeBefore = parentDir?.lastModified() ?: 0L
                 val oldMedia = MediaMutationSync.capture(context, target)
                 if (target.exists()) SafeFileEngine.validateTree(target)
-                val deleted = target.exists() && target.deleteRecursively()
+                val deleted = target.exists() && target.deleteRecursively() && !target.exists()
                 DirectoryCache.invalidateSubtree(target.absolutePath)
                 FileHashCache.invalidateSubtree(target.absolutePath)
                 if (target.exists()) parentDir?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
                 if (deleted) {
                     if (target.parentFile?.canonicalFile == getTrashDirectory().canonicalFile) trashJournal.remove(target.absoluteFile)
-                    MediaMutationSync.notify(context, oldMedia)
+                    MediaMutationSync.notifyRemoval(context, oldMedia)
                     deletedCount++
                     DirectoryCache.invalidateSubtree(target.absolutePath)
                     FileHashCache.invalidateSubtree(target.absolutePath)
