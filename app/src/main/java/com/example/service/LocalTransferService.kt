@@ -127,15 +127,17 @@ class LocalTransferService : Service() {
                     }
                     try {
                         report(task.bytes, task.size)
-                        val target = recovery.execute(task.id, checkpoint = { checkpoint() }, progress = ::report)
-                        withContext(Dispatchers.IO + NonCancellable) {
-                            target.parentFile?.let { folder ->
-                                DirectoryCache.invalidateDirectory(folder.absolutePath)
-                                repo.markIndexIncompleteFor(folder)
+                        repo.withFileMutationLock {
+                            val target = recovery.execute(task.id, checkpoint = { checkpoint() }, progress = ::report)
+                            withContext(Dispatchers.IO + NonCancellable) {
+                                target.parentFile?.let { folder ->
+                                    DirectoryCache.invalidateDirectory(folder.absolutePath)
+                                    repo.markIndexIncompleteFor(folder)
+                                }
+                                repo.fileIndexRepository.upsertFile(target)
+                                MediaMutationSync.changed(applicationContext, target)
+                                journal.remove(task.id)
                             }
-                            repo.fileIndexRepository.upsertFile(target)
-                            MediaMutationSync.changed(applicationContext, target)
-                            journal.remove(task.id)
                         }
                         completed++
                     } catch (ce: CancellationException) { throw ce }

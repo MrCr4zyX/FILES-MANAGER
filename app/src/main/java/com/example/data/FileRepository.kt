@@ -68,7 +68,11 @@ class FileRepository internal constructor(
 
     private val trashJournal by lazy { TrashJournal(context) }
     private val swapJournal by lazy { SwapJournal(File(context.filesDir, "safe_swaps_v29")) }
-    private val mutationMutex = Mutex()
+    private val volumeTrash by lazy { VolumeTrashEngine(context.applicationContext) }
+    private val mutationMutex = sharedMutationMutex
+
+    internal suspend fun <T> withFileMutationLock(block: suspend () -> T): T =
+        mutationMutex.withLock { block() }
 
     suspend fun recoverInterruptedSwaps(): Int = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
@@ -871,6 +875,9 @@ class FileRepository internal constructor(
                 for (file in rawFiles) {
                     currentCoroutineContext().ensureActive()
                     val name = file.name
+                    if (name == ".tepsach_trash" && volumeTrash.reservedRoots().any {
+                            runCatching { it.canonicalFile == file.canonicalFile }.getOrDefault(false)
+                        }) continue
                     if (!showHidden && (name.startsWith(".") || file.isHidden)) continue
                     list.add(file.toFileItem(skipChildCount = true, cachedName = name))
                 }
@@ -1218,6 +1225,7 @@ class FileRepository internal constructor(
     )
 
     companion object {
+        private val sharedMutationMutex = Mutex()
         @Suppress("DEPRECATION")
         private val DATA_COL = MediaStore.MediaColumns.DATA
 
@@ -1367,6 +1375,59 @@ class FileRepository internal constructor(
         }
     }
 
+    private data class ExternalTrashSnapshot(val files: List<File>, val unresolved: Int)
+
+    private fun externalTrashSnapshot(legacy: File): ExternalTrashSnapshot {
+        val roots = volumeTrash.mountedRoots()
+        val items = ArrayList<File>()
+        var unresolved = 0
+        for (path in trashJournal.paths()) {
+            val file = File(path)
+            if (file.parentFile?.canonicalFile == legacy) continue
+            if (roots.any { VolumeTrashEngine.isPayload(file, it) } && file.isFile && file.canRead()) {
+                items.add(file)
+                if (trashJournal.lookup(file) == null) unresolved++
+            } else {
+                // Never prune inaccessible records: removable media may return later.
+                unresolved++
+            }
+        }
+        return ExternalTrashSnapshot(items, unresolved)
+    }
+
+    suspend fun listRecycleBin(showHidden: Boolean, sortOption: SortOption,
+                           sortDirection: SortDirection): Result<List<FileItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val legacy = getTrashDirectory().canonicalFile
+                val items = listDirectory(legacy, showHidden, sortOption, sortDirection, true).getOrThrow()
+                val external = externalTrashSnapshot(legacy)
+                val visible = items + external.files.filter { showHidden || !it.isHidden }
+                    .map { it.toFileItem(skipChildCount = true) }
+                check(visible.isNotEmpty() || external.unresolved == 0) {
+                    "Có mục Thùng rác chưa truy cập được. Hãy kết nối lại vùng lưu trữ."
+                }
+                sortItems(visible, sortOption, sortDirection)
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+
+    suspend fun searchRecycleBin(query: String, showHidden: Boolean, sortOption: SortOption,
+                             sortDirection: SortDirection, filterConfig: SearchFilterConfig): Result<List<FileItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val legacy = getTrashDirectory().canonicalFile
+                val old = searchFiles(legacy, query, showHidden, sortOption, sortDirection,
+                    filterConfig = filterConfig, useIndex = false).getOrThrow()
+                val external = externalTrashSnapshot(legacy)
+                val found = external.files.filter { showHidden || !it.isHidden }
+                    .map { it.toFileItem(skipChildCount = true) }
+                    .filter { AdvancedSearchUtils.matchesItem(File(it.path), it, query.trim().lowercase(Locale.ROOT), filterConfig) }
+                val results = sortItems(old + found, sortOption, sortDirection).take(250)
+                check(results.isNotEmpty() || external.unresolved == 0) { "Có mục Thùng rác chưa truy cập được." }
+                results
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+
     suspend fun moveToTrash(
         paths: Collection<String>,
         onMoved: (original: String, trashed: String) -> Unit = { _, _ -> }
@@ -1374,6 +1435,7 @@ class FileRepository internal constructor(
         mutationMutex.withLock {
             runCatching {
                 val trashDir = getTrashDirectory().canonicalFile
+                val volumeRoots = volumeTrash.reservedRoots()
                 val ioSession = SafeFileEngine.VerificationSession()
                 val primaryRoot = getPrimaryRoot().canonicalFile
                 val personalRoot = getPersonalSpaceRoot().canonicalFile
@@ -1387,11 +1449,31 @@ class FileRepository internal constructor(
                     require(source.parentFile != null && source.canonicalFile != primaryRoot &&
                         source.canonicalFile != personalRoot) { "Không thể xóa thư mục gốc." }
                     require(source.canonicalFile != trashDir && !SafeFileEngine.isInside(source, trashDir) &&
-                        !SafeFileEngine.isInside(trashDir, source)) { "Không thể chuyển Thùng rác vào chính nó." }
+                        !SafeFileEngine.isInside(trashDir, source) &&
+                        !volumeTrash.isReservedContainerOrAncestor(source, volumeRoots) &&
+                        !volumeTrash.isExternalPayload(source, volumeRoots)) { "Không thể chuyển Thùng rác vào chính nó." }
                     val original = source.absoluteFile
                     val diagnosticTrace = DeleteDiag.begin(context, original.absolutePath, DeleteDiag.Operation.TRASH)
                     val oldMedia = MediaMutationSync.capture(context, original)
                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.CAPTURED, oldMedia.size)
+                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_BEGIN)
+                    val fastTarget = volumeTrash.tryMove(original, trashJournal, volumeRoots)
+                    if (fastTarget != null) {
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_OK)
+                        movedCount++
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.REPORTED_OK)
+                        onMoved(path, fastTarget.absolutePath)
+                        DirectoryCache.invalidateSubtree(original.absolutePath)
+                        FileHashCache.invalidateSubtree(original.absolutePath)
+                        try {
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_BEGIN)
+                            MediaMutationSync.notify(context, oldMedia, diagnosticTrace)
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_RETURNED)
+                            fileIndexRepository.removeDeletedSubtree(original.absolutePath)
+                            original.parentFile?.let { fileIndexRepository.markDeletionParentIncomplete(it) }
+                        } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                        continue
+                    }
                     val target = resolveUniqueTarget(trashDir, original.name)
                     trashJournal.prepare(original, target)
                     val stage = File(trashDir.parentFile, ".trash_stage_${UUID.randomUUID()}")
@@ -1444,10 +1526,13 @@ class FileRepository internal constructor(
             var restored = 0
             val ioSession = SafeFileEngine.VerificationSession()
             val trash = getTrashDirectory().canonicalFile
+            val volumeRoots = volumeTrash.reservedRoots()
             for (path in paths.distinct()) {
                 currentCoroutineContext().ensureActive()
                 val source = File(path)
-                if (!source.exists() || source.parentFile?.canonicalFile != trash) continue
+                val external = volumeTrash.isExternalPayload(source, volumeRoots)
+                if (!source.exists() || (source.parentFile?.canonicalFile != trash && !external)) continue
+                if (external && !volumeTrash.isMountedPayload(source, volumeRoots)) continue
                 if (runCatching { SafeFileEngine.requirePlain(source) }.isFailure) continue
                 val original = trashJournal.lookup(source) ?: continue
                 val target = File(original)
@@ -1457,15 +1542,24 @@ class FileRepository internal constructor(
                 val stage = File(parent, ".restore_stage_${UUID.randomUUID()}")
                 try {
                     SafeFileEngine.requirePlain(target)
-                    require(!SafeFileEngine.isInside(target, trash) && target != trash)
-                    if (!source.renameTo(target)) {
+                    require(!SafeFileEngine.isInside(target, trash) && target != trash &&
+                        !volumeTrash.isReservedContainerOrAncestor(target, volumeRoots) &&
+                        !volumeTrash.isExternalPayload(target, volumeRoots))
+                    // A public restore target may be recreated by another process.
+                    // Never use ATOMIC_MOVE (which may overwrite on some providers) there.
+                    if (external || !source.renameTo(target)) {
                         ioSession.copyVerified(source, stage)
                         SafeFileEngine.publishNew(stage, target)
                         ioSession.verifySameTree(source, target)
+                        if (external) check(volumeTrash.isMountedPayload(source, volumeRoots) &&
+                            trashJournal.lookup(source) == original) { "Vùng lưu trữ đã thay đổi." }
                         check(source.deleteRecursively()) { "Bản khôi phục đã lưu; vẫn còn dữ liệu trong Thùng rác." }
                     }
+                    check(target.exists() && !source.exists() &&
+                        (!external || volumeTrash.isMountedPayload(source, volumeRoots))) { "Chưa xác nhận được khôi phục." }
                     restored++
                     trashJournal.remove(source)
+                    if (external) volumeTrash.cleanupSlot(source, volumeRoots)
                     DirectoryCache.invalidateSubtree(source.absolutePath)
                     DirectoryCache.invalidateDirectory(parent.absolutePath)
                     FileHashCache.invalidateSubtree(target.absolutePath)
@@ -1491,13 +1585,18 @@ class FileRepository internal constructor(
             val primaryRoot = getPrimaryRoot().canonicalFile
             val personalRoot = getPersonalSpaceRoot().canonicalFile
             val trashRoot = getTrashDirectory().canonicalFile
+            val volumeRoots = volumeTrash.reservedRoots()
             val affectedParents = LinkedHashMap<String, Pair<File, Long>>()
             for (path in paths.distinct()) {
                 currentCoroutineContext().ensureActive()
                 val target = File(path)
                 require(target.parentFile != null && target.canonicalFile != primaryRoot &&
                     target.canonicalFile != personalRoot &&
-                    target.canonicalFile != trashRoot) { "Không thể xóa thư mục gốc." }
+                    target.canonicalFile != trashRoot &&
+                    !SafeFileEngine.isInside(trashRoot, target) &&
+                    !volumeTrash.isReservedContainerOrAncestor(target, volumeRoots)) { "Không thể xóa thư mục gốc." }
+                val external = volumeTrash.isExternalPayload(target, volumeRoots)
+                if (external) require(volumeTrash.isMountedPayload(target, volumeRoots) && trashJournal.lookup(target) != null) { "Không xác minh được mục Thùng rác." }
                 val parentDir = target.parentFile
                 val parentMtimeBefore = parentDir?.lastModified() ?: 0L
                 val diagnosticTrace = DeleteDiag.begin(context, target.absolutePath, DeleteDiag.Operation.PERMANENT)
@@ -1505,13 +1604,15 @@ class FileRepository internal constructor(
                 DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.CAPTURED, oldMedia.size)
                 if (target.exists()) SafeFileEngine.validateTree(target)
                 DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_BEGIN)
-                val deleted = target.exists() && target.deleteRecursively() && !target.exists()
+                val deleted = target.exists() && target.deleteRecursively() && !target.exists() &&
+                    (!external || volumeTrash.isMountedPayload(target, volumeRoots))
                 DeleteDiag.mark(context, diagnosticTrace, if (deleted) DeleteDiag.Stage.RAW_DELETE_OK else DeleteDiag.Stage.RAW_DELETE_FAILED)
                 DirectoryCache.invalidateSubtree(target.absolutePath)
                 FileHashCache.invalidateSubtree(target.absolutePath)
                 if (target.exists()) parentDir?.let { fileIndexRepository.markDeletionParentIncomplete(it) }
                 if (deleted) {
-                    if (target.parentFile?.canonicalFile == trashRoot) trashJournal.remove(target.absoluteFile)
+                    if (target.parentFile?.canonicalFile == trashRoot || external) trashJournal.remove(target.absoluteFile)
+                    if (external) volumeTrash.cleanupSlot(target, volumeRoots)
                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_BEGIN)
                     MediaMutationSync.notify(context, oldMedia, diagnosticTrace)
                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_RETURNED)
@@ -1535,15 +1636,24 @@ class FileRepository internal constructor(
     suspend fun emptyTrash(): Result<Int> = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
         runCatching {
-            val trashDir = getTrashDirectory()
-            val items = trashDir.listFiles() ?: error("Không thể đọc Thùng rác.")
+            val trashDir = getTrashDirectory().canonicalFile
+            val volumeRoots = volumeTrash.reservedRoots()
+            val legacyItems = trashDir.listFiles() ?: error("Không thể đọc Thùng rác.")
+            val external = externalTrashSnapshot(trashDir)
+            check(external.unresolved == 0) { "Không thể dọn toàn bộ: có mục Thùng rác chưa truy cập hoặc chưa xác minh được." }
+            val items = legacyItems.toList() + external.files
             var deleted = 0
             try {
                 for (item in items) {
                     currentCoroutineContext().ensureActive()
                     SafeFileEngine.validateTree(item)
-                    if (item.deleteRecursively() && !item.exists()) {
+                    val isExternal = volumeTrash.isExternalPayload(item, volumeRoots)
+                    if (isExternal) check(volumeTrash.isMountedPayload(item, volumeRoots) &&
+                        trashJournal.lookup(item) != null) { "Vùng lưu trữ đã thay đổi." }
+                    if (item.exists() && item.deleteRecursively() && !item.exists() &&
+                        (!isExternal || volumeTrash.isMountedPayload(item, volumeRoots))) {
                         trashJournal.remove(item.absoluteFile)
+                        volumeTrash.cleanupSlot(item, volumeRoots)
                         deleted++
                     }
                 }

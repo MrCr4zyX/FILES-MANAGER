@@ -1,0 +1,15 @@
+PASS: 13 changed/new Kotlin files only; manifest unchanged.
+PASS: journal before atomic move; default off; MediaMutationSync notify retained; unresolved external records block purge. Static checks only.
+83167d8f32931060b6342b3ad82b7822b3b2643708a459c92f85bfa49e47c11e  app/src/main/java/com/example/data/FileRepository.kt
+f73f1326a663d242883c919c87c0f4b1a72feacda6fd1337a62800184f057571  app/src/main/java/com/example/data/TrashJournal.kt
+7a82a8e8b0f32910dde5054ba06aeb98aa166c42462710935ce75b6d1f0475ab  app/src/main/java/com/example/data/VolumeTrashEngine.kt
+124d59eda061e276bd1a446f938190bf4a61819f78e0544ddbede669876bf83f  app/src/main/java/com/example/data/index/FileIndexDatabase.kt
+0d44a090eeec344bed09d9b429ffdea5983d0e08262afd9bd114600ec32bebbd  app/src/main/java/com/example/data/index/FileIndexRepository.kt
+fa7545dbf20e9cdcadac77838f6e7b9286bb7421cb399fe4ece3953699471c91  app/src/main/java/com/example/nextgen/SafeFileEngine.kt
+2a46e7b5b39fde8b168346f57c5455fdabf74236bd415c8b5b2342abfcdda2c9  app/src/main/java/com/example/service/LocalTransferService.kt
+383a21f5d55e4ffd88d91db3ffd442f56e1941dc14b176c780eba39d6f765550  app/src/main/java/com/example/ui/components/MediaDeleteCompatibilitySettings.kt
+af0ee32a5fbc124e40e3e112a07c31c02c3fead3cf9d19215b524f87306b678c  app/src/main/java/com/example/ui/components/MediaDeleteDiagnosticSettings.kt
+deb59c48ba6d43d95610963c847231ea45c74c18d7d5bd01395f05777a6c57c3  app/src/main/java/com/example/util/FileMutationUiPolicy.kt
+96107041cbf779cf9133a09758477a861152bdaca0607af763744f053fc0ac10  app/src/main/java/com/example/viewmodel/FileManagerViewModel.kt
+c9954e2c2a4624936aa067e2f2eac3102ae978dd036fbabb8e182e59d8645452  app/src/test/java/com/example/DeleteManager40Test.kt
+cb998271ed15deeaf12a924077ef4782c590e23e7eee992721b3d64ec17514b2  app/src/test/java/com/example/FileOperations50Test.kt

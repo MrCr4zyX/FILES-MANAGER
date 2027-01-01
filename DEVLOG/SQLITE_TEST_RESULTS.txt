@@ -7,4 +7,4 @@ PASS literal subtree: /storage/A/a
 PASS idempotent mark; concurrent re-completion is invalidated again
 EXPLAIN old: [(3, 0, 216, 'SCAN indexed_files')]
 EXPLAIN new: [(4, 0, 0, 'MULTI-INDEX OR'), (5, 4, 0, 'INDEX 1'), (13, 5, 45, 'SEARCH indexed_files USING COVERING INDEX sqlite_autoindex_indexed_files_1 (path=?)'), (15, 4, 0, 'INDEX 2'), (26, 15, 156, 'SEARCH indexed_files USING COVERING INDEX sqlite_autoindex_indexed_files_1 (path>? AND path<?)')]
-PASS 200 deletes / 60000 rows; local in-memory seconds: {"old": 1.6413602310000073, "new": 0.0020685820000068134}
+PASS 200 deletes / 60000 rows; local in-memory seconds: {"old": 1.0249183209999728, "new": 0.00143309500003852}

@@ -120,7 +120,7 @@ internal fun MediaDeleteDiagnosticSettings() {
             modifier = Modifier.fillMaxWidth().testTag("diagnostic_clear")
         ) { Text("Xóa nhật ký") }
         if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall)
-        MediaDeleteCompatibilitySettings()
+        VolumeTrashSettings()
     }
 
     if (confirmClear) AlertDialog(

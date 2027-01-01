@@ -288,6 +288,7 @@ class FileManagerViewModel(
         withContext(Dispatchers.IO) { copyJournal.list().filter { it.state != "COMPLETED" } }
 
     fun resumeLocalCopies() {
+        if (activeDeleteOperations > 0) { emitMessage("Đang xóa tệp. Hãy đợi hoàn tất."); return }
         if (activeTransferJob?.isCompleted == false || LocalTransferController.state.value.running) { emitMessage("Đang có tác vụ khác."); return }
         transferPaused.value = false
         activeTransferJob = viewModelScope.launch {
@@ -327,24 +328,26 @@ class FileManagerViewModel(
                 title = "Sao chép có thể khôi phục", currentItemName = File(task.source).name,
                 processedItems = index, totalItems = tasks.size, bytesProcessed = task.bytes,
                 totalBytes = task.size, canPause = true, isPaused = transferPaused.value)) }
-            val target = copyRecovery.execute(task.id, checkpoint = {
-                while (transferPaused.value) delay(100)
-            }, progress = { done, total ->
-                _uiState.update { state ->
-                    state.copy(operationProgress = FileOperationProgress(
-                        title = "Sao chép có thể khôi phục", currentItemName = File(task.source).name,
-                        processedItems = index, totalItems = tasks.size, bytesProcessed = done,
-                        totalBytes = total, canPause = true, isPaused = transferPaused.value))
+            fileRepository.withFileMutationLock {
+                val target = copyRecovery.execute(task.id, checkpoint = {
+                    while (transferPaused.value) delay(100)
+                }, progress = { done, total ->
+                    _uiState.update { state ->
+                        state.copy(operationProgress = FileOperationProgress(
+                            title = "Sao chép có thể khôi phục", currentItemName = File(task.source).name,
+                            processedItems = index, totalItems = tasks.size, bytesProcessed = done,
+                            totalBytes = total, canPause = true, isPaused = transferPaused.value))
+                    }
+                })
+                withContext(Dispatchers.IO) {
+                    target.parentFile?.let {
+                        com.example.data.DirectoryCache.invalidateDirectory(it.absolutePath)
+                        fileRepository.fileIndexRepository.markCoveringRootsIncomplete(it)
+                    }
+                    fileRepository.fileIndexRepository.upsertFile(target)
+                    com.example.util.MediaMutationSync.changed(appContext, target)
+                    copyJournal.remove(task.id)
                 }
-            })
-            withContext(Dispatchers.IO) {
-                target.parentFile?.let {
-                    com.example.data.DirectoryCache.invalidateDirectory(it.absolutePath)
-                    fileRepository.fileIndexRepository.markCoveringRootsIncomplete(it)
-                }
-                fileRepository.fileIndexRepository.upsertFile(target)
-                com.example.util.MediaMutationSync.changed(appContext, target)
-                copyJournal.remove(task.id)
             }
         }
     }
@@ -1567,7 +1570,9 @@ class FileManagerViewModel(
             if (!useIndex) {
                 fileRepository.markIndexIncompleteFor(searchRoot)
             }
-            fileRepository.searchFiles(
+            val searchResult = if (active.kind == TabKind.RECYCLE_BIN) {
+                fileRepository.searchRecycleBin(query, prefs.showHiddenFiles, prefs.sortOption, prefs.sortDirection, filterConfig)
+            } else fileRepository.searchFiles(
                 rootDirectory = searchRoot,
                 query = query,
                 showHidden = prefs.showHiddenFiles,
@@ -1575,7 +1580,8 @@ class FileManagerViewModel(
                 sortDirection = prefs.sortDirection,
                 filterConfig = filterConfig,
                 useIndex = useIndex
-            ).fold(
+            )
+            searchResult.fold(
                 onSuccess = { results ->
                     if (requestVersion != searchVersion) return@launch
                     updateTab(tabId) { currentTab ->
@@ -2282,45 +2288,51 @@ class FileManagerViewModel(
     }
 
     fun deletePreviewImage(item: FileItem) {
+        if (transferBlocksDeletion()) return
         viewModelScope.launch {
-            val isPermanent = _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN
-            val result = if (isPermanent) {
-                fileRepository.deleteFilesPermanently(listOf(item.path))
-            } else {
-                fileRepository.moveToTrash(listOf(item.path))
-            }
-            result.fold(
-                onSuccess = {
-                    preferencesRepository.removeFavorites(listOf(item.path))
-                    preferencesRepository.removeRecentFiles(listOf(item.path))
-                    recentFilesJob?.cancel()
-                    _uiState.update { state ->
-                        val remaining = state.previewPlaylist.filterNot { it.path == item.path }
-                        val oldIdx = state.previewPlaylist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
-                        val nextPreview = if (remaining.isEmpty()) {
-                            null
-                        } else {
-                            remaining[oldIdx.coerceIn(0, remaining.lastIndex)]
-                        }
-                        state.copy(
-                            previewFile = nextPreview,
-                            previewPlaylist = remaining,
-                            recentFiles = state.recentFiles.filterNot { it.path == item.path }
-                        )
-                    }
-                    val currentPrefs = _uiState.value.preferences
-                    refreshRecentFiles(
-                        recordedPaths = currentPrefs.recentFilePaths.filterNot { it == item.path },
-                        historyCleared = currentPrefs.recentHistoryCleared
-                    )
-                    reloadAllContentTabs(preserveLoadedItems = true)
-                    refreshStorageAndCounts()
-                    emitMessage(if (isPermanent) "Đã xóa vĩnh viễn \"${item.name}\"." else "Đã chuyển \"${item.name}\" vào Thùng rác.")
-                },
-                onFailure = { err ->
-                    emitMessage(err.message ?: "Xóa ảnh thất bại.")
+            activeDeleteOperations++
+            try {
+                val isPermanent = _uiState.value.activeTab.kind == TabKind.RECYCLE_BIN
+                val result = if (isPermanent) {
+                    fileRepository.deleteFilesPermanently(listOf(item.path))
+                } else {
+                    fileRepository.moveToTrash(listOf(item.path))
                 }
-            )
+                result.fold(
+                    onSuccess = {
+                        preferencesRepository.removeFavorites(listOf(item.path))
+                        preferencesRepository.removeRecentFiles(listOf(item.path))
+                        recentFilesJob?.cancel()
+                        _uiState.update { state ->
+                            val remaining = state.previewPlaylist.filterNot { it.path == item.path }
+                            val oldIdx = state.previewPlaylist.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+                            val nextPreview = if (remaining.isEmpty()) {
+                                null
+                            } else {
+                                remaining[oldIdx.coerceIn(0, remaining.lastIndex)]
+                            }
+                            state.copy(
+                                previewFile = nextPreview,
+                                previewPlaylist = remaining,
+                                recentFiles = state.recentFiles.filterNot { it.path == item.path }
+                            )
+                        }
+                        val currentPrefs = _uiState.value.preferences
+                        refreshRecentFiles(
+                            recordedPaths = currentPrefs.recentFilePaths.filterNot { it == item.path },
+                            historyCleared = currentPrefs.recentHistoryCleared
+                        )
+                        reloadAfterDelete(setOf(item.path))
+                        refreshStorageAndCounts()
+                        emitMessage(if (isPermanent) "Đã xóa vĩnh viễn \"${item.name}\"." else "Đã chuyển \"${item.name}\" vào Thùng rác.")
+                    },
+                    onFailure = { err ->
+                        emitMessage(err.message ?: "Xóa ảnh thất bại.")
+                    }
+                )
+            } finally {
+                activeDeleteOperations--
+            }
         }
     }
 
@@ -2648,42 +2660,63 @@ class FileManagerViewModel(
     }
 
     fun undoLastDelete() {
+        if (transferBlocksDeletion()) return
         val undo = _undoDelete.value ?: return
         _undoDelete.value = null
         viewModelScope.launch {
-            val restored = try { fileRepository.restoreFromTrash(undo.moves) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { emitMessage("Không thể khôi phục. Tệp còn trong Thùng rác."); 0 }
-            reloadAllContentTabs(preserveLoadedItems = true)
-            refreshStorageAndCounts()
-            refreshAnalyzerOverviewInBackground()
-            emitMessage(
-                if (restored == undo.moves.size) "Đã khôi phục $restored mục."
-                else "Đã khôi phục $restored/${undo.moves.size} mục. Phần còn lại ở Thùng rác."
-            )
+            activeDeleteOperations++
+            try {
+                val restored = try { fileRepository.restoreFromTrash(undo.moves) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { emitMessage("Không thể khôi phục. Tệp còn trong Thùng rác."); 0 }
+                reloadAllContentTabs(preserveLoadedItems = true)
+                refreshStorageAndCounts()
+                refreshAnalyzerOverviewInBackground()
+                emitMessage(
+                    if (restored == undo.moves.size) "Đã khôi phục $restored mục."
+                    else "Đã khôi phục $restored/${undo.moves.size} mục. Phần còn lại ở Thùng rác."
+                )
+            } finally {
+                activeDeleteOperations--
+            }
         }
     }
 
     fun restoreSelectedTrash(paths: Collection<String>) {
+        if (transferBlocksDeletion()) return
         if (paths.isEmpty()) return
         val tabId = _uiState.value.activeTab.id
         viewModelScope.launch {
-            val count = try { fileRepository.restoreTrashPaths(paths) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { 0 }
-            if (_uiState.value.activeTab.id == tabId) clearSelection()
-            reloadAllContentTabs(preserveLoadedItems = true)
-            refreshStorageAndCounts()
-            refreshAnalyzerOverviewInBackground()
-            emitMessage(if (count == paths.size) "Đã khôi phục $count mục."
-                else "Đã khôi phục $count/${paths.size} mục. Các mục chưa khôi phục có thể trùng tên, mất đường dẫn gốc hoặc không có quyền ghi.")
+            activeDeleteOperations++
+            try {
+                val count = try { fileRepository.restoreTrashPaths(paths) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { 0 }
+                if (_uiState.value.activeTab.id == tabId) clearSelection()
+                reloadAllContentTabs(preserveLoadedItems = true)
+                refreshStorageAndCounts()
+                refreshAnalyzerOverviewInBackground()
+                emitMessage(if (count == paths.size) "Đã khôi phục $count mục."
+                    else "Đã khôi phục $count/${paths.size} mục. Các mục chưa khôi phục có thể trùng tên, mất đường dẫn gốc hoặc không có quyền ghi.")
+            } finally {
+                activeDeleteOperations--
+            }
         }
+    }
+
+    private fun transferBlocksDeletion(): Boolean {
+        if (activeTransferJob?.isActive == true || LocalTransferController.state.value.running) {
+            emitMessage("Hãy hoàn tất hoặc dừng tác vụ truyền tệp trước.")
+            return true
+        }
+        return false
     }
 
     private var activeDeleteOperations = 0
     private var emptyTrashJob: Job? = null
 
     fun deletePaths(paths: Collection<String>, permanent: Boolean) {
+        if (transferBlocksDeletion()) return
         if (paths.isEmpty()) return
         val requestedPaths = paths.toSet()
         val deletingTab = _uiState.value.activeTab
@@ -2745,7 +2778,7 @@ class FileManagerViewModel(
                             )
                         }
                         // Start reconciliation immediately, before waiting for DataStore edits.
-                        reloadAllContentTabs(preserveLoadedItems = true)
+                        reloadAfterDelete(deletedSet)
                         preferencesRepository.removeFavorites(deletedSet)
                         preferencesRepository.removeRecentFiles(deletedSet)
                         val currentPrefs = _uiState.value.preferences
@@ -2777,6 +2810,7 @@ class FileManagerViewModel(
     }
 
     fun emptyRecycleBin() {
+        if (transferBlocksDeletion()) return
         if (emptyTrashJob?.isActive == true) return
         emptyTrashJob = viewModelScope.launch {
             activeDeleteOperations++
@@ -2933,6 +2967,7 @@ class FileManagerViewModel(
         defaultResolution: ConflictResolution,
         clearClipboardOnFinish: Boolean
     ) {
+        if (activeDeleteOperations > 0) { emitMessage("Đang xóa tệp. Hãy đợi hoàn tất."); return }
         if (activeTransferJob?.isCompleted == false || LocalTransferController.state.value.running) {
             emitMessage("Đang có thao tác khác. Hãy đợi hoàn tất hoặc hủy trước.")
             return
@@ -3166,6 +3201,27 @@ class FileManagerViewModel(
         }
     }
 
+    private suspend fun reloadAfterDelete(deletedPaths: Set<String>) {
+        if (deletedPaths.isEmpty()) { reloadAllContentTabs(preserveLoadedItems = true); return }
+        val tabs = _uiState.value.tabs
+        // Resolve aliases off the UI thread. On uncertainty refresh rather than skip.
+        val affected = withContext(Dispatchers.IO) {
+            runCatching {
+                val deleted = deletedPaths.map { File(it).canonicalPath }.toSet()
+                tabs.filter { tab ->
+                    tab.kind != TabKind.DIRECTORY || tab.isSearchActive ||
+                        FileMutationUiPolicy.isRelatedDirectory(File(tab.currentPath).canonicalPath, deleted)
+                }.map { it.id }.toSet()
+            }.getOrNull()
+        }
+        if (affected == null) { reloadAllContentTabs(preserveLoadedItems = true); return }
+        _uiState.value.tabs.filter { it.id in affected }.forEach { tab ->
+            if (tab.kind != TabKind.HOMEPAGE && tab.kind != TabKind.CLEANER &&
+                tab.kind != TabKind.VIEW_ON_PC && tab.kind != TabKind.CLOUD_DRIVE &&
+                tab.kind != TabKind.APP_MANAGER) reloadTabById(tab.id, preserveLoadedItems = true)
+        }
+    }
+
     private fun reloadAllContentTabs(preserveLoadedItems: Boolean = false) {
         _uiState.value.tabs.forEach { tab ->
             if (tab.kind != TabKind.HOMEPAGE &&
@@ -3302,7 +3358,10 @@ class FileManagerViewModel(
                 return@launch
             }
             val result = when (requestedKind) {
-                TabKind.DIRECTORY, TabKind.RECYCLE_BIN -> {
+                TabKind.RECYCLE_BIN -> fileRepository.listRecycleBin(
+                    prefs.showHiddenFiles, prefs.sortOption, prefs.sortDirection
+                )
+                TabKind.DIRECTORY -> {
                     fileRepository.listDirectory(
                         directory = File(requestedPath),
                         showHidden = prefs.showHiddenFiles,

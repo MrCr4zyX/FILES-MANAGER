@@ -14,6 +14,17 @@ internal object FileMutationUiPolicy {
         return false
     }
 
+    /** Related ancestor/descendant tabs only; callers normalize absolute paths on IO. */
+    fun isRelatedDirectory(directory: String, deletedPaths: Set<String>): Boolean {
+        if (directory.isBlank()) return true
+        val root = directory.trimEnd('/') + "/"
+        return deletedPaths.any { path ->
+            val normalized = path.trimEnd('/')
+            directory.trimEnd('/') == normalized || normalized.startsWith(root) ||
+                directory.startsWith(normalized + "/")
+        }
+    }
+
     fun refreshPageSize(defaultPage: Int, loadedCount: Int, preserveLoaded: Boolean): Int =
         if (preserveLoaded) maxOf(defaultPage, loadedCount) else defaultPage
 }

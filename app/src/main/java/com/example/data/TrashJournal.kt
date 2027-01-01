@@ -52,6 +52,12 @@ internal class TrashJournal(context: Context) :
             if (matches) cursor.getString(0) else null
         }
 
+    /** Records are retained even when an external volume is temporarily unavailable. */
+    fun paths(): List<String> = readableDatabase.query("trash", arrayOf("trashed"),
+        null, null, null, null, "deleted_at DESC").use { cursor ->
+        buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+    }
+
     fun remove(trashed: File) {
         writableDatabase.delete("trash", "trashed=?", arrayOf(trashed.canonicalPath))
     }
