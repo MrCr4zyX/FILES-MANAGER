@@ -1,0 +1,12 @@
+PASS: 4 main Kotlin files + 2 new test files; no deletions.
+PASS: all five lazy item renderer call sites use scoped selection gesture and derived flags.
+PASS: static timeout 300 ms, ViewConfiguration delegation and longer system timeouts preserved.
+PASS: FileManagerApp and auxiliary dialog call signatures updated.
+PASS: all other app/src files byte-identical to File Operations Engine 5.0, including FileRepository, VolumeTrashEngine, SafeFileEngine and manifest.
+NOTE: static checks do not prove runtime or compile correctness.
+055b9063cd9b322d4b9bee8e7542eda9ea8a374f5fae8e01c1e96f3b644fd4b7  app/src/androidTest/java/com/example/FileSelectionInteractionTest.kt
+c4b708b0dd0f1a6357239595d2c1ebf29964134a21e1a55f4b153a99deb25d38  app/src/main/java/com/example/ui/FileManagerApp.kt
+430ceb2508f3f058c42339535b4b6dec2fee1dc0a9bf35ef37554d70eec60ea8  app/src/main/java/com/example/ui/FileSelectionInteraction.kt
+705ecb2a8a6a236be4b25d5adebf7338b7236f643897d337ca66460e49dee645  app/src/main/java/com/example/ui/WorkspaceBrowserContent.kt
+93880948cfea0573c3a57772e48a3a08591c7ef6f60053f8d543405b4ce7912b  app/src/main/java/com/example/ui/WorkspaceDialogHosts.kt
+88493270b28efbc333ec3f7564ccc3a9d53f17437785112ea95e050c8b0f99aa  app/src/test/java/com/example/FileSelectionTimingTest.kt

@@ -57,6 +57,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +111,7 @@ import com.example.ui.components.ViewOnPcScreen
 import com.example.ui.components.buildMediaFolderGroups
 import com.example.util.WallpaperImageOptimizer
 import com.example.viewmodel.FileManagerViewModel
+import com.example.viewmodel.SelectionUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -441,18 +446,16 @@ internal fun WorkspaceTabPageContent(
                 )
             } else {
                 val selectionState = if (isInteractiveSelectionPane) {
-                    val current by viewModel.selectionState.collectAsStateWithLifecycle()
-                    current
-                } else com.example.viewmodel.SelectionUiState()
+                    viewModel.selectionState.collectAsStateWithLifecycle()
+                } else remember { mutableStateOf(SelectionUiState()) }
                 TabFileBrowserContent(
                     tab = tab,
                     viewPreset = browserPrefs.viewPreset,
-                    selectedPaths = if (isInteractiveSelectionPane) selectionState.selectedPaths else emptySet(),
+                    selectionState = selectionState,
                     favoritePaths = browserPrefs.favoritePaths,
                     recentMediaFolderPaths = browserPrefs.recentMediaFolderPaths,
                     folderTint = folderTint,
                     storageUsedPercent = browserOverview.storageUsedPercent,
-                    isSelectionMode = isInteractiveSelectionPane && selectionState.isSelectionMode,
                     isWideScreen = isWideScreen,
                     onItemClick = onPaneItemClick,
                     onItemLongClick = onPaneItemLongClick,
@@ -610,12 +613,11 @@ internal fun AtmosphericBackdrop(
 internal fun TabFileBrowserContent(
     tab: WorkspaceTab,
     viewPreset: ViewPreset,
-    selectedPaths: Set<String>,
+    selectionState: State<SelectionUiState>,
     favoritePaths: Set<String>,
     recentMediaFolderPaths: List<String>,
     folderTint: Color,
     storageUsedPercent: Int,
-    isSelectionMode: Boolean,
     isWideScreen: Boolean,
     onItemClick: (FileItem) -> Unit,
     onItemLongClick: (FileItem) -> Unit,
@@ -626,6 +628,9 @@ internal fun TabFileBrowserContent(
     onSelectArchiveSubFilter: (ArchiveSubFilter?) -> Unit,
     onOpenSourceFolder: (folderPath: String, label: String) -> Unit
 ) {
+    val isSelectionMode by remember(selectionState) {
+        derivedStateOf(structuralEqualityPolicy()) { selectionState.value.isSelectionMode }
+    }
     val folderGroups = remember(
         tab.items,
         tab.rootLabel,
@@ -841,15 +846,17 @@ internal fun TabFileBrowserContent(
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->
-                        FileGalleryGridTile(
-                            item = item,
-                            isSelected = selectedPaths.contains(item.path),
-                            isSelectionMode = isSelectionMode,
-                            isFavorite = favoritePaths.contains(item.path),
-                            folderTint = folderTint,
-                            onClick = { onItemClick(item) },
-                            onLongClick = { onItemLongClick(item) }
-                        )
+                        FileSelectionInteraction(selectionState, item.path) { itemSelected, selectionMode ->
+                            FileGalleryGridTile(
+                                item = item,
+                                isSelected = itemSelected,
+                                isSelectionMode = selectionMode,
+                                isFavorite = favoritePaths.contains(item.path),
+                                folderTint = folderTint,
+                                onClick = { onItemClick(item) },
+                                onLongClick = { onItemLongClick(item) }
+                            )
+                        }
                     }
                 }
             }
@@ -883,15 +890,17 @@ internal fun TabFileBrowserContent(
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->
-                        FileWaterfallCard(
-                            item = item,
-                            isSelected = selectedPaths.contains(item.path),
-                            isSelectionMode = isSelectionMode,
-                            isFavorite = favoritePaths.contains(item.path),
-                            folderTint = folderTint,
-                            onClick = { onItemClick(item) },
-                            onLongClick = { onItemLongClick(item) }
-                        )
+                        FileSelectionInteraction(selectionState, item.path) { itemSelected, selectionMode ->
+                            FileWaterfallCard(
+                                item = item,
+                                isSelected = itemSelected,
+                                isSelectionMode = selectionMode,
+                                isFavorite = favoritePaths.contains(item.path),
+                                folderTint = folderTint,
+                                onClick = { onItemClick(item) },
+                                onLongClick = { onItemLongClick(item) }
+                            )
+                        }
                     }
                 }
             }
@@ -921,15 +930,17 @@ internal fun TabFileBrowserContent(
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->
-                        FileModernListRow(
-                            item = item,
-                            isSelected = selectedPaths.contains(item.path),
-                            isSelectionMode = isSelectionMode,
-                            isFavorite = favoritePaths.contains(item.path),
-                            folderTint = folderTint,
-                            onClick = { onItemClick(item) },
-                            onLongClick = { onItemLongClick(item) }
-                        )
+                        FileSelectionInteraction(selectionState, item.path) { itemSelected, selectionMode ->
+                            FileModernListRow(
+                                item = item,
+                                isSelected = itemSelected,
+                                isSelectionMode = selectionMode,
+                                isFavorite = favoritePaths.contains(item.path),
+                                folderTint = folderTint,
+                                onClick = { onItemClick(item) },
+                                onLongClick = { onItemLongClick(item) }
+                            )
+                        }
                     }
                 }
             }
@@ -966,16 +977,18 @@ internal fun TabFileBrowserContent(
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->
-                        FileGridTileByPreset(
-                            item = item,
-                            preset = viewPreset,
-                            isSelected = selectedPaths.contains(item.path),
-                            isSelectionMode = isSelectionMode,
-                            isFavorite = favoritePaths.contains(item.path),
-                            folderTint = folderTint,
-                            onClick = { onItemClick(item) },
-                            onLongClick = { onItemLongClick(item) }
-                        )
+                        FileSelectionInteraction(selectionState, item.path) { itemSelected, selectionMode ->
+                            FileGridTileByPreset(
+                                item = item,
+                                preset = viewPreset,
+                                isSelected = itemSelected,
+                                isSelectionMode = selectionMode,
+                                isFavorite = favoritePaths.contains(item.path),
+                                folderTint = folderTint,
+                                onClick = { onItemClick(item) },
+                                onLongClick = { onItemLongClick(item) }
+                            )
+                        }
                     }
                 }
             }
@@ -1004,16 +1017,18 @@ internal fun TabFileBrowserContent(
                         key = { it.path },
                         contentType = { if (it.isDirectory) "dir" else it.category.name }
                     ) { item ->
-                        FileRowByPreset(
-                            item = item,
-                            preset = viewPreset,
-                            isSelected = selectedPaths.contains(item.path),
-                            isSelectionMode = isSelectionMode,
-                            isFavorite = favoritePaths.contains(item.path),
-                            folderTint = folderTint,
-                            onClick = { onItemClick(item) },
-                            onLongClick = { onItemLongClick(item) }
-                        )
+                        FileSelectionInteraction(selectionState, item.path) { itemSelected, selectionMode ->
+                            FileRowByPreset(
+                                item = item,
+                                preset = viewPreset,
+                                isSelected = itemSelected,
+                                isSelectionMode = selectionMode,
+                                isFavorite = favoritePaths.contains(item.path),
+                                folderTint = folderTint,
+                                onClick = { onItemClick(item) },
+                                onLongClick = { onItemLongClick(item) }
+                            )
+                        }
                     }
                 }
             }

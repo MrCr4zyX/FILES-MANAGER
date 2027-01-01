@@ -41,6 +41,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,7 +86,11 @@ fun FileManagerApp(
     viewModel: FileManagerViewModel
 ) {
     val workspaceState by viewModel.workspaceState.collectAsStateWithLifecycle()
-    val selectionState by viewModel.selectionState.collectAsStateWithLifecycle()
+    val selectionSnapshot = viewModel.selectionState.collectAsStateWithLifecycle()
+    // BackHandler needs only the mode flag, not every selected path.
+    val isSelectionMode by remember(selectionSnapshot) {
+        derivedStateOf(structuralEqualityPolicy()) { selectionSnapshot.value.isSelectionMode }
+    }
     val shellAppearanceFlow = remember(viewModel) {
         viewModel.settingsState
             .map {
@@ -265,7 +271,7 @@ fun FileManagerApp(
     val activeTab = workspaceState.activeTab
     val shouldInterceptBack = drawerState.isOpen ||
         previewFlags.hasPreviewOrDetails ||
-        selectionState.isSelectionMode ||
+        isSelectionMode ||
         activeTab.isSearchActive ||
         (activeTab.supportsFolderGrouping && activeTab.selectedFolderGroupPath != null) ||
         (activeTab.supportsDocumentSubFilters && activeTab.selectedDocumentSubFilter != null) ||
@@ -413,7 +419,7 @@ fun FileManagerApp(
                         topBar = {
                             EsStyleTopWorkspaceHeader(
                                 workspaceState = workspaceState,
-                                selectionState = selectionState,
+                                selectionState = selectionSnapshot.value,
                                 canUseDualPane = canUseDualPane,
                                 onOpenDrawer = { scope.launch { drawerState.open() } },
                                 onSelectTab = { viewModel.selectTab(it) },
@@ -472,6 +478,7 @@ fun FileManagerApp(
 
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
+                                    val selectionState = selectionSnapshot.value
                                     if (selectionState.isSelectionMode) {
                                         val selectedPaths = selectionState.selectedPaths
                                         val visibleItems = remember(activeTab) { activeTab.displayedItems }
@@ -576,6 +583,7 @@ fun FileManagerApp(
                                         .fillMaxSize()
                                         .testTag("dual_pane_workspace")
                                 ) {
+                                    val selectionState = selectionSnapshot.value
                                     if (selectionState.isSelectionMode && selectionState.selectedPaths.isNotEmpty() && secondaryTab.kind == TabKind.DIRECTORY) {
                                         CrossPaneTransferBar(
                                             selectedCount = selectionState.selectedPaths.size,
@@ -716,7 +724,7 @@ fun FileManagerApp(
     WorkspaceAuxiliaryDialogsHost(
         viewModel = viewModel,
         workspaceState = workspaceState,
-        selectionState = selectionState,
+        selectionState = selectionSnapshot,
         activeTab = activeTab,
         personalSpacePath = personalSpacePath,
         shellAppearance = shellAppearance,

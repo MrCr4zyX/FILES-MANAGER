@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +59,7 @@ import java.io.File
 internal fun WorkspaceAuxiliaryDialogsHost(
     viewModel: FileManagerViewModel,
     workspaceState: WorkspaceUiState,
-    selectionState: SelectionUiState,
+    selectionState: State<SelectionUiState>,
     activeTab: WorkspaceTab,
     personalSpacePath: String,
     shellAppearance: ShellAppearanceSlice,
@@ -267,7 +268,7 @@ internal fun WorkspaceAuxiliaryDialogsHost(
 
     extractTarget?.let { target ->
         val canShow = activeTab.kind in setOf(TabKind.DIRECTORY, TabKind.CATEGORY) &&
-            selectionState.selectedPaths == setOf(target.path) &&
+            selectionState.value.selectedPaths == setOf(target.path) &&
             personalSpacePath.isNotBlank()
         if (canShow) {
             val policy = remember(target.path, activeTab.rootPath, personalSpacePath) {
