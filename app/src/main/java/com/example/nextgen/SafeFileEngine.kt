@@ -34,87 +34,113 @@ internal object SafeFileEngine {
         }
     }
 
-    suspend fun copyVerified(source: File, target: File) {
-        currentCoroutineContext().ensureActive()
-        requirePlain(source)
-        require(!target.exists())
-        if (source.isDirectory) {
-            val stamp = source.lastModified()
-            val children = source.listFiles() ?: error("Không thể đọc thư mục ${source.name}.")
-            check(target.mkdir())
-            for (child in children) copyVerified(child, File(target, child.name))
-            check(source.lastModified() == stamp &&
-                source.list()?.toSet() == children.map { it.name }.toSet()) { "Thư mục nguồn đã thay đổi." }
-            target.setLastModified(stamp)
-        } else {
-            require(source.isFile)
-            val size = source.length()
-            val stamp = source.lastModified()
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(128 * 1024)
-            // Reserve the path before writing; do not truncate an existing file.
-            check(target.createNewFile())
-            source.inputStream().use { input ->
-                FileOutputStream(target).use { output ->
+    suspend fun copyVerified(source: File, target: File) =
+        VerificationSession().copyVerified(source, target)
+
+    suspend fun verifySameTree(source: File, copy: File) =
+        VerificationSession().verifySameTree(source, copy)
+
+    /**
+     * Scoped to one sequential operation; never share between concurrent mutations.
+     * Lazy buffers avoid allocating for rename-only batches and are reused for every file.
+     * No change to SHA-256, fsync, cancellation, tree and byte-for-byte re-verification.
+     */
+    internal class VerificationSession {
+        private val copyBuffer by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128 * 1024) }
+        private val compareLeft by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128 * 1024) }
+        private val compareRight by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128 * 1024) }
+
+        suspend fun copyVerified(source: File, target: File) {
+            currentCoroutineContext().ensureActive()
+            requirePlain(source)
+            require(!target.exists())
+            if (source.isDirectory) {
+                val stamp = source.lastModified()
+                val children = source.listFiles() ?: error("Không thể đọc thư mục ${source.name}.")
+                check(target.mkdir())
+                for (child in children) copyVerified(child, File(target, child.name))
+                check(source.lastModified() == stamp &&
+                    source.list()?.toSet() == children.map { it.name }.toSet()) { "Thư mục nguồn đã thay đổi." }
+                target.setLastModified(stamp)
+            } else {
+                require(source.isFile)
+                val size = source.length()
+                val stamp = source.lastModified()
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val buffer = copyBuffer
+                // Reserve the path before writing; do not truncate an existing file.
+                check(target.createNewFile())
+                source.inputStream().use { input ->
+                    FileOutputStream(target).use { output ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                            digest.update(buffer, 0, n)
+                        }
+                        output.fd.sync()
+                    }
+                }
+                val expected = digest.digest()
+                digest.reset()
+                target.inputStream().use { input ->
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val n = input.read(buffer)
                         if (n < 0) break
-                        output.write(buffer, 0, n)
                         digest.update(buffer, 0, n)
                     }
-                    output.fd.sync()
                 }
-            }
-            val expected = digest.digest()
-            digest.reset()
-            target.inputStream().use { input ->
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    digest.update(buffer, 0, n)
+                check(target.length() == size && source.length() == size &&
+                    source.lastModified() == stamp && expected.contentEquals(digest.digest())) {
+                    "Bản sao không khớp nguồn."
                 }
+                target.setLastModified(stamp)
             }
-            check(target.length() == size && source.length() == size &&
-                source.lastModified() == stamp && expected.contentEquals(digest.digest())) {
-                "Bản sao không khớp nguồn."
+        }
+
+        /** Recheck the whole source against the published copy before any cross-volume deletion.
+         * This protects files added/changed during a long directory copy. */
+        suspend fun verifySameTree(source: File, copy: File) {
+            currentCoroutineContext().ensureActive()
+            requirePlain(source); requirePlain(copy)
+            if (source.isDirectory) {
+                val stamp = source.lastModified()
+                val names = source.list()?.toSet() ?: error("Không thể đọc nguồn.")
+                check(copy.isDirectory && copy.list()?.toSet() == names) { "Thư mục đã thay đổi." }
+                for (name in names) verifySameTree(File(source, name), File(copy, name))
+                check(source.lastModified() == stamp && source.list()?.toSet() == names) { "Thư mục đã thay đổi." }
+            } else {
+                val stamp = source.lastModified()
+                val size = source.length()
+                check(source.isFile && copy.isFile && copy.length() == size)
+                val a = compareLeft
+                val b = compareRight
+                java.io.RandomAccessFile(source, "r").use { left ->
+                    java.io.RandomAccessFile(copy, "r").use { right ->
+                        var remaining = size
+                        while (remaining > 0L) {
+                            currentCoroutineContext().ensureActive()
+                            val n = minOf(remaining, a.size.toLong()).toInt()
+                            left.readFully(a, 0, n); right.readFully(b, 0, n)
+                            check(equalBlock(a, b, n)) { "Dữ liệu đã thay đổi; giữ nguyên nguồn." }
+                            remaining -= n
+                        }
+                    }
+                }
+                check(source.length() == size && source.lastModified() == stamp && copy.length() == size)
             }
-            target.setLastModified(stamp)
         }
     }
 
-    /** Recheck the whole source against the published copy before any cross-volume deletion.
-     * This protects files added/changed during a long directory copy. */
-    suspend fun verifySameTree(source: File, copy: File) {
-        currentCoroutineContext().ensureActive()
-        requirePlain(source); requirePlain(copy)
-        if (source.isDirectory) {
-            val stamp = source.lastModified()
-            val names = source.list()?.toSet() ?: error("Không thể đọc nguồn.")
-            check(copy.isDirectory && copy.list()?.toSet() == names) { "Thư mục đã thay đổi." }
-            for (name in names) verifySameTree(File(source, name), File(copy, name))
-            check(source.lastModified() == stamp && source.list()?.toSet() == names) { "Thư mục đã thay đổi." }
-        } else {
-            val stamp = source.lastModified()
-            val size = source.length()
-            check(source.isFile && copy.isFile && copy.length() == size)
-            val a = ByteArray(128 * 1024)
-            val b = ByteArray(a.size)
-            java.io.RandomAccessFile(source, "r").use { left ->
-                java.io.RandomAccessFile(copy, "r").use { right ->
-                    var remaining = size
-                    while (remaining > 0L) {
-                        currentCoroutineContext().ensureActive()
-                        val n = minOf(remaining, a.size.toLong()).toInt()
-                        left.readFully(a, 0, n); right.readFully(b, 0, n)
-                        for (i in 0 until n) check(a[i] == b[i]) { "Dữ liệu đã thay đổi; giữ nguyên nguồn." }
-                        remaining -= n
-                    }
-                }
-            }
-            check(source.length() == size && source.lastModified() == stamp && copy.length() == size)
-        }
+    // Arrays.equals can use the runtime's optimized full-buffer comparison.
+    // The final short block must not compare stale bytes from previous files.
+    internal fun equalBlock(left: ByteArray, right: ByteArray, count: Int): Boolean {
+        require(count in 0..minOf(left.size, right.size))
+        if (count == left.size && count == right.size) return java.util.Arrays.equals(left, right)
+        for (i in 0 until count) if (left[i] != right[i]) return false
+        return true
     }
 
     /** Publish a verified stage without deleting/overwriting an existing destination. */

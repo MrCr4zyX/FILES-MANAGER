@@ -1,0 +1,8 @@
+PASS source anchor transformation: diagnostic current
+PASS source anchor transformation: diagnostic rollback
+PASS source anchor transformation: pre-diagnostic compat
+PASS source anchor transformation: pre-diagnostic rollback
+PASS reject unknown delete method
+PASS no overlap with 3.2 preview files
+PASS source ordering and verification guard static checks
+PASS unchanged journal, diagnostic, scanner, manifest, notice UI

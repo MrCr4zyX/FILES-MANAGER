@@ -513,6 +513,21 @@ class FileIndexRepository(
         runCatching { dao.deleteSubtree(normalized, prefix) }
     }
 
+    /** Fast indexed range deletion for completed filesystem deletes. Other mutation paths unchanged. */
+    suspend fun removeDeletedSubtree(path: String) = withContext(Dispatchers.IO) {
+        val normalized = normalizePath(path)
+        // Android paths use '/'; '0' is the next code point in SQLite BINARY collation.
+        if (normalized == File.separator || File.separator != "/") {
+            removeSubtree(path)
+        } else {
+            runCatching { dao.deleteMutationSubtree(normalized, "$normalized/", "${normalized}0") }
+        }
+    }
+
+    suspend fun markDeletionParentIncomplete(parent: File) = withContext(Dispatchers.IO) {
+        runCatching { dao.markDeletedParentsIncomplete(normalizePath(parent.absolutePath), File.separator) }
+    }
+
     private fun buildEntity(
         path: String,
         parentPath: String,

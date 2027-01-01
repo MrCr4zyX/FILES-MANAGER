@@ -1,0 +1,565 @@
+diff --git a/diag31-build-4KBqlK/app/src/main/java/com/example/data/FileRepository.kt b/delete40-work/app/src/main/java/com/example/data/FileRepository.kt
+index 903e630..85ed5e9 100644
+--- a/diag31-build-4KBqlK/app/src/main/java/com/example/data/FileRepository.kt
++++ b/delete40-work/app/src/main/java/com/example/data/FileRepository.kt
+@@ -1374,6 +1374,9 @@ class FileRepository internal constructor(
+         mutationMutex.withLock {
+             runCatching {
+                 val trashDir = getTrashDirectory().canonicalFile
++                val ioSession = SafeFileEngine.VerificationSession()
++                val primaryRoot = getPrimaryRoot().canonicalFile
++                val personalRoot = getPersonalSpaceRoot().canonicalFile
+                 var movedCount = 0
+                 for (path in paths.distinct()) {
+                     currentCoroutineContext().ensureActive()
+@@ -1381,6 +1384,8 @@ class FileRepository internal constructor(
+                     if (!source.exists()) continue
+                     // Never interpret a prefix match as permission to delete permanently.
+                     SafeFileEngine.requirePlain(source)
++                    require(source.parentFile != null && source.canonicalFile != primaryRoot &&
++                        source.canonicalFile != personalRoot) { "Không thể xóa thư mục gốc." }
+                     require(source.canonicalFile != trashDir && !SafeFileEngine.isInside(source, trashDir) &&
+                         !SafeFileEngine.isInside(trashDir, source)) { "Không thể chuyển Thùng rác vào chính nó." }
+                     val original = source.absoluteFile
+@@ -1397,11 +1402,11 @@ class FileRepository internal constructor(
+                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_OK)
+                         } else {
+                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_BEGIN)
+-                            SafeFileEngine.copyVerified(original, stage)
++                            ioSession.copyVerified(original, stage)
+                             trashJournal.updateIdentity(target, stage)
+                             SafeFileEngine.publishNew(stage, target)
+                             // Entire verified copy is already in trash. Do not abandon its journal on a partial delete.
+-                            SafeFileEngine.verifySameTree(original, target)
++                            ioSession.verifySameTree(original, target)
+                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_VERIFIED)
+                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_BEGIN)
+                             check(original.deleteRecursively()) { "Đã lưu bản sao trong Thùng rác nhưng chưa xóa hết nguồn." }
+@@ -1415,7 +1420,6 @@ class FileRepository internal constructor(
+                         if (stage.exists()) stage.deleteRecursively()
+                         if (!target.exists()) trashJournal.remove(target)
+                         DirectoryCache.invalidateSubtree(original.absolutePath)
+-                        original.parentFile?.let { DirectoryCache.invalidateDirectory(it.absolutePath) }
+                         DirectoryCache.invalidateDirectory(trashDir.absolutePath)
+                         FileHashCache.invalidateSubtree(original.absolutePath)
+                     }
+@@ -1424,8 +1428,8 @@ class FileRepository internal constructor(
+                         DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_BEGIN)
+                         MediaMutationSync.notifyRemoval(context, oldMedia, diagnosticTrace)
+                         DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_RETURNED)
+-                        fileIndexRepository.removeSubtree(original.absolutePath)
+-                        original.parentFile?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
++                        fileIndexRepository.removeDeletedSubtree(original.absolutePath)
++                        original.parentFile?.let { fileIndexRepository.markDeletionParentIncomplete(it) }
+                     } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                 }
+                 check(movedCount > 0 || paths.isEmpty()) { "Không thể chuyển vào Thùng rác. Kiểm tra quyền ghi." }
+@@ -1438,6 +1442,7 @@ class FileRepository internal constructor(
+     suspend fun restoreTrashPaths(paths: Collection<String>): Int = withContext(Dispatchers.IO) {
+         mutationMutex.withLock {
+             var restored = 0
++            val ioSession = SafeFileEngine.VerificationSession()
+             val trash = getTrashDirectory().canonicalFile
+             for (path in paths.distinct()) {
+                 currentCoroutineContext().ensureActive()
+@@ -1454,15 +1459,14 @@ class FileRepository internal constructor(
+                     SafeFileEngine.requirePlain(target)
+                     require(!SafeFileEngine.isInside(target, trash) && target != trash)
+                     if (!source.renameTo(target)) {
+-                        SafeFileEngine.copyVerified(source, stage)
++                        ioSession.copyVerified(source, stage)
+                         SafeFileEngine.publishNew(stage, target)
+-                        SafeFileEngine.verifySameTree(source, target)
++                        ioSession.verifySameTree(source, target)
+                         check(source.deleteRecursively()) { "Bản khôi phục đã lưu; vẫn còn dữ liệu trong Thùng rác." }
+                     }
+                     restored++
+                     trashJournal.remove(source)
+                     DirectoryCache.invalidateSubtree(source.absolutePath)
+-                    DirectoryCache.invalidateDirectory(trash.absolutePath)
+                     DirectoryCache.invalidateDirectory(parent.absolutePath)
+                     FileHashCache.invalidateSubtree(target.absolutePath)
+                     fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, null)
+@@ -1484,13 +1488,16 @@ class FileRepository internal constructor(
+         mutationMutex.withLock {
+         runCatching {
+             var deletedCount = 0
++            val primaryRoot = getPrimaryRoot().canonicalFile
++            val personalRoot = getPersonalSpaceRoot().canonicalFile
++            val trashRoot = getTrashDirectory().canonicalFile
+             val affectedParents = LinkedHashMap<String, Pair<File, Long>>()
+-            for (path in paths) {
++            for (path in paths.distinct()) {
+                 currentCoroutineContext().ensureActive()
+                 val target = File(path)
+-                require(target.parentFile != null && target.canonicalFile != getPrimaryRoot().canonicalFile &&
+-                    target.canonicalFile != getPersonalSpaceRoot().canonicalFile &&
+-                    target.canonicalFile != getTrashDirectory().canonicalFile) { "Không thể xóa thư mục gốc." }
++                require(target.parentFile != null && target.canonicalFile != primaryRoot &&
++                    target.canonicalFile != personalRoot &&
++                    target.canonicalFile != trashRoot) { "Không thể xóa thư mục gốc." }
+                 val parentDir = target.parentFile
+                 val parentMtimeBefore = parentDir?.lastModified() ?: 0L
+                 val diagnosticTrace = DeleteDiag.begin(context, target.absolutePath, DeleteDiag.Operation.PERMANENT)
+@@ -1502,17 +1509,15 @@ class FileRepository internal constructor(
+                 DeleteDiag.mark(context, diagnosticTrace, if (deleted) DeleteDiag.Stage.RAW_DELETE_OK else DeleteDiag.Stage.RAW_DELETE_FAILED)
+                 DirectoryCache.invalidateSubtree(target.absolutePath)
+                 FileHashCache.invalidateSubtree(target.absolutePath)
+-                if (target.exists()) parentDir?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
++                if (target.exists()) parentDir?.let { fileIndexRepository.markDeletionParentIncomplete(it) }
+                 if (deleted) {
+-                    if (target.parentFile?.canonicalFile == getTrashDirectory().canonicalFile) trashJournal.remove(target.absoluteFile)
++                    if (target.parentFile?.canonicalFile == trashRoot) trashJournal.remove(target.absoluteFile)
+                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_BEGIN)
+                     MediaMutationSync.notifyRemoval(context, oldMedia, diagnosticTrace)
+                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_RETURNED)
+                     deletedCount++
+                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.REPORTED_OK)
+-                    DirectoryCache.invalidateSubtree(target.absolutePath)
+-                    FileHashCache.invalidateSubtree(target.absolutePath)
+-                    fileIndexRepository.removeSubtree(target.absolutePath)
++                    fileIndexRepository.removeDeletedSubtree(target.absolutePath)
+                     parentDir?.let { affectedParents.putIfAbsent(it.absolutePath, it to parentMtimeBefore) }
+                 }
+             }
+@@ -1531,16 +1536,24 @@ class FileRepository internal constructor(
+         mutationMutex.withLock {
+         runCatching {
+             val trashDir = getTrashDirectory()
+-            val items = trashDir.listFiles()?.toList().orEmpty()
++            val items = trashDir.listFiles() ?: error("Không thể đọc Thùng rác.")
+             var deleted = 0
+-            for (item in items) {
+-                currentCoroutineContext().ensureActive()
+-                SafeFileEngine.validateTree(item)
+-                if (item.deleteRecursively()) { trashJournal.remove(item.absoluteFile); deleted++ }
++            try {
++                for (item in items) {
++                    currentCoroutineContext().ensureActive()
++                    SafeFileEngine.validateTree(item)
++                    if (item.deleteRecursively() && !item.exists()) {
++                        trashJournal.remove(item.absoluteFile)
++                        deleted++
++                    }
++                }
++                check(deleted == items.size) { "Đã dọn $deleted/${items.size} mục. Một số mục chưa xóa được." }
++                deleted
++            } finally {
++                // Even a failed or cancelled purge may have removed earlier items.
++                DirectoryCache.invalidateSubtree(trashDir.absolutePath)
++                FileHashCache.invalidateSubtree(trashDir.absolutePath)
+             }
+-            DirectoryCache.invalidateSubtree(trashDir.absolutePath)
+-            check(items.isEmpty() || deleted > 0) { "Không thể dọn Thùng rác." }
+-            deleted
+         }.onFailure { if (it is CancellationException) throw it }
+         }
+     }
+diff --git a/diag31-build-4KBqlK/app/src/main/java/com/example/data/index/FileIndexDatabase.kt b/delete40-work/app/src/main/java/com/example/data/index/FileIndexDatabase.kt
+index 72a34d2..5dfea82 100644
+--- a/diag31-build-4KBqlK/app/src/main/java/com/example/data/index/FileIndexDatabase.kt
++++ b/delete40-work/app/src/main/java/com/example/data/index/FileIndexDatabase.kt
+@@ -174,6 +174,20 @@ interface FileIndexDao {
+     @Query("DELETE FROM indexed_files WHERE path = :path OR substr(path, 1, length(:subtreePrefix) - 1) = substr(:subtreePrefix, 1, length(:subtreePrefix) - 1)")
+     suspend fun deleteSubtree(path: String, subtreePrefix: String)
+ 
++    // Binary lexical range matches a literal slash-delimited subtree and can use the path index.
++    @Query("DELETE FROM indexed_files WHERE path = :path OR (path >= :lower AND path < :upper)")
++    suspend fun deleteMutationSubtree(path: String, lower: String, upper: String)
++
++    // Avoid rewriting roots already marked incomplete by earlier items in a delete batch.
++    @Query("""
++        UPDATE indexed_roots SET is_complete = 0, completed_at_ms = 0, root_last_modified_ms = 0
++        WHERE (is_complete != 0 OR completed_at_ms != 0 OR root_last_modified_ms != 0)
++          AND (root_path = :targetPath
++            OR substr(:targetPath, 1, length(root_path || :sep)) = root_path || :sep
++            OR substr(root_path, 1, length(:targetPath || :sep)) = :targetPath || :sep)
++        """)
++    suspend fun markDeletedParentsIncomplete(targetPath: String, sep: String)
++
+     @Query("DELETE FROM indexed_files WHERE path IN (:paths)")
+     suspend fun deleteByPaths(paths: List<String>)
+ 
+diff --git a/diag31-build-4KBqlK/app/src/main/java/com/example/data/index/FileIndexRepository.kt b/delete40-work/app/src/main/java/com/example/data/index/FileIndexRepository.kt
+index cc7c745..5ff10fa 100644
+--- a/diag31-build-4KBqlK/app/src/main/java/com/example/data/index/FileIndexRepository.kt
++++ b/delete40-work/app/src/main/java/com/example/data/index/FileIndexRepository.kt
+@@ -513,6 +513,21 @@ class FileIndexRepository(
+         runCatching { dao.deleteSubtree(normalized, prefix) }
+     }
+ 
++    /** Fast indexed range deletion for completed filesystem deletes. Other mutation paths unchanged. */
++    suspend fun removeDeletedSubtree(path: String) = withContext(Dispatchers.IO) {
++        val normalized = normalizePath(path)
++        // Android paths use '/'; '0' is the next code point in SQLite BINARY collation.
++        if (normalized == File.separator || File.separator != "/") {
++            removeSubtree(path)
++        } else {
++            runCatching { dao.deleteMutationSubtree(normalized, "$normalized/", "${normalized}0") }
++        }
++    }
++
++    suspend fun markDeletionParentIncomplete(parent: File) = withContext(Dispatchers.IO) {
++        runCatching { dao.markDeletedParentsIncomplete(normalizePath(parent.absolutePath), File.separator) }
++    }
++
+     private fun buildEntity(
+         path: String,
+         parentPath: String,
+diff --git a/diag31-build-4KBqlK/app/src/main/java/com/example/nextgen/SafeFileEngine.kt b/delete40-work/app/src/main/java/com/example/nextgen/SafeFileEngine.kt
+index b7e0c6d..fb686b1 100644
+--- a/diag31-build-4KBqlK/app/src/main/java/com/example/nextgen/SafeFileEngine.kt
++++ b/delete40-work/app/src/main/java/com/example/nextgen/SafeFileEngine.kt
+@@ -34,89 +34,115 @@ internal object SafeFileEngine {
+         }
+     }
+ 
+-    suspend fun copyVerified(source: File, target: File) {
+-        currentCoroutineContext().ensureActive()
+-        requirePlain(source)
+-        require(!target.exists())
+-        if (source.isDirectory) {
+-            val stamp = source.lastModified()
+-            val children = source.listFiles() ?: error("Không thể đọc thư mục ${source.name}.")
+-            check(target.mkdir())
+-            for (child in children) copyVerified(child, File(target, child.name))
+-            check(source.lastModified() == stamp &&
+-                source.list()?.toSet() == children.map { it.name }.toSet()) { "Thư mục nguồn đã thay đổi." }
+-            target.setLastModified(stamp)
+-        } else {
+-            require(source.isFile)
+-            val size = source.length()
+-            val stamp = source.lastModified()
+-            val digest = java.security.MessageDigest.getInstance("SHA-256")
+-            val buffer = ByteArray(128 * 1024)
+-            // Reserve the path before writing; do not truncate an existing file.
+-            check(target.createNewFile())
+-            source.inputStream().use { input ->
+-                FileOutputStream(target).use { output ->
++    suspend fun copyVerified(source: File, target: File) =
++        VerificationSession().copyVerified(source, target)
++
++    suspend fun verifySameTree(source: File, copy: File) =
++        VerificationSession().verifySameTree(source, copy)
++
++    /**
++     * Scoped to one sequential operation; never share between concurrent mutations.
++     * Lazy buffers avoid allocating for rename-only batches and are reused for every file.
++     * No change to SHA-256, fsync, cancellation, tree and byte-for-byte re-verification.
++     */
++    internal class VerificationSession {
++        private val copyBuffer by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128 * 1024) }
++        private val compareLeft by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128 * 1024) }
++        private val compareRight by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128 * 1024) }
++
++        suspend fun copyVerified(source: File, target: File) {
++            currentCoroutineContext().ensureActive()
++            requirePlain(source)
++            require(!target.exists())
++            if (source.isDirectory) {
++                val stamp = source.lastModified()
++                val children = source.listFiles() ?: error("Không thể đọc thư mục ${source.name}.")
++                check(target.mkdir())
++                for (child in children) copyVerified(child, File(target, child.name))
++                check(source.lastModified() == stamp &&
++                    source.list()?.toSet() == children.map { it.name }.toSet()) { "Thư mục nguồn đã thay đổi." }
++                target.setLastModified(stamp)
++            } else {
++                require(source.isFile)
++                val size = source.length()
++                val stamp = source.lastModified()
++                val digest = java.security.MessageDigest.getInstance("SHA-256")
++                val buffer = copyBuffer
++                // Reserve the path before writing; do not truncate an existing file.
++                check(target.createNewFile())
++                source.inputStream().use { input ->
++                    FileOutputStream(target).use { output ->
++                        while (true) {
++                            currentCoroutineContext().ensureActive()
++                            val n = input.read(buffer)
++                            if (n < 0) break
++                            output.write(buffer, 0, n)
++                            digest.update(buffer, 0, n)
++                        }
++                        output.fd.sync()
++                    }
++                }
++                val expected = digest.digest()
++                digest.reset()
++                target.inputStream().use { input ->
+                     while (true) {
+                         currentCoroutineContext().ensureActive()
+                         val n = input.read(buffer)
+                         if (n < 0) break
+-                        output.write(buffer, 0, n)
+                         digest.update(buffer, 0, n)
+                     }
+-                    output.fd.sync()
+                 }
+-            }
+-            val expected = digest.digest()
+-            digest.reset()
+-            target.inputStream().use { input ->
+-                while (true) {
+-                    currentCoroutineContext().ensureActive()
+-                    val n = input.read(buffer)
+-                    if (n < 0) break
+-                    digest.update(buffer, 0, n)
++                check(target.length() == size && source.length() == size &&
++                    source.lastModified() == stamp && expected.contentEquals(digest.digest())) {
++                    "Bản sao không khớp nguồn."
+                 }
++                target.setLastModified(stamp)
+             }
+-            check(target.length() == size && source.length() == size &&
+-                source.lastModified() == stamp && expected.contentEquals(digest.digest())) {
+-                "Bản sao không khớp nguồn."
+-            }
+-            target.setLastModified(stamp)
+         }
+-    }
+ 
+-    /** Recheck the whole source against the published copy before any cross-volume deletion.
+-     * This protects files added/changed during a long directory copy. */
+-    suspend fun verifySameTree(source: File, copy: File) {
+-        currentCoroutineContext().ensureActive()
+-        requirePlain(source); requirePlain(copy)
+-        if (source.isDirectory) {
+-            val stamp = source.lastModified()
+-            val names = source.list()?.toSet() ?: error("Không thể đọc nguồn.")
+-            check(copy.isDirectory && copy.list()?.toSet() == names) { "Thư mục đã thay đổi." }
+-            for (name in names) verifySameTree(File(source, name), File(copy, name))
+-            check(source.lastModified() == stamp && source.list()?.toSet() == names) { "Thư mục đã thay đổi." }
+-        } else {
+-            val stamp = source.lastModified()
+-            val size = source.length()
+-            check(source.isFile && copy.isFile && copy.length() == size)
+-            val a = ByteArray(128 * 1024)
+-            val b = ByteArray(a.size)
+-            java.io.RandomAccessFile(source, "r").use { left ->
+-                java.io.RandomAccessFile(copy, "r").use { right ->
+-                    var remaining = size
+-                    while (remaining > 0L) {
+-                        currentCoroutineContext().ensureActive()
+-                        val n = minOf(remaining, a.size.toLong()).toInt()
+-                        left.readFully(a, 0, n); right.readFully(b, 0, n)
+-                        for (i in 0 until n) check(a[i] == b[i]) { "Dữ liệu đã thay đổi; giữ nguyên nguồn." }
+-                        remaining -= n
++        /** Recheck the whole source against the published copy before any cross-volume deletion.
++         * This protects files added/changed during a long directory copy. */
++        suspend fun verifySameTree(source: File, copy: File) {
++            currentCoroutineContext().ensureActive()
++            requirePlain(source); requirePlain(copy)
++            if (source.isDirectory) {
++                val stamp = source.lastModified()
++                val names = source.list()?.toSet() ?: error("Không thể đọc nguồn.")
++                check(copy.isDirectory && copy.list()?.toSet() == names) { "Thư mục đã thay đổi." }
++                for (name in names) verifySameTree(File(source, name), File(copy, name))
++                check(source.lastModified() == stamp && source.list()?.toSet() == names) { "Thư mục đã thay đổi." }
++            } else {
++                val stamp = source.lastModified()
++                val size = source.length()
++                check(source.isFile && copy.isFile && copy.length() == size)
++                val a = compareLeft
++                val b = compareRight
++                java.io.RandomAccessFile(source, "r").use { left ->
++                    java.io.RandomAccessFile(copy, "r").use { right ->
++                        var remaining = size
++                        while (remaining > 0L) {
++                            currentCoroutineContext().ensureActive()
++                            val n = minOf(remaining, a.size.toLong()).toInt()
++                            left.readFully(a, 0, n); right.readFully(b, 0, n)
++                            check(equalBlock(a, b, n)) { "Dữ liệu đã thay đổi; giữ nguyên nguồn." }
++                            remaining -= n
++                        }
+                     }
+                 }
++                check(source.length() == size && source.lastModified() == stamp && copy.length() == size)
+             }
+-            check(source.length() == size && source.lastModified() == stamp && copy.length() == size)
+         }
+     }
+ 
++    // Arrays.equals can use the runtime's optimized full-buffer comparison.
++    // The final short block must not compare stale bytes from previous files.
++    internal fun equalBlock(left: ByteArray, right: ByteArray, count: Int): Boolean {
++        require(count in 0..minOf(left.size, right.size))
++        if (count == left.size && count == right.size) return java.util.Arrays.equals(left, right)
++        for (i in 0 until count) if (left[i] != right[i]) return false
++        return true
++    }
++
+     /** Publish a verified stage without deleting/overwriting an existing destination. */
+     fun publishNew(stage: File, target: File) {
+         requirePlain(stage); requirePlain(target)
+diff --git a/diag31-build-4KBqlK/app/src/main/java/com/example/viewmodel/FileManagerViewModel.kt b/delete40-work/app/src/main/java/com/example/viewmodel/FileManagerViewModel.kt
+index e124a6f..1bebf1c 100644
+--- a/diag31-build-4KBqlK/app/src/main/java/com/example/viewmodel/FileManagerViewModel.kt
++++ b/delete40-work/app/src/main/java/com/example/viewmodel/FileManagerViewModel.kt
+@@ -2313,7 +2313,7 @@ class FileManagerViewModel(
+                         recordedPaths = currentPrefs.recentFilePaths.filterNot { it == item.path },
+                         historyCleared = currentPrefs.recentHistoryCleared
+                     )
+-                    reloadAllContentTabs()
++                    reloadAllContentTabs(preserveLoadedItems = true)
+                     refreshStorageAndCounts()
+                     emitMessage(if (isPermanent) "Đã xóa vĩnh viễn \"${item.name}\"." else "Đã chuyển \"${item.name}\" vào Thùng rác.")
+                 },
+@@ -2654,7 +2654,7 @@ class FileManagerViewModel(
+             val restored = try { fileRepository.restoreFromTrash(undo.moves) }
+                 catch (e: CancellationException) { throw e }
+                 catch (_: Exception) { emitMessage("Không thể khôi phục. Tệp còn trong Thùng rác."); 0 }
+-            reloadAllContentTabs()
++            reloadAllContentTabs(preserveLoadedItems = true)
+             refreshStorageAndCounts()
+             refreshAnalyzerOverviewInBackground()
+             emitMessage(
+@@ -2672,7 +2672,7 @@ class FileManagerViewModel(
+                 catch (e: CancellationException) { throw e }
+                 catch (_: Exception) { 0 }
+             if (_uiState.value.activeTab.id == tabId) clearSelection()
+-            reloadAllContentTabs()
++            reloadAllContentTabs(preserveLoadedItems = true)
+             refreshStorageAndCounts()
+             refreshAnalyzerOverviewInBackground()
+             emitMessage(if (count == paths.size) "Đã khôi phục $count mục."
+diff --git a/delete40-work/app/src/test/java/com/example/DeleteManager40Test.kt b/delete40-work/app/src/test/java/com/example/DeleteManager40Test.kt
+new file mode 100644
+index 0000000..13fde3d
+--- /dev/null
++++ b/delete40-work/app/src/test/java/com/example/DeleteManager40Test.kt
+@@ -0,0 +1,134 @@
++package com.example
++
++import android.content.Context
++import androidx.test.core.app.ApplicationProvider
++import com.example.data.FileRepository
++import com.example.nextgen.SafeFileEngine
++import java.io.File
++import java.io.RandomAccessFile
++import kotlinx.coroutines.runBlocking
++import org.junit.Assert.*
++import org.junit.Rule
++import org.junit.Test
++import org.junit.rules.TemporaryFolder
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [30])
++class DeleteManager40Test {
++    @get:Rule val temp = TemporaryFolder()
++    private val context get() = ApplicationProvider.getApplicationContext<Context>()
++
++    @Test fun compareOnlyValidBytesAndRejectChangedFullBlock() {
++        val a = ByteArray(128 * 1024) { 7 }
++        val b = a.copyOf()
++        assertTrue(SafeFileEngine.equalBlock(a, b, a.size))
++        b[b.lastIndex] = 8
++        assertFalse(SafeFileEngine.equalBlock(a, b, a.size))
++        assertTrue(SafeFileEngine.equalBlock(a, b, a.size - 1))
++        b[0] = 9
++        assertFalse(SafeFileEngine.equalBlock(a, b, 1))
++        assertTrue(SafeFileEngine.equalBlock(a, b, 0))
++    }
++
++    @Test fun oneSessionHandlesLargeSmallEmptyFilesAndDetectsChangedTail() = runBlocking {
++        val root = temp.newFolder("verification")
++        val session = SafeFileEngine.VerificationSession()
++        for ((index, size) in listOf(262_151, 17, 0, 131_072).withIndex()) {
++            val source = File(root, "source-$index").apply {
++                writeBytes(ByteArray(size) { (it % 251).toByte() })
++            }
++            val copy = File(root, "copy-$index")
++            session.copyVerified(source, copy)
++            session.verifySameTree(source, copy)
++            assertArrayEquals(source.readBytes(), copy.readBytes())
++            if (size > 0) {
++                RandomAccessFile(copy, "rw").use {
++                    it.seek(size.toLong() - 1)
++                    it.write(255)
++                }
++                assertTrue(runCatching { session.verifySameTree(source, copy) }.isFailure)
++                assertTrue(source.exists())
++            }
++        }
++    }
++
++    @Test fun detectsChangedDirectoryAndNeverOverwritesExistingStage() = runBlocking {
++        val source = temp.newFolder("tree")
++        File(source, "first").writeText("one")
++        val copy = File(temp.root, "copy-tree")
++        val io = SafeFileEngine.VerificationSession()
++        io.copyVerified(source, copy)
++        File(source, "added").writeText("two")
++        assertTrue(runCatching { io.verifySameTree(source, copy) }.isFailure)
++        assertTrue(runCatching { io.copyVerified(source, copy) }.isFailure)
++        assertEquals("one", File(copy, "first").readText())
++        assertTrue(File(source, "added").exists())
++    }
++
++    @Test fun duplicateRequestsAndRecreatedRepositoryRestoreBothFiles() = runBlocking {
++        val dirA = temp.newFolder("a")
++        val dirB = temp.newFolder("b")
++        val a = File(dirA, "same.txt").apply { writeText("first") }
++        val b = File(dirB, "same.txt").apply { writeText("second") }
++        val repo = FileRepository(context)
++        val moves = mutableListOf<Pair<String, String>>()
++        assertEquals(2, repo.moveToTrash(listOf(a.path, a.path, b.path)) { from, to -> moves.add(from to to) }.getOrThrow())
++        assertEquals(2, moves.map { it.second }.distinct().size)
++        assertFalse(a.exists())
++        assertFalse(b.exists())
++        assertEquals(2, FileRepository(context).restoreFromTrash(moves))
++        assertEquals("first", a.readText())
++        assertEquals("second", b.readText())
++        assertEquals(1, repo.deleteFilesPermanently(listOf(a.path, a.path)).getOrThrow())
++        assertFalse(a.exists())
++        assertTrue(b.exists())
++    }
++
++    @Test fun cannotDeleteTrashRootAndEmptyTrashReportsActualCount() = runBlocking {
++        val repo = FileRepository(context)
++        val trash = repo.getTrashDirectory()
++        assertTrue(repo.moveToTrash(listOf(trash.absolutePath)).isFailure)
++        assertTrue(repo.deleteFilesPermanently(listOf(trash.absolutePath)).isFailure)
++        assertTrue(trash.isDirectory)
++        val source = temp.newFile("purge.txt")
++        assertEquals(1, repo.moveToTrash(listOf(source.path)).getOrThrow())
++        assertTrue(repo.emptyTrash().getOrThrow() >= 1)
++        assertEquals(0, repo.emptyTrash().getOrThrow())
++    }
++
++    @Test fun unreadableTrashIsNotReportedAsEmpty() = runBlocking {
++        val repo = FileRepository(context)
++        val trash = repo.getTrashDirectory()
++        val saved = File(trash.parentFile, ".trash-test-backup")
++        assertTrue(trash.renameTo(saved))
++        try {
++            trash.writeText("not a directory")
++            assertTrue(repo.emptyTrash().isFailure)
++        } finally {
++            trash.delete()
++            assertTrue(saved.renameTo(trash))
++        }
++    }
++
++    @Test fun indexedDeleteKeepsPrefixSiblingAndTreatsPercentLiterally() = runBlocking {
++        val root = temp.newFolder("index")
++        val album = File(root, "album_%").apply { mkdir() }
++        val sibling = File(root, "album_%-old").apply { mkdir() }
++        File(album, "a.txt").writeText("a")
++        File(sibling, "b.txt").writeText("b")
++        val index = FileRepository(context).fileIndexRepository
++        index.indexDirectoryTree(root)
++        val before = index.indexedDirectoryPage(root, showHidden = true).map { it.path }
++        assertTrue(album.absolutePath in before)
++        assertTrue(sibling.absolutePath in before)
++        index.removeDeletedSubtree(album.absolutePath)
++        val after = index.indexedDirectoryPage(root, showHidden = true).map { it.path }
++        assertFalse(album.absolutePath in after)
++        assertTrue(sibling.absolutePath in after)
++        assertTrue(index.indexedDirectoryPage(album, showHidden = true).isEmpty())
++        assertEquals(1, index.indexedDirectoryPage(sibling, showHidden = true).size)
++    }
++}

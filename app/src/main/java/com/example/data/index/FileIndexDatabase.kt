@@ -174,6 +174,20 @@ interface FileIndexDao {
     @Query("DELETE FROM indexed_files WHERE path = :path OR substr(path, 1, length(:subtreePrefix) - 1) = substr(:subtreePrefix, 1, length(:subtreePrefix) - 1)")
     suspend fun deleteSubtree(path: String, subtreePrefix: String)
 
+    // Binary lexical range matches a literal slash-delimited subtree and can use the path index.
+    @Query("DELETE FROM indexed_files WHERE path = :path OR (path >= :lower AND path < :upper)")
+    suspend fun deleteMutationSubtree(path: String, lower: String, upper: String)
+
+    // Avoid rewriting roots already marked incomplete by earlier items in a delete batch.
+    @Query("""
+        UPDATE indexed_roots SET is_complete = 0, completed_at_ms = 0, root_last_modified_ms = 0
+        WHERE (is_complete != 0 OR completed_at_ms != 0 OR root_last_modified_ms != 0)
+          AND (root_path = :targetPath
+            OR substr(:targetPath, 1, length(root_path || :sep)) = root_path || :sep
+            OR substr(root_path, 1, length(:targetPath || :sep)) = :targetPath || :sep)
+        """)
+    suspend fun markDeletedParentsIncomplete(targetPath: String, sep: String)
+
     @Query("DELETE FROM indexed_files WHERE path IN (:paths)")
     suspend fun deleteByPaths(paths: List<String>)
 

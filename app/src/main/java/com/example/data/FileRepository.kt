@@ -1374,6 +1374,9 @@ class FileRepository internal constructor(
         mutationMutex.withLock {
             runCatching {
                 val trashDir = getTrashDirectory().canonicalFile
+                val ioSession = SafeFileEngine.VerificationSession()
+                val primaryRoot = getPrimaryRoot().canonicalFile
+                val personalRoot = getPersonalSpaceRoot().canonicalFile
                 var movedCount = 0
                 for (path in paths.distinct()) {
                     currentCoroutineContext().ensureActive()
@@ -1381,6 +1384,8 @@ class FileRepository internal constructor(
                     if (!source.exists()) continue
                     // Never interpret a prefix match as permission to delete permanently.
                     SafeFileEngine.requirePlain(source)
+                    require(source.parentFile != null && source.canonicalFile != primaryRoot &&
+                        source.canonicalFile != personalRoot) { "Không thể xóa thư mục gốc." }
                     require(source.canonicalFile != trashDir && !SafeFileEngine.isInside(source, trashDir) &&
                         !SafeFileEngine.isInside(trashDir, source)) { "Không thể chuyển Thùng rác vào chính nó." }
                     val original = source.absoluteFile
@@ -1397,16 +1402,17 @@ class FileRepository internal constructor(
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_OK)
                         } else {
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_BEGIN)
-                            SafeFileEngine.copyVerified(original, stage)
+                            ioSession.copyVerified(original, stage)
                             trashJournal.updateIdentity(target, stage)
                             SafeFileEngine.publishNew(stage, target)
                             // Entire verified copy is already in trash. Do not abandon its journal on a partial delete.
-                            SafeFileEngine.verifySameTree(original, target)
+                            ioSession.verifySameTree(original, target)
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_VERIFIED)
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_BEGIN)
                             check(original.deleteRecursively()) { "Đã lưu bản sao trong Thùng rác nhưng chưa xóa hết nguồn." }
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_OK)
                         }
+                        check(target.exists() && !original.exists()) { "Chưa xác nhận được thao tác chuyển vào Thùng rác." }
                         movedCount++
                         DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.REPORTED_OK)
                         onMoved(path, target.absolutePath)
@@ -1414,7 +1420,6 @@ class FileRepository internal constructor(
                         if (stage.exists()) stage.deleteRecursively()
                         if (!target.exists()) trashJournal.remove(target)
                         DirectoryCache.invalidateSubtree(original.absolutePath)
-                        original.parentFile?.let { DirectoryCache.invalidateDirectory(it.absolutePath) }
                         DirectoryCache.invalidateDirectory(trashDir.absolutePath)
                         FileHashCache.invalidateSubtree(original.absolutePath)
                     }
@@ -1423,8 +1428,8 @@ class FileRepository internal constructor(
                         DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_BEGIN)
                         MediaMutationSync.notify(context, oldMedia, diagnosticTrace)
                         DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_RETURNED)
-                        fileIndexRepository.removeSubtree(original.absolutePath)
-                        original.parentFile?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
+                        fileIndexRepository.removeDeletedSubtree(original.absolutePath)
+                        original.parentFile?.let { fileIndexRepository.markDeletionParentIncomplete(it) }
                     } catch (e: CancellationException) { throw e } catch (_: Exception) { }
                 }
                 check(movedCount > 0 || paths.isEmpty()) { "Không thể chuyển vào Thùng rác. Kiểm tra quyền ghi." }
@@ -1437,6 +1442,7 @@ class FileRepository internal constructor(
     suspend fun restoreTrashPaths(paths: Collection<String>): Int = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
             var restored = 0
+            val ioSession = SafeFileEngine.VerificationSession()
             val trash = getTrashDirectory().canonicalFile
             for (path in paths.distinct()) {
                 currentCoroutineContext().ensureActive()
@@ -1453,15 +1459,14 @@ class FileRepository internal constructor(
                     SafeFileEngine.requirePlain(target)
                     require(!SafeFileEngine.isInside(target, trash) && target != trash)
                     if (!source.renameTo(target)) {
-                        SafeFileEngine.copyVerified(source, stage)
+                        ioSession.copyVerified(source, stage)
                         SafeFileEngine.publishNew(stage, target)
-                        SafeFileEngine.verifySameTree(source, target)
+                        ioSession.verifySameTree(source, target)
                         check(source.deleteRecursively()) { "Bản khôi phục đã lưu; vẫn còn dữ liệu trong Thùng rác." }
                     }
                     restored++
                     trashJournal.remove(source)
                     DirectoryCache.invalidateSubtree(source.absolutePath)
-                    DirectoryCache.invalidateDirectory(trash.absolutePath)
                     DirectoryCache.invalidateDirectory(parent.absolutePath)
                     FileHashCache.invalidateSubtree(target.absolutePath)
                     fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, null)
@@ -1483,13 +1488,16 @@ class FileRepository internal constructor(
         mutationMutex.withLock {
         runCatching {
             var deletedCount = 0
+            val primaryRoot = getPrimaryRoot().canonicalFile
+            val personalRoot = getPersonalSpaceRoot().canonicalFile
+            val trashRoot = getTrashDirectory().canonicalFile
             val affectedParents = LinkedHashMap<String, Pair<File, Long>>()
-            for (path in paths) {
+            for (path in paths.distinct()) {
                 currentCoroutineContext().ensureActive()
                 val target = File(path)
-                require(target.parentFile != null && target.canonicalFile != getPrimaryRoot().canonicalFile &&
-                    target.canonicalFile != getPersonalSpaceRoot().canonicalFile &&
-                    target.canonicalFile != getTrashDirectory().canonicalFile) { "Không thể xóa thư mục gốc." }
+                require(target.parentFile != null && target.canonicalFile != primaryRoot &&
+                    target.canonicalFile != personalRoot &&
+                    target.canonicalFile != trashRoot) { "Không thể xóa thư mục gốc." }
                 val parentDir = target.parentFile
                 val parentMtimeBefore = parentDir?.lastModified() ?: 0L
                 val diagnosticTrace = DeleteDiag.begin(context, target.absolutePath, DeleteDiag.Operation.PERMANENT)
@@ -1497,21 +1505,19 @@ class FileRepository internal constructor(
                 DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.CAPTURED, oldMedia.size)
                 if (target.exists()) SafeFileEngine.validateTree(target)
                 DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_BEGIN)
-                val deleted = target.exists() && target.deleteRecursively()
+                val deleted = target.exists() && target.deleteRecursively() && !target.exists()
                 DeleteDiag.mark(context, diagnosticTrace, if (deleted) DeleteDiag.Stage.RAW_DELETE_OK else DeleteDiag.Stage.RAW_DELETE_FAILED)
                 DirectoryCache.invalidateSubtree(target.absolutePath)
                 FileHashCache.invalidateSubtree(target.absolutePath)
-                if (target.exists()) parentDir?.let { fileIndexRepository.markCoveringRootsIncomplete(it) }
+                if (target.exists()) parentDir?.let { fileIndexRepository.markDeletionParentIncomplete(it) }
                 if (deleted) {
-                    if (target.parentFile?.canonicalFile == getTrashDirectory().canonicalFile) trashJournal.remove(target.absoluteFile)
+                    if (target.parentFile?.canonicalFile == trashRoot) trashJournal.remove(target.absoluteFile)
                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_BEGIN)
                     MediaMutationSync.notify(context, oldMedia, diagnosticTrace)
                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_RETURNED)
                     deletedCount++
                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.REPORTED_OK)
-                    DirectoryCache.invalidateSubtree(target.absolutePath)
-                    FileHashCache.invalidateSubtree(target.absolutePath)
-                    fileIndexRepository.removeSubtree(target.absolutePath)
+                    fileIndexRepository.removeDeletedSubtree(target.absolutePath)
                     parentDir?.let { affectedParents.putIfAbsent(it.absolutePath, it to parentMtimeBefore) }
                 }
             }
@@ -1530,16 +1536,24 @@ class FileRepository internal constructor(
         mutationMutex.withLock {
         runCatching {
             val trashDir = getTrashDirectory()
-            val items = trashDir.listFiles()?.toList().orEmpty()
+            val items = trashDir.listFiles() ?: error("Không thể đọc Thùng rác.")
             var deleted = 0
-            for (item in items) {
-                currentCoroutineContext().ensureActive()
-                SafeFileEngine.validateTree(item)
-                if (item.deleteRecursively()) { trashJournal.remove(item.absoluteFile); deleted++ }
+            try {
+                for (item in items) {
+                    currentCoroutineContext().ensureActive()
+                    SafeFileEngine.validateTree(item)
+                    if (item.deleteRecursively() && !item.exists()) {
+                        trashJournal.remove(item.absoluteFile)
+                        deleted++
+                    }
+                }
+                check(deleted == items.size) { "Đã dọn $deleted/${items.size} mục. Một số mục chưa xóa được." }
+                deleted
+            } finally {
+                // Even a failed or cancelled purge may have removed earlier items.
+                DirectoryCache.invalidateSubtree(trashDir.absolutePath)
+                FileHashCache.invalidateSubtree(trashDir.absolutePath)
             }
-            DirectoryCache.invalidateSubtree(trashDir.absolutePath)
-            check(items.isEmpty() || deleted > 0) { "Không thể dọn Thùng rác." }
-            deleted
         }.onFailure { if (it is CancellationException) throw it }
         }
     }

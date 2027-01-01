@@ -1,0 +1,13 @@
+PASS: exactly 5 changed Kotlin source files and 1 new regression test; all other app/src files unchanged.
+PASS: FileRepository code outside delete/restore methods unchanged.
+PASS: both MediaMutationSync.notify calls preserved (rollback, no notifyRemoval).
+PASS: journal -> rename/copy -> verify -> delete -> verify postcondition -> undo -> scanner order.
+PASS: SHA-256/fsync/end-of-file comparison/target-reservation checks retained.
+PASS: 2 postcondition guards restored for move and permanent delete.
+PASS: no 3.2 preview settings, diagnostic, permission, trash journal or notice UI files in patch.
+15f9de541f8c503e9448624ee0cf463f93b7f0d204edf7cdb09d38a03bc0b3ea  app/src/main/java/com/example/data/FileRepository.kt
+124d59eda061e276bd1a446f938190bf4a61819f78e0544ddbede669876bf83f  app/src/main/java/com/example/data/index/FileIndexDatabase.kt
+0d44a090eeec344bed09d9b429ffdea5983d0e08262afd9bd114600ec32bebbd  app/src/main/java/com/example/data/index/FileIndexRepository.kt
+fa7545dbf20e9cdcadac77838f6e7b9286bb7421cb399fe4ece3953699471c91  app/src/main/java/com/example/nextgen/SafeFileEngine.kt
+634bd641d498110d5776a10570cfcbefa62533dae3dc870cab64c2de1f0d70f1  app/src/main/java/com/example/viewmodel/FileManagerViewModel.kt
+c9954e2c2a4624936aa067e2f2eac3102ae978dd036fbabb8e182e59d8645452  app/src/test/java/com/example/DeleteManager40Test.kt

@@ -2313,7 +2313,7 @@ class FileManagerViewModel(
                         recordedPaths = currentPrefs.recentFilePaths.filterNot { it == item.path },
                         historyCleared = currentPrefs.recentHistoryCleared
                     )
-                    reloadAllContentTabs()
+                    reloadAllContentTabs(preserveLoadedItems = true)
                     refreshStorageAndCounts()
                     emitMessage(if (isPermanent) "Đã xóa vĩnh viễn \"${item.name}\"." else "Đã chuyển \"${item.name}\" vào Thùng rác.")
                 },
@@ -2654,7 +2654,7 @@ class FileManagerViewModel(
             val restored = try { fileRepository.restoreFromTrash(undo.moves) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { emitMessage("Không thể khôi phục. Tệp còn trong Thùng rác."); 0 }
-            reloadAllContentTabs()
+            reloadAllContentTabs(preserveLoadedItems = true)
             refreshStorageAndCounts()
             refreshAnalyzerOverviewInBackground()
             emitMessage(
@@ -2672,7 +2672,7 @@ class FileManagerViewModel(
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { 0 }
             if (_uiState.value.activeTab.id == tabId) clearSelection()
-            reloadAllContentTabs()
+            reloadAllContentTabs(preserveLoadedItems = true)
             refreshStorageAndCounts()
             refreshAnalyzerOverviewInBackground()
             emitMessage(if (count == paths.size) "Đã khôi phục $count mục."
