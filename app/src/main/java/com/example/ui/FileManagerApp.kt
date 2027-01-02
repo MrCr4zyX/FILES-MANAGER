@@ -505,6 +505,9 @@ fun FileManagerApp(
                                             hasSelectedAudio = selectedAudioItems.isNotEmpty(),
                                             showMoreMenu = showMoreMenu,
                                             onToggleMoreMenu = { showMoreMenu = it },
+                                            onOpenLocation = if (selectedPaths.size == 1) {
+                                                { viewModel.openFileLocation(selectedPaths.first()) }
+                                            } else null,
                                             onCopy = { viewModel.stageClipboard(selectedPaths, ClipboardOperation.COPY) },
                                             onMove = { viewModel.stageClipboard(selectedPaths, ClipboardOperation.MOVE) },
                                             onDelete = { deleteTargets = selectedPaths.toList() },

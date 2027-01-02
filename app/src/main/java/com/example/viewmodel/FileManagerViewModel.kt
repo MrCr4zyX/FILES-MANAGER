@@ -818,6 +818,18 @@ class FileManagerViewModel(
         loadTabContent(newTab.id)
     }
 
+    /** Open the folder containing [path] in a new tab, with that item selected and scrolled into view. */
+    fun openFileLocation(path: String) {
+        val parent = File(path).parentFile
+        if (parent == null || !parent.isDirectory) {
+            emitMessage("Không tìm thấy thư mục chứa tệp.")
+            return
+        }
+        openStorageInNewTab(path = parent.absolutePath)
+        com.example.ui.components.FocusRequest.path = path
+        _uiState.update { it.copy(selectedPaths = setOf(path), isExplicitSelectionMode = true) }
+    }
+
     fun openPersonalSpaceTab() {
         val personal = fileRepository.getPersonalSpaceRoot()
         openStorageInNewTab(path = personal.absolutePath, label = "Kho riêng")

@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.material.icons.filled.FolderOpen
 import com.example.viewmodel.setCloudUploadMinimized
 import com.example.viewmodel.openCloudDriveTab
 import androidx.compose.animation.AnimatedVisibility
@@ -516,6 +517,7 @@ internal fun SelectionBottomBar(
     onRename: () -> Unit,
     onBatchRename: () -> Unit,
     onOpenExternal: (FileItem) -> Unit,
+    onOpenLocation: (() -> Unit)? = null,
     onPlayAudio: () -> Unit,
     onAddAudioToNowPlaying: () -> Unit,
     onCompressZip: () -> Unit,
@@ -646,6 +648,14 @@ internal fun SelectionBottomBar(
                             leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
                             onClick = { onToggleMoreMenu(false); onRename() },
                             modifier = Modifier.testTag("selection_rename_menu")
+                        )
+                    }
+                    if (onOpenLocation != null) {
+                        DropdownMenuItem(
+                            text = { Text("Mở vị trí tệp", color = MaterialTheme.colorScheme.onSurface) },
+                            leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface) },
+                            onClick = { onToggleMoreMenu(false); onOpenLocation() },
+                            modifier = Modifier.testTag("selection_open_location_menu")
                         )
                     }
                     DropdownMenuItem(

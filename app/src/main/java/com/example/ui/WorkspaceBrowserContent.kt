@@ -821,6 +821,7 @@ internal fun TabFileBrowserContent(
                 val columns = if (isWideScreen) 6 else 4
                 val gridState = rememberLazyGridState()
                 com.example.ui.components.FastScrollbar(renderedItems.size, { gridState.firstVisibleItemIndex }) { gridState.scrollToItem(it) }
+                com.example.ui.components.ScrollToFocused(renderedItems) { gridState.scrollToItem(it) }
                 LaunchedEffect(gridState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -865,6 +866,7 @@ internal fun TabFileBrowserContent(
                 val columns = if (isWideScreen) 3 else 2
                 val staggeredState = rememberLazyStaggeredGridState()
                 com.example.ui.components.FastScrollbar(renderedItems.size, { staggeredState.firstVisibleItemIndex }) { staggeredState.scrollToItem(it) }
+                com.example.ui.components.ScrollToFocused(renderedItems) { staggeredState.scrollToItem(it) }
                 LaunchedEffect(staggeredState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { staggeredState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -908,6 +910,7 @@ internal fun TabFileBrowserContent(
             viewPreset.style == ViewStyle.MODERN_LIST -> {
                 val listState = rememberLazyListState()
                 com.example.ui.components.FastScrollbar(renderedItems.size, { listState.firstVisibleItemIndex }) { listState.scrollToItem(it) }
+                com.example.ui.components.ScrollToFocused(renderedItems) { listState.scrollToItem(it) }
                 LaunchedEffect(listState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -954,6 +957,7 @@ internal fun TabFileBrowserContent(
                 val columns = if (isWideScreen) baseCols + 2 else baseCols
                 val gridState = rememberLazyGridState()
                 com.example.ui.components.FastScrollbar(renderedItems.size, { gridState.firstVisibleItemIndex }) { gridState.scrollToItem(it) }
+                com.example.ui.components.ScrollToFocused(renderedItems) { gridState.scrollToItem(it) }
                 LaunchedEffect(gridState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -996,6 +1000,7 @@ internal fun TabFileBrowserContent(
             else -> {
                 val listState = rememberLazyListState()
                 com.example.ui.components.FastScrollbar(renderedItems.size, { listState.firstVisibleItemIndex }) { listState.scrollToItem(it) }
+                com.example.ui.components.ScrollToFocused(renderedItems) { listState.scrollToItem(it) }
                 LaunchedEffect(listState, canAutoLoadMore, renderedItems.size) {
                     if (!canAutoLoadMore) return@LaunchedEffect
                     snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }

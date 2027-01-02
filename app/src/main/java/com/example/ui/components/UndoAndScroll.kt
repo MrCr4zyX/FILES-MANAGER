@@ -143,3 +143,20 @@ fun FastScrollbar(totalItems: Int, firstIndex: () -> Int, scrollTo: suspend (Int
         }
     }
 }
+
+/** One-shot request to bring an item into view after "open file location". */
+object FocusRequest {
+    var path by mutableStateOf<String?>(null)
+}
+
+@Composable
+fun ScrollToFocused(items: List<com.example.model.FileItem>, scrollTo: suspend (Int) -> Unit) {
+    val target = FocusRequest.path ?: return
+    LaunchedEffect(target, items.size) {
+        // Wait until the folder that holds the item is the one on screen.
+        if (items.firstOrNull()?.path?.substringBeforeLast('/') != target.substringBeforeLast('/')) return@LaunchedEffect
+        val index = items.indexOfFirst { it.path == target }
+        if (index >= 0) scrollTo(index)
+        FocusRequest.path = null
+    }
+}
