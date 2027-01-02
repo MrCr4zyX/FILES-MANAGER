@@ -1578,7 +1578,7 @@ class FileRepository internal constructor(
                         // Keep the legacy rename for app-internal restores only.
                         val privateRename = !external && SafeFileEngine.isInside(target, context.filesDir) &&
                             !target.exists() && source.renameTo(target)
-                        if (privateRename) {
+                        if (privateRename || (external && volumeTrash.tryRestoreMove(source, target))) {
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_OK)
                         } else {
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_BEGIN)

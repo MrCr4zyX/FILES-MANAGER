@@ -22,7 +22,8 @@ import java.util.UUID
 internal class VolumeTrashEngine(private val context: Context) {
     companion object {
         private const val PREFS = "volume_trash50"
-        private const val KEY = "enabled"
+        // New key: the switch was removed, so an old "off" value must not keep fast trash disabled.
+        private const val KEY = "enabled_v2"
         private const val TRASH_NAME = ".tepsach_trash"
 
         fun enabled(context: Context): Boolean =
@@ -63,12 +64,28 @@ internal class VolumeTrashEngine(private val context: Context) {
     private fun externalDirs(): List<File> =
         context.getExternalFilesDirs(null).filterNotNull().map { it.canonicalFile }.distinct()
 
-    fun reservedRoots(): List<File> = externalDirs().map { File(it, TRASH_NAME) }
+    /**
+     * Fast trash sits at the top of each shared volume. Android/data is often a separate mount on
+     * Android 11+, so a rename from DCIM or Download into it fails and forces a full copy.
+     */
+    private fun sharedRoots(): List<File> = externalDirs().map { dir ->
+        val volume = dir.path.substringBefore("/Android/data/", "")
+        File(if (volume.isEmpty()) dir else File(volume), TRASH_NAME)
+    }.distinct()
 
-    fun mountedRoots(): List<File> = externalDirs().mapNotNull { parent ->
+    // Items trashed by earlier versions stay under the app directory and remain restorable.
+    private fun legacyRoots(): List<File> = externalDirs().map { File(it, TRASH_NAME) }
+
+    fun reservedRoots(): List<File> = (sharedRoots() + legacyRoots()).distinct()
+
+    /** Same-volume rename back out of fast trash. Never replaces an existing target. */
+    fun tryRestoreMove(source: File, target: File): Boolean =
+        !target.exists() && atomicMoveNew(source, target)
+
+    fun mountedRoots(): List<File> = reservedRoots().mapNotNull { root ->
         runCatching {
+            val parent = root.parentFile ?: return@runCatching null
             if (Environment.getExternalStorageState(parent) != Environment.MEDIA_MOUNTED) return@runCatching null
-            val root = File(parent, TRASH_NAME)
             SafeFileEngine.requirePlain(root)
             root.takeIf { it.isDirectory && it.canRead() }
         }.getOrNull()
@@ -94,7 +111,7 @@ internal class VolumeTrashEngine(private val context: Context) {
      */
     fun tryMove(source: File, journal: TrashJournal, roots: List<File>,
                 onStage: (Stage) -> Unit = {}): File? {
-        if (Build.VERSION.SDK_INT < 30 || !enabled(context) || !source.isFile) {
+        if (Build.VERSION.SDK_INT < 30 || !enabled(context) || !(source.isFile || source.isDirectory)) {
             onStage(if (!enabled(context)) Stage.FAST_MOVE_DISABLED else Stage.FAST_MOVE_INELIGIBLE)
             return null
         }
@@ -102,7 +119,7 @@ internal class VolumeTrashEngine(private val context: Context) {
         val sourceDev = runCatching { Os.stat(source.absolutePath).st_dev }.getOrNull()
         val storage = context.getSystemService(StorageManager::class.java)
         val sourceVolume = runCatching { storage?.getStorageVolume(source) }.getOrNull()
-        val parents = roots.mapNotNull { it.parentFile }
+        val parents = sharedRoots().mapNotNull { it.parentFile }
         // Do not move arbitrary internal/private filesystem paths into shared app storage.
         if (sourceVolume == null &&
             !SafeFileEngine.isInside(source, Environment.getExternalStorageDirectory()) &&
@@ -111,7 +128,10 @@ internal class VolumeTrashEngine(private val context: Context) {
             return null
         }
         // The vault/personal and other app-private files stay in the legacy private trash.
-        if (parents.any { source.canonicalFile == it || SafeFileEngine.isInside(source, it) } ||
+        val appDirs = externalDirs()
+        if (parents.any { source.canonicalFile == it } ||
+            appDirs.any { source.canonicalFile == it || SafeFileEngine.isInside(source, it) ||
+                SafeFileEngine.isInside(it, source) } ||
             SafeFileEngine.isInside(source, context.filesDir) ||
             SafeFileEngine.isInside(source, context.cacheDir)) {
             onStage(Stage.FAST_MOVE_INELIGIBLE)
@@ -139,6 +159,7 @@ internal class VolumeTrashEngine(private val context: Context) {
             (root.isDirectory || root.mkdir()) && root.canWrite()
         }.getOrDefault(false)
         if (!available) { onStage(Stage.FAST_MOVE_NO_VOLUME); return null }
+        runCatching { File(root, ".nomedia").createNewFile() } // keep trashed media out of galleries
         val slot = File(root, UUID.randomUUID().toString())
         if (!slot.mkdir()) { onStage(Stage.FAST_MOVE_NO_VOLUME); return null }
         val target = File(slot, source.name)

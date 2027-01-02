@@ -103,6 +103,7 @@ class DuplicateAndJunkScanner(
                 val (dir, insideTempFolder) = queue.removeFirst()
                 visitedDirs++
 
+                if (dir.name == ".tepsach_trash") continue
                 val children = dir.listFiles() ?: continue
                 if (children.isEmpty()) {
                     val dirCanonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
