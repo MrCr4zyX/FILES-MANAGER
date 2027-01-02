@@ -168,9 +168,7 @@ class FileRepository internal constructor(
     }
 
     suspend fun getStorageSummary(root: File, hasFullAccess: Boolean): StorageSummary =
-        withContext(Dispatchers.IO) {
-        val perfStart = com.example.util.PerfTrace.now()
-        try {
+        com.example.util.PerfTrace.measure("storage_summary") { withContext(Dispatchers.IO) {
             val target = if (root.exists()) root else getPersonalSpaceRoot()
             val stats = runCatching { StatFs(target.absolutePath) }.getOrNull()
             val total = stats?.totalBytes ?: 0L
@@ -184,7 +182,7 @@ class FileRepository internal constructor(
                 usedBytes = used,
                 isFullStorageAccess = hasFullAccess
             )
-        }
+        } }
 
     suspend fun computeCategoryCounts(root: File, showHidden: Boolean): CategoryCounts =
         withContext(Dispatchers.IO) {
@@ -272,9 +270,6 @@ class FileRepository internal constructor(
             apps = appsDeferred.await(),
             isScanning = false
         )
-        } finally {
-            com.example.util.PerfTrace.record("storage_summary", perfStart)
-        }
     }
 
     private fun countMediaStoreUri(
