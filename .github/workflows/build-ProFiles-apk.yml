@@ -1,6 +1,9 @@
 name: Build Pro Files Android APK
 
 on:
+  push:
+    branches:
+      - '**'
   workflow_dispatch:
     inputs:
       custom_version:
@@ -24,6 +27,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Push luôn build Debug; chạy thủ công giữ lựa chọn auto/release/debug.
+    env:
+      BUILD_MODE: ${{ github.event_name == 'push' && 'debug' || inputs.build_type || 'auto' }}
 
     steps:
       # 1. Lấy mã nguồn
@@ -200,7 +206,7 @@ jobs:
         env:
           APP_VERSION_NAME: ${{ steps.app_version.outputs.version_name }}
           APP_VERSION_CODE: ${{ steps.app_version.outputs.version_code }}
-          BUILD_TYPE_INPUT: ${{ inputs.build_type }}
+          BUILD_TYPE_INPUT: ${{ env.BUILD_MODE }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -239,7 +245,10 @@ jobs:
                   "ANDROID_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD (alias 'upload')."
               )
           else:
-              print("::warning::Chưa cấu hình Secrets Release Keystore -> tự động build bản Debug APK bằng keystore cố định.")
+              if requested_type == "debug":
+                  print("Build bản Debug APK bằng keystore cố định.")
+              else:
+                  print("::warning::Chưa cấu hình Secrets Release Keystore -> tự động build bản Debug APK bằng keystore cố định.")
               debug_b64_file = Path("debug.keystore.base64")
               debug_ks_file = Path("debug.keystore")
               if debug_b64_file.is_file():
@@ -319,7 +328,7 @@ jobs:
 
           echo "apk_file=${APK_OUT}" >> "$GITHUB_OUTPUT"
 
-      # 9. Lưu APK lên GitHub Actions Artifacts (30 ngày)
+      # 9. Lưu APK lên GitHub Actions Artifacts (90 ngày)
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -335,7 +344,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VERSION_NAME: ${{ steps.app_version.outputs.version_name }}
           APP_VERSION_CODE: ${{ steps.app_version.outputs.version_code }}
-          TAG_NAME: ${{ inputs.build_type }}
+          TAG_NAME: ${{ env.BUILD_MODE }}
           VARIANT: ${{ steps.signing_setup.outputs.variant }}
           APK_OUT: ${{ steps.apk_output.outputs.apk_file }}
         run: |
