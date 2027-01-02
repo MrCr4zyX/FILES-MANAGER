@@ -215,6 +215,7 @@ class FileRepository internal constructor(
                 visitedDirs++
                 val children = current.listFiles() ?: continue
                 for (child in children) {
+                    if (isReservedVolumeTrashDirectory(child)) continue
                     if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
                     if (isRestrictedAndroidSubdir(child)) continue
                     if (child.isDirectory) {
@@ -943,6 +944,7 @@ class FileRepository internal constructor(
                 for (child in children) {
                     currentCoroutineContext().ensureActive()
                     val name = child.name
+                    if (isReservedVolumeTrashDirectory(child)) continue
                     if (!showHidden && (name.startsWith(".") || child.isHidden)) continue
                     if (isRestrictedAndroidSubdir(child)) continue
 
@@ -1035,6 +1037,7 @@ class FileRepository internal constructor(
                 val current = queue.removeFirst()
                 val children = current.listFiles() ?: continue
                 for (child in children) {
+                    if (isReservedVolumeTrashDirectory(child)) continue
                     if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
                     if (isRestrictedAndroidSubdir(child)) continue
                     if (child.isDirectory) {
@@ -1289,6 +1292,7 @@ class FileRepository internal constructor(
                 visitedDirs++
                 val children = current.listFiles() ?: continue
                 for (child in children) {
+                    if (isReservedVolumeTrashDirectory(child)) continue
                     if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
                     if (isRestrictedAndroidSubdir(child)) continue
                     if (child.isDirectory) {
@@ -1456,8 +1460,9 @@ class FileRepository internal constructor(
                     val diagnosticTrace = DeleteDiag.begin(context, original.absolutePath, DeleteDiag.Operation.TRASH)
                     val oldMedia = MediaMutationSync.capture(context, original)
                     DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.CAPTURED, oldMedia.size)
-                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_BEGIN)
-                    val fastTarget = volumeTrash.tryMove(original, trashJournal, volumeRoots)
+                    val fastTarget = volumeTrash.tryMove(original, trashJournal, volumeRoots) { stage ->
+                        DeleteDiag.mark(context, diagnosticTrace, stage)
+                    }
                     if (fastTarget != null) {
                         DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_OK)
                         movedCount++
@@ -1480,15 +1485,21 @@ class FileRepository internal constructor(
                     try {
                         DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_BEGIN)
                         if (!target.exists() && original.renameTo(target)) {
-                            // Same-volume atomic rename.
+                            // Same-volume atomic rename. Keep journal identity in sync.
+                            trashJournal.updateIdentity(target, target)
+                            check(trashJournal.lookup(target) == original.absolutePath) { "Không xác minh được mục Thùng rác." }
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_OK)
                         } else {
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_BEGIN)
-                            ioSession.copyVerified(original, stage)
+                            val seal = ioSession.copyVerifiedForRemoval(original, stage) {
+                                DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_SYNCED)
+                            }
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_HASH_VERIFIED)
                             trashJournal.updateIdentity(target, stage)
                             SafeFileEngine.publishNew(stage, target)
                             // Entire verified copy is already in trash. Do not abandon its journal on a partial delete.
-                            ioSession.verifySameTree(original, target)
+                            ioSession.verifyPublishedForRemoval(original, target, seal)
+                            check(trashJournal.lookup(target) == original.absolutePath) { "Không xác minh được mục Thùng rác." }
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_VERIFIED)
                             DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_BEGIN)
                             check(original.deleteRecursively()) { "Đã lưu bản sao trong Thùng rác nhưng chưa xóa hết nguồn." }
@@ -1540,31 +1551,66 @@ class FileRepository internal constructor(
                 if (target.exists() || runCatching { SafeFileEngine.requirePlain(target) }.isFailure ||
                     (!parent.isDirectory && !parent.mkdirs())) continue
                 val stage = File(parent, ".restore_stage_${UUID.randomUUID()}")
+                val diagnosticTrace = DeleteDiag.begin(context, target.absolutePath, DeleteDiag.Operation.RESTORE)
                 try {
                     SafeFileEngine.requirePlain(target)
                     require(!SafeFileEngine.isInside(target, trash) && target != trash &&
                         !volumeTrash.isReservedContainerOrAncestor(target, volumeRoots) &&
                         !volumeTrash.isExternalPayload(target, volumeRoots))
-                    // A public restore target may be recreated by another process.
-                    // Never use ATOMIC_MOVE (which may overwrite on some providers) there.
-                    if (external || !source.renameTo(target)) {
-                        ioSession.copyVerified(source, stage)
-                        SafeFileEngine.publishNew(stage, target)
-                        ioSession.verifySameTree(source, target)
-                        if (external) check(volumeTrash.isMountedPayload(source, volumeRoots) &&
-                            trashJournal.lookup(source) == original) { "Vùng lưu trữ đã thay đổi." }
-                        check(source.deleteRecursively()) { "Bản khôi phục đã lưu; vẫn còn dữ liệu trong Thùng rác." }
+                    // A public restore target may be recreated meanwhile; it must not
+                    // be overwritten by ATOMIC_MOVE. Try an exclusive no-clobber link,
+                    // then the verified stage fallback (including unsupported FUSE).
+                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RESTORE_LINK_BEGIN)
+                    val linked = volumeTrash.tryRestoreLink(source, target)
+                    if (linked) {
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RESTORE_LINK_READY)
+                        check(trashJournal.lookup(source) == original &&
+                            (!external || volumeTrash.isMountedPayload(source, volumeRoots))) {
+                            "Vùng lưu trữ đã thay đổi."
+                        }
+                        volumeTrash.verifyRestoreLink(source, target)
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_BEGIN)
+                        check(source.delete() && !source.exists()) { "Bản khôi phục đã lưu; vẫn còn dữ liệu trong Thùng rác." }
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_OK)
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RESTORE_LINK_OK)
+                    } else {
+                        DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RESTORE_LINK_FALLBACK)
+                        // Keep the legacy rename for app-internal restores only.
+                        val privateRename = !external && SafeFileEngine.isInside(target, context.filesDir) &&
+                            !target.exists() && source.renameTo(target)
+                        if (privateRename) {
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RENAME_OK)
+                        } else {
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_BEGIN)
+                            val seal = ioSession.copyVerifiedForRemoval(source, stage) {
+                                DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_SYNCED)
+                            }
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_HASH_VERIFIED)
+                            SafeFileEngine.publishNew(stage, target)
+                            ioSession.verifyPublishedForRemoval(source, target, seal)
+                            check(trashJournal.lookup(source) == original &&
+                                (!external || volumeTrash.isMountedPayload(source, volumeRoots))) {
+                                "Vùng lưu trữ đã thay đổi."
+                            }
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.COPY_VERIFIED)
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_BEGIN)
+                            check(source.deleteRecursively()) { "Bản khôi phục đã lưu; vẫn còn dữ liệu trong Thùng rác." }
+                            DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.RAW_DELETE_OK)
+                        }
                     }
                     check(target.exists() && !source.exists() &&
                         (!external || volumeTrash.isMountedPayload(source, volumeRoots))) { "Chưa xác nhận được khôi phục." }
                     restored++
+                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.REPORTED_OK)
                     trashJournal.remove(source)
                     if (external) volumeTrash.cleanupSlot(source, volumeRoots)
                     DirectoryCache.invalidateSubtree(source.absolutePath)
                     DirectoryCache.invalidateDirectory(parent.absolutePath)
                     FileHashCache.invalidateSubtree(target.absolutePath)
                     fileIndexRepository.syncDirectoryStampOrMarkIncomplete(parent, null)
+                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_BEGIN)
                     android.media.MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+                    DeleteDiag.mark(context, diagnosticTrace, DeleteDiag.Stage.MEDIA_NOTIFY_RETURNED)
                 } catch (e: CancellationException) { throw e } catch (_: Exception) {
                     // A conflicting target or unavailable storage is left untouched for manual resolution.
                 } finally {
@@ -2123,6 +2169,11 @@ class FileRepository internal constructor(
         }
         return candidate
     }
+
+    private fun isReservedVolumeTrashDirectory(file: File): Boolean =
+        file.name == ".tepsach_trash" && volumeTrash.reservedRoots().any {
+            runCatching { it.canonicalFile == file.canonicalFile }.getOrDefault(false)
+        }
 
     private fun isRestrictedAndroidSubdir(file: File): Boolean {
         val normalized = file.absolutePath.replace('\\', '/')

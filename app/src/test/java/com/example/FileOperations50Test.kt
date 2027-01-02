@@ -23,13 +23,13 @@ class FileOperations50Test {
     @get:Rule val temp = TemporaryFolder()
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
 
-    @Test fun optionalOptimizationDefaultsOff() {
+    @Test fun optimizationDefaultsOnButHonorsExplicitDisable() {
         context.getSharedPreferences("volume_trash50", Context.MODE_PRIVATE).edit().clear().commit()
-        assertFalse(VolumeTrashEngine.enabled(context))
-        VolumeTrashEngine.setEnabled(context, true)
         assertTrue(VolumeTrashEngine.enabled(context))
         VolumeTrashEngine.setEnabled(context, false)
         assertFalse(VolumeTrashEngine.enabled(context))
+        VolumeTrashEngine.setEnabled(context, true)
+        assertTrue(VolumeTrashEngine.enabled(context))
     }
 
     @Test fun validatesExactReservedSlot() {

@@ -698,7 +698,6 @@ fun AppearanceSettingsDialog(
     var isDraggingBlur by remember { mutableStateOf(false) }
     var localBlurDp by remember { mutableFloatStateOf(preferences.backgroundBlurDp) }
     var cacheSizeBytes by remember { mutableLongStateOf(0L) }
-    var shareMode by remember { mutableStateOf(com.example.util.FileIntents.readShareMode(context)) }
 
     LaunchedEffect(preferences.imageCacheLimitMb) {
         cacheSizeBytes = withContext(Dispatchers.IO) {
@@ -1151,19 +1150,6 @@ fun AppearanceSettingsDialog(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                    Text("Phương thức chia sẻ tệp", style = MaterialTheme.typography.titleSmall)
-                    com.example.util.ShareMode.entries.forEach { mode ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.RadioButton(
-                                selected = shareMode == mode,
-                                onClick = {
-                                    shareMode = mode
-                                    com.example.util.FileIntents.saveShareMode(context, mode)
-                                }
-                            )
-                            Text(mode.label, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
                     OutlinedButton(onClick = onOpenCopyQueue) { Text("Hàng đợi sao chép / Khôi phục") }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     MediaDeleteDiagnosticSettings()

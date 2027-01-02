@@ -45,8 +45,6 @@ import com.example.ui.components.VaultSecurityDialog
 import com.example.ui.components.ViewAndSortDialog
 import com.example.ui.components.WallpaperCropDialog
 import com.example.util.ArchiveDestinationPolicy
-import com.example.util.FileIntents
-import com.example.util.ShareMode
 import com.example.viewmodel.FileManagerViewModel
 import com.example.viewmodel.SelectionUiState
 import com.example.viewmodel.WorkspaceUiState
@@ -444,9 +442,6 @@ internal fun PreviewAndDetailsDialogsHost(
             onSelectItem = { viewModel.selectPreviewItem(it) },
             onOpenExternal = { viewModel.openExternally(it) },
             onShare = {
-                if (FileIntents.readShareMode(context) == ShareMode.COMPATIBILITY) {
-                    viewModel.closePreview()
-                }
                 viewModel.shareItems(listOf(it.path))
             },
             onSaveText = { updated -> viewModel.savePreviewText(updated) },

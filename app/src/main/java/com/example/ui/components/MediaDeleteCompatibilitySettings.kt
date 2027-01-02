@@ -21,8 +21,8 @@ internal fun VolumeTrashSettings() {
     var enabled by remember { mutableStateOf(VolumeTrashEngine.enabled(context)) }
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
-            Text("Tăng tốc chuyển vào Thùng rác (thử nghiệm)", style = MaterialTheme.typography.titleSmall)
-            Text("Ưu tiên vùng lưu trữ riêng của ứng dụng trên cùng bộ nhớ, chỉ khi di chuyển nguyên tử được hỗ trợ (Android 11+). Khi tắt, vẫn thấy và khôi phục được mục đã chuyển. Không thay đổi phương thức xóa.",
+            Text("Tăng tốc chuyển vào Thùng rác", style = MaterialTheme.typography.titleSmall)
+            Text("Tự động ưu tiên di chuyển cùng bộ nhớ (Android 11+). Nếu không hỗ trợ, sao chép và xác minh. Có thể tắt nếu thiết bị gặp lỗi tương thích.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = enabled && Build.VERSION.SDK_INT >= 30,

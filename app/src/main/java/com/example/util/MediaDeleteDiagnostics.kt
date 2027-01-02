@@ -14,13 +14,16 @@ import java.util.Locale
  * A process restart switches recording OFF; existing logs remain exportable.
  */
 internal object MediaDeleteDiagnostics {
-    enum class Operation { TRASH, PERMANENT }
+    enum class Operation { TRASH, PERMANENT, RESTORE }
     enum class Region { DCIM_CAMERA, DCIM_SCREENSHOTS, DCIM_OTHER, PICTURES, DOWNLOAD, OTHER }
     enum class Stage {
         BEGIN, CAPTURED, RENAME_BEGIN, RENAME_OK, COPY_BEGIN, COPY_VERIFIED,
         RAW_DELETE_BEGIN, RAW_DELETE_OK, RAW_DELETE_FAILED, REPORTED_OK,
         MEDIA_NOTIFY_BEGIN, MEDIA_NOTIFY_RETURNED, MEDIA_NO_ELIGIBLE,
-        MEDIA_RECONCILE_COUNTS, SCAN_BEGIN, SCAN_SUBMITTED, SCAN_FAILED
+        MEDIA_RECONCILE_COUNTS, SCAN_BEGIN, SCAN_SUBMITTED, SCAN_FAILED,
+        FAST_MOVE_DISABLED, FAST_MOVE_INELIGIBLE, FAST_MOVE_NO_VOLUME, FAST_MOVE_BEGIN,
+        FAST_MOVE_OK, FAST_MOVE_FALLBACK, COPY_SYNCED, COPY_HASH_VERIFIED,
+        RESTORE_LINK_BEGIN, RESTORE_LINK_READY, RESTORE_LINK_FALLBACK, RESTORE_LINK_OK
     }
 
     internal class Trace internal constructor(
@@ -158,7 +161,7 @@ internal object MediaDeleteDiagnostics {
         val stream = context.contentResolver.openOutputStream(uri, "wt")
             ?: error("Cannot open selected destination")
         stream.use { out ->
-            out.write("Pro Files • Media Delete Diagnostic 3.2\nUTC milliseconds; elapsed milliseconds per operation; no paths or photo content.\nMEDIA_RECONCILE_COUNTS: count=eligible, secondaryCount=scan. SCAN_SUBMITTED is not completion.\n\n".toByteArray(Charsets.UTF_8))
+            out.write("Pro Files • Media Delete Diagnostic 3.2 • Fast Trash 5.1\nUTC milliseconds; elapsed milliseconds per operation; no paths or photo content.\nMEDIA_RECONCILE_COUNTS: count=eligible, secondaryCount=scan. SCAN_SUBMITTED is not completion.\n\n".toByteArray(Charsets.UTF_8))
             snapshot.forEach { out.write(it) }
         }
     }

@@ -1,6 +1,8 @@
 package com.example.nextgen
 
 import android.util.AtomicFile
+import android.system.Os
+import java.security.MessageDigest
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Properties
@@ -46,9 +48,9 @@ internal object SafeFileEngine {
      * No change to SHA-256, fsync, cancellation, tree and byte-for-byte re-verification.
      */
     internal class VerificationSession {
-        private val copyBuffer by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128 * 1024) }
-        private val compareLeft by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128 * 1024) }
-        private val compareRight by lazy(LazyThreadSafetyMode.NONE) { ByteArray(128 * 1024) }
+        private val copyBuffer by lazy(LazyThreadSafetyMode.NONE) { ByteArray(1024 * 1024) }
+        private val compareLeft by lazy(LazyThreadSafetyMode.NONE) { ByteArray(1024 * 1024) }
+        private val compareRight by lazy(LazyThreadSafetyMode.NONE) { ByteArray(1024 * 1024) }
 
         suspend fun copyVerified(source: File, target: File) {
             currentCoroutineContext().ensureActive()
@@ -97,6 +99,114 @@ internal object SafeFileEngine {
                     "Bản sao không khớp nguồn."
                 }
                 target.setLastModified(stamp)
+            }
+        }
+
+        internal data class FileStamp(
+            val size: Long, val modified: Long, val device: Long?, val inode: Long?, val changedSeconds: Long?
+        ) {
+            fun sameMetadata(other: FileStamp) = size == other.size && modified == other.modified
+            fun hasIdentity() = device != null && inode != null
+            fun sameIdentity(other: FileStamp) =
+                hasIdentity() && other.hasIdentity() && device == other.device && inode == other.inode
+        }
+
+        internal data class MoveCopySeal(val source: FileStamp, val stage: FileStamp)
+
+        private fun stamp(file: File): FileStamp {
+            requirePlain(file)
+            check(file.isFile) { "Tệp không còn truy cập được." }
+            val stat = runCatching { Os.stat(file.absolutePath) }.getOrNull()
+            return FileStamp(file.length(), file.lastModified(),
+                stat?.takeIf { it.st_ino != 0L }?.st_dev,
+                stat?.takeIf { it.st_ino != 0L }?.st_ino, stat?.st_ctime)
+        }
+
+        private fun checkUnchanged(before: FileStamp, after: FileStamp) {
+            check(before.sameMetadata(after) &&
+                (before.changedSeconds == null || after.changedSeconds == null ||
+                    before.changedSeconds == after.changedSeconds) &&
+                (!before.hasIdentity() || !after.hasIdentity() || before.sameIdentity(after))) {
+                "Tệp đã thay đổi; giữ nguyên nguồn."
+            }
+        }
+
+        /**
+         * Flat file only: copy + SHA-256 (source), fsync, then in ONE pass reread
+         * both files, compare every byte, and hash destination against copied source.
+         * Directories retain full tree verification. The seal is checked AFTER
+         * publication; missing/changed inode evidence forces full re-verification.
+         */
+        suspend fun copyVerifiedForRemoval(source: File, stage: File,
+                                          onSynced: () -> Unit = {}): MoveCopySeal? {
+            if (!source.isFile) {
+                copyVerified(source, stage)
+                return null
+            }
+            currentCoroutineContext().ensureActive()
+            val original = stamp(source)
+            requirePlain(stage)
+            check(stage.createNewFile()) { "Đích tạm đã tồn tại." }
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = copyBuffer
+            source.inputStream().use { input ->
+                FileOutputStream(stage).use { output ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                        digest.update(buffer, 0, n)
+                    }
+                    output.fd.sync()
+                }
+            }
+            onSynced()
+            val expected = digest.digest()
+            checkUnchanged(original, stamp(source))
+            check(stage.length() == original.size)
+            stage.setLastModified(original.modified)
+            val staged = stamp(stage)
+            // Same source/destination comparison as verifySameTree, plus target SHA-256.
+            val actual = MessageDigest.getInstance("SHA-256")
+            val a = compareLeft
+            val b = compareRight
+            java.io.RandomAccessFile(source, "r").use { left ->
+                java.io.RandomAccessFile(stage, "r").use { right ->
+                    var remaining = original.size
+                    while (remaining > 0L) {
+                        currentCoroutineContext().ensureActive()
+                        val n = minOf(remaining, a.size.toLong()).toInt()
+                        left.readFully(a, 0, n); right.readFully(b, 0, n)
+                        check(equalBlock(a, b, n)) { "Dữ liệu đã thay đổi; giữ nguyên nguồn." }
+                        actual.update(b, 0, n)
+                        remaining -= n
+                    }
+                    check(left.read() == -1 && right.read() == -1) { "Kích thước tệp đã thay đổi." }
+                }
+            }
+            check(expected.contentEquals(actual.digest())) { "SHA-256 của bản sao không khớp." }
+            checkUnchanged(original, stamp(source))
+            checkUnchanged(staged, stamp(stage))
+            return MoveCopySeal(original, staged)
+        }
+
+        /** On reliable inode/metadata proof the verified stage is the published file.
+         * If the filesystem virtualizes identities or does not report them, reread
+         * both full files as before. Never delete on uncertain postconditions. */
+        suspend fun verifyPublishedForRemoval(source: File, published: File, seal: MoveCopySeal?) {
+            currentCoroutineContext().ensureActive()
+            if (seal == null) {
+                verifySameTree(source, published)
+                return
+            }
+            val nowSource = stamp(source)
+            val nowTarget = stamp(published)
+            checkUnchanged(seal.source, nowSource)
+            check(seal.stage.sameMetadata(nowTarget)) { "Bản sao đã thay đổi." }
+            if (!seal.source.sameIdentity(nowSource) || !seal.stage.sameIdentity(nowTarget)) {
+                verifySameTree(source, published)
+                checkUnchanged(seal.source, stamp(source))
             }
         }
 

@@ -3,6 +3,10 @@ package com.example.data
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
+import android.system.ErrnoException
+import android.system.OsConstants
+import com.example.util.MediaDeleteDiagnostics.Stage
 import android.system.Os
 import com.example.nextgen.SafeFileEngine
 import java.io.File
@@ -11,7 +15,7 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /**
- * Optional fast trash for regular files. Only the app's own external files directories
+ * Automatic, user-disableable fast trash for regular files. Only the app's own external files directories
  * are eligible. A reserved UUID slot avoids name collisions. No public trash folder.
  * The private legacy trash and its journal remain the recovery authority.
  */
@@ -22,7 +26,7 @@ internal class VolumeTrashEngine(private val context: Context) {
         private const val TRASH_NAME = ".tepsach_trash"
 
         fun enabled(context: Context): Boolean =
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, true)
 
         fun setEnabled(context: Context, enabled: Boolean) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, enabled).apply()
@@ -88,25 +92,55 @@ internal class VolumeTrashEngine(private val context: Context) {
      * Return null only when the source was not moved and the attempt can safely fall back.
      * Once the journal is prepared, retain it if storage disappears or state is ambiguous.
      */
-    fun tryMove(source: File, journal: TrashJournal, roots: List<File>): File? {
-        if (Build.VERSION.SDK_INT < 30 || !enabled(context) || !source.isFile) return null
+    fun tryMove(source: File, journal: TrashJournal, roots: List<File>,
+                onStage: (Stage) -> Unit = {}): File? {
+        if (Build.VERSION.SDK_INT < 30 || !enabled(context) || !source.isFile) {
+            onStage(if (!enabled(context)) Stage.FAST_MOVE_DISABLED else Stage.FAST_MOVE_INELIGIBLE)
+            return null
+        }
         SafeFileEngine.requirePlain(source)
-        val sourceDev = runCatching { Os.stat(source.absolutePath).st_dev }.getOrNull() ?: return null
+        val sourceDev = runCatching { Os.stat(source.absolutePath).st_dev }.getOrNull()
+        val storage = context.getSystemService(StorageManager::class.java)
+        val sourceVolume = runCatching { storage?.getStorageVolume(source) }.getOrNull()
         val parents = roots.mapNotNull { it.parentFile }
+        // Do not move arbitrary internal/private filesystem paths into shared app storage.
+        if (sourceVolume == null &&
+            !SafeFileEngine.isInside(source, Environment.getExternalStorageDirectory()) &&
+            !source.canonicalPath.startsWith("/storage/")) {
+            onStage(Stage.FAST_MOVE_INELIGIBLE)
+            return null
+        }
         // The vault/personal and other app-private files stay in the legacy private trash.
         if (parents.any { source.canonicalFile == it || SafeFileEngine.isInside(source, it) } ||
-            SafeFileEngine.isInside(source, context.filesDir)) return null
+            SafeFileEngine.isInside(source, context.filesDir) ||
+            SafeFileEngine.isInside(source, context.cacheDir)) {
+            onStage(Stage.FAST_MOVE_INELIGIBLE)
+            return null
+        }
         val parent = parents.firstOrNull {
             runCatching {
-                Environment.getExternalStorageState(it) == Environment.MEDIA_MOUNTED &&
-                    Os.stat(it.absolutePath).st_dev == sourceDev
+                if (Environment.getExternalStorageState(it) != Environment.MEDIA_MOUNTED) false
+                else {
+                    val candidateVolume = storage?.getStorageVolume(it)
+                    // Prefer Android's logical volume identity when available. FUSE can expose
+                    // different device IDs on one physical volume. ATOMIC_MOVE never copies
+                    // across incompatible mounts; on failure the verified fallback is used.
+                    val sameVolume = sourceVolume != null && candidateVolume != null &&
+                        ((sourceVolume.isPrimary && candidateVolume.isPrimary) ||
+                            (sourceVolume.uuid != null && sourceVolume.uuid == candidateVolume.uuid))
+                    sameVolume || ((sourceVolume == null || candidateVolume == null) &&
+                        sourceDev != null && Os.stat(it.absolutePath).st_dev == sourceDev)
+                }
             }.getOrDefault(false)
-        } ?: return null
+        } ?: run { onStage(Stage.FAST_MOVE_NO_VOLUME); return null }
         val root = File(parent, TRASH_NAME)
-        SafeFileEngine.requirePlain(root)
-        if ((!root.isDirectory && !root.mkdir()) || !root.canWrite()) return null
+        val available = runCatching {
+            SafeFileEngine.requirePlain(root)
+            (root.isDirectory || root.mkdir()) && root.canWrite()
+        }.getOrDefault(false)
+        if (!available) { onStage(Stage.FAST_MOVE_NO_VOLUME); return null }
         val slot = File(root, UUID.randomUUID().toString())
-        if (!slot.mkdir()) return null
+        if (!slot.mkdir()) { onStage(Stage.FAST_MOVE_NO_VOLUME); return null }
         val target = File(slot, source.name)
         try {
             journal.prepare(source, target)
@@ -115,6 +149,7 @@ internal class VolumeTrashEngine(private val context: Context) {
             throw e
         }
         try {
+            onStage(Stage.FAST_MOVE_BEGIN)
             if (atomicMoveNew(source, target)) {
                 // Identity check may fail on unusual filesystem implementations. Never
                 // destroy the destination or journal in that case.
@@ -122,18 +157,57 @@ internal class VolumeTrashEngine(private val context: Context) {
                 // Some virtualized filesystems expose a different inode at the new path.
                 journal.updateIdentity(target, target)
                 check(journal.lookup(target) != null) { "Đã lưu tệp, nhưng chưa xác minh được danh tính trong Thùng rác." }
+                onStage(Stage.FAST_MOVE_OK)
                 return target
             }
             if (source.exists() && !target.exists() && slot.isDirectory &&
                 Environment.getExternalStorageState(parent) == Environment.MEDIA_MOUNTED) {
                 journal.remove(target)
                 slot.delete()
+                onStage(Stage.FAST_MOVE_FALLBACK)
                 return null
             }
             error("Không thể xác nhận trạng thái vùng lưu trữ. Giữ nguyên nhật ký.")
         } catch (e: Exception) {
             // On ambiguous failure always preserve the journal and anything at the target.
             throw e
+        }
+    }
+
+    /**
+     * Optional reverse fast path. Unlike rename/ATOMIC_MOVE to a public name, link
+     * cannot replace an existing file. Leave both names until the caller confirms
+     * the journal and removes the trash name. Unsupported Android filesystems fall
+     * back to verified copy. Do not retry after an ambiguous outcome.
+     */
+    fun tryRestoreLink(source: File, target: File): Boolean {
+        if (!enabled(context) || !source.isFile || target.exists()) return false
+        SafeFileEngine.requirePlain(source)
+        SafeFileEngine.requirePlain(target)
+        val before = runCatching { Os.stat(source.absolutePath) }.getOrNull() ?: return false
+        val parent = target.parentFile ?: return false
+        val destDev = runCatching { Os.stat(parent.absolutePath).st_dev }.getOrNull() ?: return false
+        if (before.st_ino == 0L || before.st_dev != destDev) return false
+        try {
+            Os.link(source.absolutePath, target.absolutePath)
+        } catch (e: ErrnoException) {
+            if (!source.exists() || target.exists() || e.errno == OsConstants.EEXIST) throw e
+            return false
+        } catch (e: UnsupportedOperationException) {
+            if (!source.exists() || target.exists()) throw e
+            return false
+        }
+        verifyRestoreLink(source, target)
+        return true
+    }
+
+    fun verifyRestoreLink(source: File, target: File) {
+        SafeFileEngine.requirePlain(source); SafeFileEngine.requirePlain(target)
+        val left = Os.stat(source.absolutePath)
+        val right = Os.stat(target.absolutePath)
+        check(source.isFile && target.isFile && left.st_ino != 0L &&
+            left.st_dev == right.st_dev && left.st_ino == right.st_ino) {
+            "Không xác minh được liên kết khôi phục; giữ lại Thùng rác."
         }
     }
 

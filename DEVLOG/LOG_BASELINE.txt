@@ -1,0 +1,6 @@
+Source: user provided lỗi xóa.txt (Diagnostic 3.2)
+DCIM_CAMERA TRASH records: 6
+COPY_BEGIN→COPY_VERIFIED ms: [7599, 10203, 11037, 11992, 4411, 12252]
+MEDIA_NOTIFY_RETURNED elapsed ms: [7629, 10240, 11124, 12056, 4489, 12339]
+Sum copy ms=57494; sum total elapsed ms=57877; copy share=99.34%
+No RENAME_OK in supplied log. File size not logged. This is historical log, not 5.1 performance measurement.

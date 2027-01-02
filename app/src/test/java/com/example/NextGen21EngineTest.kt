@@ -26,15 +26,17 @@ import java.io.File
 class NextGen21EngineTest {
     @get:Rule val temp = TemporaryFolder()
 
-    @Test fun smartModeDefaultAndManualOverride() {
+    @Test fun smartModeIgnoresLegacyManualPreference() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences("pro_share_settings", Context.MODE_PRIVATE)
         val previous = prefs.getString("mode", null)
         try {
             prefs.edit().remove("mode").commit()
             assertEquals(ShareMode.SMART, FileIntents.readShareMode(context))
-            FileIntents.saveShareMode(context, ShareMode.MEDIASTORE)
-            assertEquals(ShareMode.MEDIASTORE, FileIntents.readShareMode(context))
+            for (mode in ShareMode.entries) {
+                prefs.edit().putString("mode", mode.name).commit()
+                assertEquals(ShareMode.SMART, FileIntents.readShareMode(context))
+            }
             assertFalse(MediaMutationSync.isPublicMediaPath(context, File(context.filesDir, "private.png")))
         } finally {
             prefs.edit().putString("mode", previous).commit()

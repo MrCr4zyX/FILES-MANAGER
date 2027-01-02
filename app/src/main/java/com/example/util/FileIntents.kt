@@ -43,16 +43,10 @@ object FileIntents {
     private const val MAX_STAGE_IMAGE_BYTES = 35L * 1024L * 1024L
     private const val STALE_CACHE_AGE_MS = 24L * 60L * 60L * 1000L
 
-    fun readShareMode(context: Context): ShareMode {
-        val raw = context.getSharedPreferences("pro_share_settings", Context.MODE_PRIVATE)
-            .getString("mode", null)
-        return ShareMode.entries.firstOrNull { it.name == raw } ?: ShareMode.SMART
-    }
-
-    fun saveShareMode(context: Context, mode: ShareMode) {
-        context.getSharedPreferences("pro_share_settings", Context.MODE_PRIVATE)
-            .edit().putString("mode", mode.name).apply()
-    }
+    /** The UI always uses Smart Share. Old manual preferences are intentionally ignored.
+     * Explicit mode arguments remain available for compatibility tests, not a user setting. */
+    @Suppress("UNUSED_PARAMETER")
+    fun readShareMode(context: Context): ShareMode = ShareMode.SMART
 
     fun getFileProviderUri(context: Context, file: File): Uri {
         val authority = "${context.packageName}.fileprovider"

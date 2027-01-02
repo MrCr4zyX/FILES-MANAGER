@@ -1,0 +1,18 @@
+PASS: 11 Kotlin files changed/new (8 main, 3 tests); remaining source unchanged.
+PASS: source baseline checked against FILES-MANAGER(2).zip. Manifest, original SQLite trash journal, long press and ViewModel unchanged.
+PASS: Smart default forced, settings picker removed; fast preference defaults true but explicit saved false honored.
+PASS: write-ahead journal before atomic move; fallback after safe failure.
+PASS: source copy/fsync/SHA-256 plus whole byte compare; publish/verify before source deletion; restore link verifies identity before unlink.
+PASS: unresolved external records still block purge; old trash layout and journal unchanged.
+NOTE: static checks only; no claim of Kotlin/Android runtime validation.
+0259c3613dcd205230859225a53736f32623e1a2318b875bfa09ead6521de322  app/src/main/java/com/example/data/FileRepository.kt
+d54f9006cf50ee5085efac1e001ac77f9d2dae99ebed737772bc61917e3413f0  app/src/main/java/com/example/data/VolumeTrashEngine.kt
+f9fc416f8928cf33c152a48c94671b1f1734db8061e705df030a25a44b0fee84  app/src/main/java/com/example/nextgen/SafeFileEngine.kt
+bb5390f1d25c8704a10a85b0bda935c855c2c2beca83e6be63ec526419139907  app/src/main/java/com/example/ui/WorkspaceDialogHosts.kt
+f16bbfb2a977b7c7e8e7307e1bbaa7dc9912e4c253307d28c212408772550ff9  app/src/main/java/com/example/ui/components/DialogsAndSheets.kt
+ab151dcdfd82c18a88b3e1a45954ac9e8ea21f1de12cc87f5aa16cea386aa80e  app/src/main/java/com/example/ui/components/MediaDeleteCompatibilitySettings.kt
+efa7449c9d2cecab0df50454bf478da85b65a5048abf4e466ce5f7d59d13de0a  app/src/main/java/com/example/util/FileIntents.kt
+ba9e99308fb0b27d14924368dff498f2a9a002366c7474df361da9721d33e150  app/src/main/java/com/example/util/MediaDeleteDiagnostics.kt
+eb35af7c80861137949d526d17dc715cc2fe596e929c0b72952fa1ebc5d121c8  app/src/test/java/com/example/FastTrash51Test.kt
+796117c43112a53a9ba218950251c985861e7ecdf064aba577e70b75bc254c05  app/src/test/java/com/example/FileOperations50Test.kt
+07c2070120cf958c0e33750ba14f0cb3ce899a1608a7527b22d7860a7bb8bde2  app/src/test/java/com/example/NextGen21EngineTest.kt
