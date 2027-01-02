@@ -169,6 +169,8 @@ class FileRepository internal constructor(
 
     suspend fun getStorageSummary(root: File, hasFullAccess: Boolean): StorageSummary =
         withContext(Dispatchers.IO) {
+        val perfStart = com.example.util.PerfTrace.now()
+        try {
             val target = if (root.exists()) root else getPersonalSpaceRoot()
             val stats = runCatching { StatFs(target.absolutePath) }.getOrNull()
             val total = stats?.totalBytes ?: 0L
@@ -270,6 +272,9 @@ class FileRepository internal constructor(
             apps = appsDeferred.await(),
             isScanning = false
         )
+        } finally {
+            com.example.util.PerfTrace.record("storage_summary", perfStart)
+        }
     }
 
     private fun countMediaStoreUri(
@@ -348,7 +353,7 @@ class FileRepository internal constructor(
         root: File,
         filter: AnalyzeFilter,
         showHidden: Boolean
-    ): ComprehensiveStorageAnalysis = withContext(Dispatchers.IO) {
+    ): ComprehensiveStorageAnalysis = com.example.util.PerfTrace.measure("analyze_storage") { withContext(Dispatchers.IO) {
         val summary = getStorageSummary(root, hasAllFilesAccess())
 
         if (filter == AnalyzeFilter.INTERNAL) {
@@ -470,7 +475,7 @@ class FileRepository internal constructor(
                 emptyFolders = emptyList()
             )
         }
-    }
+    } }
 
     private suspend fun computeAnalyzeOverview(
         root: File,
@@ -813,6 +818,8 @@ class FileRepository internal constructor(
         directory: File, showHidden: Boolean, sortOption: SortOption, sortDirection: SortDirection,
         forceRefresh: Boolean = false
     ): DirectoryPageEngine.Snapshot {
+        val perfStart = com.example.util.PerfTrace.now()
+        try {
         var created: DirectoryPageEngine.Snapshot? = null
         try {
             return withContext(Dispatchers.IO) {
@@ -828,11 +835,14 @@ class FileRepository internal constructor(
             withContext(NonCancellable + Dispatchers.IO) { created?.close() }
             throw t
         }
+        } finally {
+            com.example.util.PerfTrace.record("dir_open", perfStart)
+        }
     }
 
     internal suspend fun readDirectoryPage(
         snapshot: DirectoryPageEngine.Snapshot, offset: Int, count: Int
-    ): List<FileItem> = withContext(Dispatchers.IO) {
+    ): List<FileItem> = com.example.util.PerfTrace.measure("dir_page") { withContext(Dispatchers.IO) {
         check(snapshot.isCurrent()) { "Thư mục vừa thay đổi. Hãy làm mới." }
         val page = snapshot.page(offset, count).map { name ->
             currentCoroutineContext().ensureActive()
@@ -842,7 +852,7 @@ class FileRepository internal constructor(
         }
         check(snapshot.isCurrent()) { "Thư mục vừa thay đổi. Hãy làm mới." }
         page
-    }
+    } }
 
     suspend fun listDirectory(
         directory: File,
@@ -902,7 +912,7 @@ class FileRepository internal constructor(
         maxResults: Int = 250,
         filterConfig: SearchFilterConfig = SearchFilterConfig(),
         useIndex: Boolean = true
-    ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
+    ): Result<List<FileItem>> = com.example.util.PerfTrace.measure("search") { withContext(Dispatchers.IO) {
         try {
             val cleanQuery = query.trim().lowercase(Locale.ROOT)
             if (cleanQuery.isBlank() && !filterConfig.hasActiveFilter) {
@@ -980,7 +990,7 @@ class FileRepository internal constructor(
         } catch (t: Throwable) {
             Result.failure(t)
         }
-    }
+    } }
 
     suspend fun scanByCategory(
         rootDirectory: File,
@@ -1765,7 +1775,7 @@ class FileRepository internal constructor(
         defaultConflictResolution: ConflictResolution = ConflictResolution.KEEP_BOTH,
         checkpoint: suspend () -> Unit = {},
         onProgress: ((FileOperationProgress) -> Unit)? = null
-    ): Result<PasteExecutionResult> = withContext(Dispatchers.IO) {
+    ): Result<PasteExecutionResult> = com.example.util.PerfTrace.measure("copy_move") { withContext(Dispatchers.IO) {
         mutationMutex.withLock {
         runCatching {
             require(destinationDir.exists() && destinationDir.isDirectory) {
@@ -2059,7 +2069,7 @@ class FileRepository internal constructor(
             if (failure is CancellationException) throw failure
         }
         }
-    }
+    } }
 
     suspend fun readTextPreview(file: File, maxBytes: Int = 128 * 1024): Result<String> =
         withContext(Dispatchers.IO) {
@@ -2220,6 +2230,8 @@ class FileRepository internal constructor(
         onProgress: ((FileOperationProgress) -> Unit)? = null,
         password: String? = null
     ): Result<Int> {
+        val perfStart = com.example.util.PerfTrace.now()
+        try {
         val mediaPaths = LinkedHashSet<String>()
         val extracted: (File) -> Unit = { file ->
             if (mediaPaths.size < 2048 && MediaMutationSync.isPublicMediaPath(context, file)) mediaPaths.add(file.absolutePath)
@@ -2248,6 +2260,9 @@ class FileRepository internal constructor(
                 MediaMutationSync.notify(context, mediaPaths)
             }
         }
+        } finally {
+            com.example.util.PerfTrace.record("extract", perfStart)
+        }
     }
 
     suspend fun extractZipEntryForPreview(
@@ -2271,6 +2286,8 @@ class FileRepository internal constructor(
         destinationDir: File,
         onProgress: ((FileOperationProgress) -> Unit)? = null
     ): Result<File> {
+        val perfStart = com.example.util.PerfTrace.now()
+        try {
         val destMtimeBefore = destinationDir.lastModified()
         return ZipArchiveHelper.compressToZip(
             sourcePaths = sourcePaths,
@@ -2285,6 +2302,9 @@ class FileRepository internal constructor(
             fileIndexRepository.syncDirectoryStampOrMarkIncomplete(destinationDir, destMtimeBefore)
         }.onFailure {
             fileIndexRepository.markCoveringRootsIncomplete(destinationDir)
+        }
+        } finally {
+            com.example.util.PerfTrace.record("compress", perfStart)
         }
     }
 

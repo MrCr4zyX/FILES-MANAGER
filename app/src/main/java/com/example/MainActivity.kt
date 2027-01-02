@@ -35,6 +35,27 @@ class MainActivity : FragmentActivity() {
     private val pendingOAuthRedirectUri = MutableStateFlow<Uri?>(null)
     private var shouldCloseServerOnExit: Boolean = true
 
+    /** App start time once per process, and UI frame times while diagnostics recording is on. */
+    private fun trackPerformance() {
+        if (Build.VERSION.SDK_INT < 24) return
+        if (!startRecorded) {
+            startRecorded = true
+            window.decorView.post {
+                com.example.util.PerfTrace.add(
+                    "app_start",
+                    android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime(),
+                    slowMs = 1500L
+                )
+            }
+        }
+        window.addOnFrameMetricsAvailableListener({ _, metrics, _ ->
+            if (com.example.util.MediaDeleteDiagnostics.enabled) {
+                val ms = metrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION) / 1_000_000L
+                com.example.util.PerfTrace.add("ui_frame", ms, slowMs = 32L)
+            }
+        }, android.os.Handler(android.os.Looper.getMainLooper()))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             splashScreen.setOnExitAnimationListener { splashScreenView ->
@@ -44,6 +65,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         handleLaunchIntent(intent)
         enableEdgeToEdge()
+        trackPerformance()
 
         setContent {
             val viewModel: FileManagerViewModel = viewModel(
@@ -118,5 +140,9 @@ class MainActivity : FragmentActivity() {
             intent.data = null
             pendingOAuthRedirectUri.value = dataUri
         }
+    }
+
+    private companion object {
+        var startRecorded = false
     }
 }

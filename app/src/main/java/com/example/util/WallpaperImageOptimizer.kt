@@ -248,6 +248,8 @@ object WallpaperImageOptimizer {
      * to run an expensive real-time full-screen GPU blur shader while scrolling or opening folders.
      */
     fun loadBackdropBitmap(file: File, blurDp: Float): Bitmap? {
+        val perfStart = com.example.util.PerfTrace.now()
+        try {
         if (!file.exists() || !file.canRead()) return null
         val shouldBlur = blurDp > 0.5f
         // Downscale gradually: only strong blur can hide a small source bitmap.
@@ -278,6 +280,9 @@ object WallpaperImageOptimizer {
         val blurred = fastSeparableBoxBlur(scaled, radius, passes = 2)
         if (blurred !== scaled) scaled.recycle()
         return blurred
+        } finally {
+            com.example.util.PerfTrace.record("wallpaper_blur", perfStart)
+        }
     }
 
     /**

@@ -163,6 +163,7 @@ internal object MediaDeleteDiagnostics {
         stream.use { out ->
             out.write("Pro Files • Media Delete Diagnostic 3.2 • Fast Trash 5.1\nUTC milliseconds; elapsed milliseconds per operation; no paths or photo content.\nMEDIA_RECONCILE_COUNTS: count=eligible, secondaryCount=scan. SCAN_SUBMITTED is not completion.\n\n".toByteArray(Charsets.UTF_8))
             snapshot.forEach { out.write(it) }
+            out.write(PerfTrace.report().toByteArray(Charsets.UTF_8))
         }
     }
 
@@ -175,6 +176,7 @@ internal object MediaDeleteDiagnostics {
             check(!file.exists() || file.delete())
         }
         writeFailed = false
+        PerfTrace.clear()
         Unit
     }
 }

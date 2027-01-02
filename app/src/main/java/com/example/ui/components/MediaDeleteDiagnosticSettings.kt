@@ -72,9 +72,9 @@ internal fun MediaDeleteDiagnosticSettings() {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Nhật ký chẩn đoán", style = MaterialTheme.typography.titleSmall)
+                Text("Nhật ký chẩn đoán & hiệu năng", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Ghi các giai đoạn xóa tệp. Mặc định tắt khi mở lại tiến trình ứng dụng.",
+                    "Ghi giai đoạn xóa tệp và thời gian các thao tác chính. Mặc định tắt khi mở lại ứng dụng.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -111,7 +111,7 @@ internal fun MediaDeleteDiagnosticSettings() {
                     exportLauncher.launch("ProFiles_Diagnostic_3.2.txt")
                 } catch (_: Exception) { message = "Không mở được trình chọn nơi lưu." }
             },
-            enabled = !busy && size > 0L,
+            enabled = !busy && (size > 0L || com.example.util.PerfTrace.hasData),
             modifier = Modifier.fillMaxWidth().testTag("diagnostic_export")
         ) { Text("Xuất nhật ký TXT") }
         OutlinedButton(
