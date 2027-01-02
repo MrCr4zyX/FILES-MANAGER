@@ -17,6 +17,9 @@ object PerfTrace {
 
     private val stats = sortedMapOf<String, Stat>()
 
+    /** Name of the screen on show, so slow frames can be told apart. */
+    @Volatile var screen = "start"
+
     val hasData: Boolean get() = synchronized(stats) { stats.isNotEmpty() }
 
     fun now(): Long = System.nanoTime()
@@ -54,7 +57,7 @@ object PerfTrace {
                     name, s.runs, s.totalMs / s.runs, s.maxMs, s.slow,
                     if (s.maxItems < 0) "-" else s.maxItems.toString()))
             }
-            append("slow = over 500 ms; for ui_frame = over 32 ms.\n")
+            append("slow = over 500 ms; for ui_frame_* = over 32 ms.\n")
         }
     }
 

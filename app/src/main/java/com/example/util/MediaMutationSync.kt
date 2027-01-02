@@ -13,23 +13,35 @@ object MediaMutationSync {
 
     fun isPublicMediaPath(context: Context, file: File): Boolean = isPublicCatalogPath(context, file, includePackages = false)
 
-    private fun isPublicCatalogPath(context: Context, file: File, includePackages: Boolean): Boolean = runCatching {
-        val path = file.canonicalFile
+    private fun isPublicCatalogPath(
+        context: Context,
+        file: File,
+        includePackages: Boolean,
+        directories: MutableMap<String, Boolean> = HashMap()
+    ): Boolean = runCatching {
+        if (file.name.startsWith(".")) return false
+        val mime = FileIntents.resolveMimeType(false, file.extension.lowercase(java.util.Locale.ROOT))
+        val wanted = mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/") ||
+            (includePackages && com.example.data.LivePackageCatalog.isPackagePath(file.path))
+        val parent = file.absoluteFile.parentFile ?: return false
+        // The folder checks touch storage many times, so a batch does them once per folder.
+        wanted && directories.getOrPut(parent.path) { isPublicCatalogDirectory(context, parent) }
+    }.getOrDefault(false)
+
+    private fun isPublicCatalogDirectory(context: Context, directory: File): Boolean = runCatching {
+        val path = directory.canonicalFile
         if (MediaStoreSync.isInAppPrivateStorage(context, path)) return false
         val primary = Environment.getExternalStorageDirectory().canonicalPath
-        if (!path.path.startsWith(primary + File.separator) &&
-            !path.path.startsWith("/storage/")) return false
-        val parts = path.path.split('/')
-        if (parts.any { it.startsWith('.') } ||
-            path.path.contains("/Android/data/") || path.path.contains("/Android/obb/")) return false
-        var parent = path.parentFile
-        while (parent != null && parent.path.startsWith("/storage/")) {
-            if (File(parent, ".nomedia").exists()) return false
-            parent = parent.parentFile
+        val text = path.path + File.separator
+        if (!text.startsWith(primary + File.separator) && !text.startsWith("/storage/")) return false
+        if (path.path.split('/').any { it.startsWith('.') } ||
+            text.contains("/Android/data/") || text.contains("/Android/obb/")) return false
+        var current: File? = path
+        while (current != null && current.path.startsWith("/storage/")) {
+            if (File(current, ".nomedia").exists()) return false
+            current = current.parentFile
         }
-        val mime = FileIntents.resolveMimeType(false, path.extension.lowercase(java.util.Locale.ROOT))
-        mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/") ||
-            (includePackages && com.example.data.LivePackageCatalog.isPackagePath(path.path))
+        true
     }.getOrDefault(false)
 
     /** Call on IO before a destructive mutation; never scan private/hidden files. */
@@ -38,14 +50,15 @@ object MediaMutationSync {
         val queue = ArrayDeque<File>()
         queue.add(root)
         var visited = 0
+        val directories = HashMap<String, Boolean>()
         while (queue.isNotEmpty() && result.size < LIMIT && visited++ < VISIT_LIMIT) {
             val file = queue.removeFirst()
-            if (file.name.startsWith(".") || MediaStoreSync.isInAppPrivateStorage(context, file)) continue
+            if (file.name.startsWith(".")) continue
             if (file.isDirectory) {
-                if (File(file, ".nomedia").exists() ||
+                if (MediaStoreSync.isInAppPrivateStorage(context, file) || File(file, ".nomedia").exists() ||
                     runCatching { file.canonicalFile != file.absoluteFile }.getOrDefault(true)) continue
                 file.listFiles()?.take((VISIT_LIMIT - visited - queue.size).coerceAtLeast(0))?.forEach(queue::add)
-            } else if (isPublicCatalogPath(context, file, includePackages = true)) result += file.absolutePath
+            } else if (isPublicCatalogPath(context, file, includePackages = true, directories)) result += file.absolutePath
         }
         return result
     }
@@ -53,7 +66,9 @@ object MediaMutationSync {
     fun notify(context: Context, paths: Collection<String>) = notify(context, paths, null)
 
     internal fun notify(context: Context, paths: Collection<String>, trace: MediaDeleteDiagnostics.Trace?) {
-        val eligible = paths.asSequence().distinct().filter { isPublicCatalogPath(context, File(it), includePackages = true) }.take(LIMIT).toList()
+        val directories = HashMap<String, Boolean>()
+        val eligible = paths.asSequence().distinct()
+            .filter { isPublicCatalogPath(context, File(it), includePackages = true, directories) }.take(LIMIT).toList()
         if (eligible.isEmpty()) MediaDeleteDiagnostics.mark(context, trace, MediaDeleteDiagnostics.Stage.MEDIA_NO_ELIGIBLE)
         eligible.chunked(128).forEach { batch ->
             MediaDeleteDiagnostics.mark(context, trace, MediaDeleteDiagnostics.Stage.SCAN_BEGIN, batch.size)

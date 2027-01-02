@@ -811,3 +811,15 @@ fun FileManagerViewModel.deleteCloudFile(item: CloudFileItem) {
         )
     }
 }
+
+/** Leave the search results and show the folder that contains [item]. */
+fun FileManagerViewModel.openCloudFileLocation(item: CloudFileItem) {
+    val state = _uiState.value.cloudDriveState
+    val root = state.breadcrumbs.firstOrNull() ?: return
+    val parent = item.parentId.ifBlank { root.id }
+    val crumbs = if (parent == root.id) listOf(root) else listOf(root, CloudBreadcrumb(parent, "Thư mục chứa tệp"))
+    _uiState.update {
+        it.copy(cloudDriveState = it.cloudDriveState.copy(breadcrumbs = crumbs, searchQuery = "", nextPageToken = null))
+    }
+    refreshCloudDrive()
+}

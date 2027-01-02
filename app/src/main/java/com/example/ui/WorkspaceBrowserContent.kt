@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.viewmodel.openCloudFileLocation
 import com.example.viewmodel.deleteCloudFile
 import com.example.viewmodel.renameCloudFile
 import com.example.viewmodel.downloadCloudFile
@@ -312,6 +313,7 @@ internal fun WorkspaceTabPageContent(
                 onDiscardPendingDownload = { viewModel.discardPendingDriveDownload(it) },
                 onRenameFile = { item, newName -> viewModel.renameCloudFile(item, newName) },
                 onDeleteFile = { viewModel.deleteCloudFile(it) },
+                onOpenLocation = { viewModel.openCloudFileLocation(it) },
                 onNativeGoogleSignInSuccess = { email, token -> viewModel.completeNativeGoogleDriveSignIn(email, token) },
                 onNativeGoogleSignInError = { msg, showSha1 -> viewModel.onNativeGoogleSignInError(msg, showSha1) },
                 onOAuthRedirectUri = { uri -> viewModel.handleCloudOAuthRedirect(uri) },

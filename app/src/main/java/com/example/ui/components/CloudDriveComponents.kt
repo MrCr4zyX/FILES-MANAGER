@@ -551,7 +551,8 @@ internal fun CloudFileRow(
     onOpenInBrowser: () -> Unit,
     onDownload: () -> Unit,
     onRename: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onOpenLocation: (() -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -625,6 +626,15 @@ internal fun CloudFileRow(
                         onClick = {
                             menuExpanded = false
                             onDownload()
+                        }
+                    )
+                }
+                if (onOpenLocation != null) {
+                    DropdownMenuItem(
+                        text = { Text("Mở vị trí tệp") },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenLocation()
                         }
                     )
                 }

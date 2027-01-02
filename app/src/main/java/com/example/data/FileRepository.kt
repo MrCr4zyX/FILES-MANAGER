@@ -353,11 +353,16 @@ class FileRepository internal constructor(
 
         if (filter == AnalyzeFilter.INTERNAL) {
             val needFallbackOverview = !hasAllFilesAccess()
-            val unified = runUnifiedInternalScan(
-                root = root,
-                showHidden = showHidden,
-                computeFallbackCategoryTotals = needFallbackOverview
-            )
+            val overviewJob = if (needFallbackOverview) null else async {
+                computeAnalyzeOverview(root, filter, summary, showHidden)
+            }
+            val unified = com.example.util.PerfTrace.measure("analyze_walk") {
+                runUnifiedInternalScan(
+                    root = root,
+                    showHidden = showHidden,
+                    computeFallbackCategoryTotals = needFallbackOverview
+                )
+            }
             val overview = if (needFallbackOverview) {
                 val known = unified.imgBytes + unified.audBytes + unified.vidBytes +
                     unified.docBytes + unified.apkBytes + unified.otherBytes
@@ -374,7 +379,7 @@ class FileRepository internal constructor(
                     usedStorageBytes = summary.usedBytes.coerceAtLeast(known)
                 )
             } else {
-                computeAnalyzeOverview(root, filter, summary, showHidden)
+                overviewJob!!.await()
             }
 
             ComprehensiveStorageAnalysis(
@@ -680,13 +685,9 @@ class FileRepository internal constructor(
                 }
                 val lowerName = name.lowercase(Locale.ROOT)
                 if (length in minDupBytes..maxDupBytes &&
-                    lowerName != ".tepsach_trash" && lowerName != ".trash" && lowerName != ".trashes" &&
-                    entry.canWrite()
+                    lowerName != ".tepsach_trash" && lowerName != ".trash" && lowerName != ".trashes"
                 ) {
-                    val canonical = runCatching { entry.canonicalPath }.getOrDefault(entry.absolutePath)
-                    if (seenDupPaths.add(canonical)) {
-                        sizeBuckets.getOrPut(length) { mutableListOf() }.add(entry)
-                    }
+                    sizeBuckets.getOrPut(length) { mutableListOf() }.add(entry)
                 }
             }
         }
@@ -749,17 +750,25 @@ class FileRepository internal constructor(
                     if (modified >= thirtyDaysAgo && length > 0L) {
                         recentCandidates.add(child.toFileItem(skipChildCount = true, precomputedIsDir = false, cachedName = name))
                     }
-                    if (length in minDupBytes..maxDupBytes && !isTrashDir && child.canWrite()) {
-                        val canonical = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
-                        if (seenDupPaths.add(canonical)) {
-                            sizeBuckets.getOrPut(length) { mutableListOf() }.add(child)
-                        }
+                    if (length in minDupBytes..maxDupBytes && !isTrashDir) {
+                        sizeBuckets.getOrPut(length) { mutableListOf() }.add(child)
                     }
                 }
             }
         }
 
-        val duplicateClusters = duplicateAndJunkScanner.buildDuplicateClustersFromBuckets(sizeBuckets)
+        sizeBuckets.values.removeAll { it.size < 2 }
+        for (files in sizeBuckets.values) {
+            currentCoroutineContext().ensureActive()
+            val usable = files.filter {
+                it.canWrite() && seenDupPaths.add(runCatching { it.canonicalPath }.getOrDefault(it.absolutePath))
+            }
+            files.clear()
+            files.addAll(usable)
+        }
+        val duplicateClusters = com.example.util.PerfTrace.measure("analyze_duplicates") {
+            duplicateAndJunkScanner.buildDuplicateClustersFromBuckets(sizeBuckets)
+        }
         val folderStats = topAccMap.values
             .map { StorageFolderStat(name = it.name, path = it.path, sizeBytes = it.bytes, itemCount = it.count) }
             .sortedByDescending { it.sizeBytes }

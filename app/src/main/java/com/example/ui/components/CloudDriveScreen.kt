@@ -118,6 +118,7 @@ fun CloudDriveScreen(
     onDownloadFile: (CloudFileItem) -> Unit,
     onRenameFile: (CloudFileItem, String) -> Unit,
     onDeleteFile: (CloudFileItem) -> Unit,
+    onOpenLocation: (CloudFileItem) -> Unit = {},
     onNativeGoogleSignInSuccess: (String, String) -> Unit = { _, _ -> },
     onNativeGoogleSignInError: (String, Boolean) -> Unit = { _, _ -> },
     onOAuthRedirectUri: (Uri) -> Unit = {},
@@ -730,6 +731,9 @@ fun CloudDriveScreen(
                                         onPreview = { itemToPreview = item },
                                         onOpenInBrowser = { openItemInBrowser(item) },
                                         onDownload = { onDownloadFile(item) },
+                                        onOpenLocation = if (state.searchQuery.isNotBlank()) {
+                                            { onOpenLocation(item) }
+                                        } else null,
                                         onRename = { itemToRename = item },
                                         onDelete = { itemToDelete = item }
                                     )
@@ -780,6 +784,9 @@ fun CloudDriveScreen(
                                         onPreview = { itemToPreview = folder },
                                         onOpenInBrowser = { openItemInBrowser(folder) },
                                         onDownload = { onDownloadFile(folder) },
+                                        onOpenLocation = if (state.searchQuery.isNotBlank()) {
+                                            { onOpenLocation(folder) }
+                                        } else null,
                                         onRename = { itemToRename = folder },
                                         onDelete = { itemToDelete = folder }
                                     )
@@ -798,6 +805,9 @@ fun CloudDriveScreen(
                                         onPreview = { itemToPreview = file },
                                         onOpenInBrowser = { openItemInBrowser(file) },
                                         onDownload = { onDownloadFile(file) },
+                                        onOpenLocation = if (state.searchQuery.isNotBlank()) {
+                                            { onOpenLocation(file) }
+                                        } else null,
                                         onRename = { itemToRename = file },
                                         onDelete = { itemToDelete = file }
                                     )
@@ -844,6 +854,9 @@ fun CloudDriveScreen(
                                         onPreview = { itemToPreview = folder },
                                         onOpenInBrowser = { openItemInBrowser(folder) },
                                         onDownload = { onDownloadFile(folder) },
+                                        onOpenLocation = if (state.searchQuery.isNotBlank()) {
+                                            { onOpenLocation(folder) }
+                                        } else null,
                                         onRename = { itemToRename = folder },
                                         onDelete = { itemToDelete = folder }
                                     )
@@ -862,6 +875,9 @@ fun CloudDriveScreen(
                                         onPreview = { itemToPreview = file },
                                         onOpenInBrowser = { openItemInBrowser(file) },
                                         onDownload = { onDownloadFile(file) },
+                                        onOpenLocation = if (state.searchQuery.isNotBlank()) {
+                                            { onOpenLocation(file) }
+                                        } else null,
                                         onRename = { itemToRename = file },
                                         onDelete = { itemToDelete = file }
                                     )

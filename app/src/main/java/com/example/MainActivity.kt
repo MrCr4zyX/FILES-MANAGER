@@ -51,7 +51,7 @@ class MainActivity : FragmentActivity() {
         window.addOnFrameMetricsAvailableListener({ _, metrics, _ ->
             if (com.example.util.MediaDeleteDiagnostics.enabled) {
                 val ms = metrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION) / 1_000_000L
-                com.example.util.PerfTrace.add("ui_frame", ms, slowMs = 32L)
+                com.example.util.PerfTrace.add("ui_frame_" + com.example.util.PerfTrace.screen, ms, slowMs = 32L)
             }
         }, android.os.Handler(android.os.Looper.getMainLooper()))
     }
@@ -108,6 +108,9 @@ class MainActivity : FragmentActivity() {
             }
 
             TepSachTheme(themeMode = themeMode) {
+                androidx.compose.runtime.LaunchedEffect(viewModel) {
+                    viewModel.uiState.collect { com.example.util.PerfTrace.screen = it.activeTab.kind.name }
+                }
                 FileManagerApp(viewModel = viewModel)
             }
         }

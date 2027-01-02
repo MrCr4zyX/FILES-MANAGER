@@ -190,6 +190,10 @@ fun BuiltInVideoPlayerScreen(
     onOpenExternal: () -> Unit,
     onShare: () -> Unit
 ) {
+    if (item.extension.equals("webm", ignoreCase = true)) {
+        WebmPlayerScreen(item, onDismiss, onOpenExternal, onShare)
+        return
+    }
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val activity = remember(context) { context.findHostActivity() }

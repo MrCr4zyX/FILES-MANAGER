@@ -263,6 +263,7 @@ fun CloudMediaCard(
     onDownload: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onOpenLocation: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -477,6 +478,15 @@ fun CloudMediaCard(
                                 onDownload()
                             }
                         )
+                        if (onOpenLocation != null) {
+                            DropdownMenuItem(
+                                text = { Text("Mở vị trí tệp") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenLocation()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Đổi tên") },
                             leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
